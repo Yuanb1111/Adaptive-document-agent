@@ -27,6 +27,18 @@ Original template layouts, masters, image bytes, logo sizes and positions are
 preserved. Their embedded artwork and gradient colours are not rewritten.
 Source-document pictures are evidence and are not recoloured.
 
+## Reading adjacent charts
+
+Give each panel a metric heading and a unit. When space permits, put the signed
+change in purple and its comparison period beside it in secondary text. Show a
+margin change in percentage points and label the margin itself with a percent
+sign. Keep reported values and signs in the embedded workbook.
+
+Use the same zero-based vertical scale for adjacent single-series charts when
+their units, periods, reporting scope and plot height match and their magnitudes
+allow both series to remain legible. Mark observed points on trend lines so the
+reader can locate the date of a peak or reversal.
+
 ## Text and layout
 
 Content headers use Arial Bold 32 pt and purple Arial Regular 18 pt subtitles.

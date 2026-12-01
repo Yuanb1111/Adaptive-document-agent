@@ -134,6 +134,7 @@ def render_complete_summary(presentation: Any, title: str, items: list[BriefItem
     slides = []
     width = presentation.slide_width.inches - 1.3
     balanced = None
+    run_in_headings = {}
     planned_capacity = None
     use_title_space = False
     while remaining or not slides:
@@ -165,6 +166,8 @@ def render_complete_summary(presentation: Any, title: str, items: list[BriefItem
                               for item in remaining]
                     compact = _balanced_single_column(run_in, width, bottom - tight_top)
                     if compact and (not balanced or len(compact[1]) < len(balanced[1])):
+                        run_in_headings = {joined.text: original.title for joined, original in zip(run_in, remaining)
+                                           if original.title and original.text}
                         remaining, balanced, use_title_space = run_in, compact, True
             if use_title_space:
                 top = tight_top
@@ -209,6 +212,10 @@ def render_complete_summary(presentation: Any, title: str, items: list[BriefItem
                 body = _text(slide, cell.item.text, cell.left, y + cell.heading_height + min(.04, cell.padding),
                              cell.width, cell.body_height, size=body_pt, color=FOURIER_DARK)
                 body.name = "brief:body"
+                if cell.item.text in run_in_headings:
+                    if not hasattr(presentation, '_ada_run_in_titles'):
+                        presentation._ada_run_in_titles = []
+                    presentation._ada_run_in_titles.append((body, run_in_headings[cell.item.text]))
                 # Match _copy_height's point-based budget. A proportional value
                 # multiplies the renderer's font line metrics, not the font size,
                 # and can place complete lines outside the reserved text box.
@@ -223,3 +230,22 @@ def render_complete_summary(presentation: Any, title: str, items: list[BriefItem
         slide.notes_slide.notes_text_frame.text = full_notes
         slides.append(slide)
     return slides
+
+
+def emphasize_summary_headings(presentation, translations):
+    """Emphasize an authored run-in heading after the final language pass."""
+    from pptx.dml.color import RGBColor
+    from .fourier_brand import PRIMARY
+    for body, heading in getattr(presentation, '_ada_run_in_titles', []):
+        paragraph = body.text_frame.paragraphs[0]
+        if len(paragraph.runs) != 1:
+            continue
+        original = paragraph.runs[0]
+        for label in (translations.get(heading), heading):
+            if label and original.text.startswith(label + ' — '):
+                rest = original.text[len(label):]
+                original.text = label
+                original.font.bold = True
+                original.font.color.rgb = RGBColor.from_string(PRIMARY)
+                paragraph.add_run().text = rest
+                break

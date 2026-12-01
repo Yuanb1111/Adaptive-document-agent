@@ -636,6 +636,8 @@ def _render_composed_slide(presentation, slide_plan: PresentationSlide, charts: 
     shared_heading_h = 0 if repeated_heading else max([.28] + [
         len(_lines(t, r.w, CHART_TITLE_PT)) * CHART_TITLE_PT / 72 * 1.22
         for t, r in zip(headings, geometry.charts)])
+    from .chart_comparison_layout import align_comparison_axes, split_change_caption
+    comparison_panels = []
     for chart, rect, title in zip(charts, geometry.charts, headings):
         values = [index.get(oid) for oid in chart.observation_ids if index.get(oid)]
         qualified = {display_metric_name(o) for o in values}
@@ -653,7 +655,7 @@ def _render_composed_slide(presentation, slide_plan: PresentationSlide, charts: 
             raise _ChartCapacityError(f"Chart title exceeds readable capacity: {chart.id}")
         heading_h = shared_heading_h
         if heading_h:
-            _put_text(slide, title, Rect(rect.x, rect.y, rect.w, heading_h), size=CHART_TITLE_PT)
+            _put_text(slide, title, Rect(rect.x, rect.y, rect.w, heading_h), size=CHART_TITLE_PT, bold=True)
         totals = [index.get(oid) for oid in chart.total_observation_ids if index.get(oid)]
         from .presentation_chart_annotation import chart_change_annotation
         change = chart_change_annotation(chart, index,
@@ -683,11 +685,25 @@ def _render_composed_slide(presentation, slide_plan: PresentationSlide, charts: 
             unit = f"{values[0].period} | {unit}"
         _put_text(slide, unit, Rect(rect.x, rect.y + heading_h, 1.4 if inline_change else rect.w, 0.20),
                   size=FOOTNOTE_PT, color=MUTED)
-        if change:
+        native = next(s for s in reversed(list(slide.shapes)) if s.has_chart)
+        native.name = f"chart:{chart.id}"
+        if chart.chart_type in {'line', 'bar'} and not uses_composition_data(chart):
+            comparison_panels.append((native.chart, values, scale, unit, bounds))
+        parts = split_change_caption(change, unit) if change and not inline_change else None
+        # Use the existing caption band. Keep the original text treatment for narrow
+        # panels, multi-line explanations and changes with long compound units.
+        if (parts and change_h > 0 and len(_lines(parts[0], rect.w * .57, 10)) == 1
+                and len(_lines(parts[1], rect.w * .41, 14)) == 1 and chart_offset + .06 < rect.h - 1.25):
+            y = rect.y + heading_h + .20
+            _put_text(slide, parts[1], Rect(rect.x, y, rect.w * .41, chart_offset - heading_h - .20),
+                      size=14, color=PURPLE, bold=True).name = f"annotation-value:{chart.id}"
+            _put_text(slide, parts[0], Rect(rect.x + rect.w * .43, y + .025, rect.w * .57, change_h),
+                      size=10, color=MUTED).name = f"annotation:{chart.id}"
+        elif change:
             _put_text(slide, change, Rect(rect.x + (1.6 if inline_change else 0),
                       rect.y + heading_h + (0 if inline_change else .22), change_width, change_h),
                       size=10, bold=True, color=PURPLE).name = f"annotation:{chart.id}"
-        list(s for s in slide.shapes if s.has_chart)[-1].name = f"chart:{chart.id}"
+    align_comparison_axes(comparison_panels)
 
     def draw_support(owner, items, rect, table=False):
         def support_period(item):

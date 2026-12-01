@@ -287,6 +287,9 @@ def _compose_presentation(result, template_path=None, *, artwork=None, source_pd
     _number_slides(presentation)
     from .report_language import apply_report_language
     apply_report_language(presentation, result)
+    from .presentation_summary import emphasize_summary_headings
+    requirements = result.profile.report_requirements
+    emphasize_summary_headings(presentation, requirements.copy_translations if requirements else {})
     return presentation
 
 
@@ -734,9 +737,14 @@ def _render_contents_entries(presentation: Any, entries: list[str], subtitle: st
     slide = _base_slide(presentation, "Contents", subtitle)
     slide.notes_slide.notes_text_frame.text += "\n\nComplete agenda:\n" + "\n".join(
         f"{number:02d}. {label}" for number, label in enumerate(entries, 1))
+    # Align peer rows when both columns can keep every wrapped label.
+    lines = max((len(items) for items in columns), default=0)
+    common = [max(items[i][2] for items in columns if i < len(items)) for i in range(lines)]
+    aligned = len(columns) == 2 and sum(common) + .08 * max(0, lines - 1) <= capacity
+    gap = min(.34, (capacity - sum(common)) / max(1, lines - 1)) if aligned else .08
     for column, items in enumerate(columns):
         left, y = .55 + column * (column_width + .30), top
-        for number, label, row_h in items:
+        for row, (number, label, row_h) in enumerate(items):
             _text(slide, f"{number:02d}", left, y + .02, .46, row_h - .04,
                   size=font_size, color=FOURIER_PURPLE, bold=True)
             shape = _text(slide, label, left + .60, y + .02, column_width - .60, row_h - .04,
@@ -745,7 +753,7 @@ def _render_contents_entries(presentation: Any, entries: list[str], subtitle: st
                 paragraph.line_spacing = Pt(line_spacing)
                 paragraph.space_before = paragraph.space_after = Pt(0)
             shape.name = f"contents:entry:{number}"
-            y += row_h + .08
+            y += (common[row] if aligned else row_h) + gap
 
 
 def _presentation_company_identity(result: PipelineResult) -> tuple[str, list[int]]:
@@ -1820,6 +1828,7 @@ def _add_native_chart(
         XL_CHART_TYPE,
         XL_DATA_LABEL_POSITION,
         XL_LEGEND_POSITION,
+        XL_MARKER_STYLE,
         XL_TICK_LABEL_POSITION,
     )
     from pptx.util import Inches, Pt
@@ -1916,6 +1925,10 @@ def _add_native_chart(
                 series.marker.format.fill.solid()
                 series.marker.format.fill.fore_color.rgb = _rgb(color)
                 series.marker.format.line.color.rgb = _rgb(color)
+                if chart.chart_type == XL_CHART_TYPE.LINE_MARKERS:
+                    series.format.line.width = Pt(2.25)
+                    series.marker.style = XL_MARKER_STYLE.CIRCLE
+                    series.marker.size = 6
             if plan.chart_type == "pie":
                 for point, category in zip(series.points, categories):
                     point.format.fill.solid()
@@ -1929,7 +1942,13 @@ def _add_native_chart(
             pass
 
     num_fmt = _chart_number_format(scaled_vals)
-    label_fmt = num_fmt
+    # A reported rate stored as 26.5 means 26.5%. A quoted literal keeps
+    # Excel from multiplying the workbook value by another hundred.
+    percent_points = not is_valid_scatter and plan.chart_type != 'pie' and all(
+        item.unit in {'percent', 'percentage', '%'} and item.value is not None for item in values)
+    def mark_percent(number_format):
+        return ';'.join(part + '"%"' for part in number_format.split(';')) if percent_points else number_format
+    label_fmt = mark_percent(num_fmt)
     count_precision = None
     if (scale > 1 and values and all(item.unit == "count" or item.unit_family == "count" for item in values)
             and all(float(item.value).is_integer() for item in values if item.value is not None)):
@@ -2001,7 +2020,7 @@ def _add_native_chart(
         # Style axis fonts and DISABLE ALL BACKGROUND GRIDLINES
         if hasattr(chart, "category_axis") and chart.category_axis is not None:
             chart.category_axis.tick_labels.font.name = FONT
-            chart.category_axis.tick_labels.font.color.rgb = _rgb(FOURIER_DARK)
+            chart.category_axis.tick_labels.font.color.rgb = _rgb(FOURIER_MUTED)
             chart.category_axis.format.line.color.rgb = _rgb(FOURIER_BORDER)
             chart.category_axis.tick_labels.font.size = Pt(10 if compact else 11)
             chart.category_axis.has_major_gridlines = False
@@ -2011,7 +2030,7 @@ def _add_native_chart(
 
         if hasattr(chart, "value_axis") and chart.value_axis is not None:
             chart.value_axis.tick_labels.font.name = FONT
-            chart.value_axis.tick_labels.font.color.rgb = _rgb(FOURIER_DARK)
+            chart.value_axis.tick_labels.font.color.rgb = _rgb(FOURIER_MUTED)
             chart.value_axis.format.line.color.rgb = _rgb(FOURIER_BORDER)
             chart.value_axis.tick_labels.font.size = Pt(10 if compact else 11)
             # Signed format preserves minus signs on axis tick labels
@@ -2024,6 +2043,8 @@ def _add_native_chart(
 
             from .presentation_axes import style_value_range
             style_value_range(chart.value_axis, scaled_vals, height=bounds[3])
+            if percent_points:
+                chart.value_axis.tick_labels.number_format = mark_percent(chart.value_axis.tick_labels.number_format)
             if has_negative:
                 chart.category_axis.tick_label_position = XL_TICK_LABEL_POSITION.LOW
         if not is_valid_scatter and date_categories:
