@@ -237,7 +237,25 @@ def _compose_presentation(result, template_path=None, *, artwork=None, source_pd
             group = [row[0] if chart.chart_type == "pie" else row[1] for row in rows]
         color_keys.extend(group)
         color_groups.append(group)
-    presentation._ada_colors = deck_color_map(color_keys, groups=color_groups)
+    from .composition_spotlight import select_spotlight
+    presentation._ada_spotlights = {}
+    mix_colors = {}
+    if result.presentation_plan:
+        chart_lookup = {chart.id: chart for chart in result.charts}
+        for planned in result.presentation_plan.slides:
+            if (planned.slide_type != 'analysis' or len(planned.chart_ids) != 3
+                    or any(b.chart_type or b.title or b.role not in {'hero', 'commentary'}
+                           for b in planned.visual_blocks)):
+                continue
+            selected = [chart_lookup[cid] for cid in planned.chart_ids if cid in chart_lookup]
+            view = select_spotlight(selected, color_index, result.document)
+            if view:
+                presentation._ada_spotlights[planned.id] = view
+                color_keys.extend(view.categories)
+                color_groups.append(view.categories)
+                for category in view.categories:
+                    mix_colors.setdefault(category, FOURIER_PURPLE if category == view.category else FOURIER_LIGHT_PURPLE)
+    presentation._ada_colors = deck_color_map(color_keys, groups=color_groups, preferred=mix_colors)
 
     if result.presentation_plan:
         if validate_plan:

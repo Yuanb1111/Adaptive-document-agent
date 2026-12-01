@@ -598,6 +598,20 @@ def _render_composed_slide(presentation, slide_plan: PresentationSlide, charts: 
     if convention_h:
         _put_text(slide, convention, Rect(.55, presentation.slide_height.inches - 1.02 - convention_h + .06,
                   presentation.slide_width.inches - 1.1, convention_h - .06), size=12, color=MUTED)
+    view = getattr(presentation, '_ada_spotlights', {}).get(slide_plan.id)
+    if view and len(charts) == 3 and not support and set(ordered) == set(slide_plan.chart_ids):
+        from .composition_spotlight import draw_spotlight
+        bottom = presentation.slide_height.inches - 1.02 - context_h - convention_h
+        if draw_spotlight(slide, view, top, bottom, presentation.slide_width.inches, text):
+            note_record['composition_share'] = dict(category=view.category, periods=view.periods,
+                shares=view.shares, share_of_total_growth=view.growth_contribution, denominator_ids=view.total.observation_ids,
+                component_ids=view.stack.observation_ids, table=view.stack.composition_table_id)
+            slide.notes_slide.notes_text_frame.text = json.dumps(note_record, ensure_ascii=False, indent=2)
+            footnote = _source_footer(pages)
+            if any('*' in format_observation_period(o) for o in view.parts + view.totals):
+                footnote += ' | * Unaudited'
+            _put_text(slide, footnote, geometry.footer, size=FOOTNOTE_PT, color=MUTED)
+            return [slide]
     headings = []
     for chart in charts:
         heading = next((b.title for b in slide_plan.visual_blocks if b.chart_ids == [chart.id] and b.title), chart.title)

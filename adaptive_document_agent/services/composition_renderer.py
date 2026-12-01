@@ -49,11 +49,12 @@ def _minimum_label_share(bounds, categories, *, compact):
     return max(.06, font * 1.4 / plot_height)
 
 
-def add_composition_chart(slide, plan, observations, bounds, *, totals=None, compact=False):
+def add_composition_chart(slide, plan, observations, bounds, *, totals=None, compact=False, prefer_source=False):
     from .pptx_export import _display_scale, _normalize_axis_ids, _rgb
 
     matrix = composition_data(plan, observations, totals)
-    scale, scale_label = _display_scale(observations, max(v for row in matrix.values for v in row))
+    scale, scale_label = _display_scale(observations, max(v for row in matrix.values for v in row),
+                                        prefer_source=prefer_source)
     data = CategoryChartData()
     share = plan.chart_type == "stacked_percent"
     doughnut = plan.chart_type in {"doughnut", "pie"}
