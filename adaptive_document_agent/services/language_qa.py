@@ -9,6 +9,13 @@ from __future__ import annotations
 import re
 
 
+# In prose, "none" can be the only disclosure that a period had no amount.
+# Only treat an isolated value, an assignment or a typed value marker as a sentinel.
+NULL_VALUE_PLACEHOLDER = re.compile(
+    r"(?i:^\s*(?:none|null)\s*$|(?<==)\s*(?:none|null)\b)|\b(?:None|null)\b(?=\s+values?\b)"
+)
+
+
 # Common OCR misspellings and scanning artifacts in financial filings
 _OCR_FIXES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?i)\bfulfient\b"), "fulfillment"),

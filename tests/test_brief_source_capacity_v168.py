@@ -1,4 +1,5 @@
 """Initial selection leaves space for independently reviewed material sources."""
+import json
 import pytest
 
 from adaptive_document_agent.agent.executive_brief import ExecutiveBriefWriter
@@ -25,7 +26,9 @@ def test_overfull_initial_draft_uses_model_selection_before_locking():
     assert [i.text for i in brief.items] == [draft['items'][i]['text'] for i in indices]
     assert audited(result)['selection']['indices'] == indices
     assert audited(result)['discarded_candidate_indices'] == [2, 5]
-    assert '"maximum_findings": 5' in client.editorial_calls[0][1]['content']
+    request = client.editorial_calls[0][1]['content']
+    packet = json.loads(request.split('\n', 1)[1].rsplit('\n', 1)[0])
+    assert packet['output_limits']['maximum_findings'] == 5
     assert len(client.editorial_calls) == 2
 
 

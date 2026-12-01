@@ -190,9 +190,11 @@ def test_owned_coverage_builds_evidence_once_per_round_and_preserves_every_revie
 
 
 @pytest.mark.parametrize('accept_last', [True, False])
-def test_last_unresolved_owner_in_a_reviewed_batch_gets_one_final_correction(monkeypatch, accept_last):
+@pytest.mark.parametrize('workers,regular_rounds', [(4, 2), (8, 3)])
+def test_last_unresolved_owner_in_a_reviewed_batch_gets_one_final_correction(monkeypatch, accept_last, workers, regular_rounds):
     from adaptive_document_agent.agent import (
-        coverage_verdict_format, retained_analysis, retained_page_revision, retained_source_authoring_parallel,
+        coverage_verdict_format, retained_analysis, retained_page_revision, retained_selection_request,
+        retained_source_authoring_parallel,
     )
     from adaptive_document_agent.agent.retained_page_sources import RetainedPage
 
@@ -203,12 +205,15 @@ def test_last_unresolved_owner_in_a_reviewed_batch_gets_one_final_correction(mon
     selection.decisions.append(selection.decisions[0].model_copy(deep=True, update={'insight_id': sibling}))
     selection.ordered_insight_ids.append(sibling)
     monkeypatch.setattr(retained_source_authoring_parallel, 'select_owned_source_pages', lambda *args: selection)
+    monkeypatch.setattr(retained_selection_request, 'selection_request', lambda *args, **kwargs: selection)
 
     revisions = []
+    source_scoped = []
     wording = ['The source reports revenue.', 'The company reports revenue.',
                'The report presents revenue.', 'The issuer discloses revenue.']
 
     def revise(gateway, result, packet, aliases, draft, issues, **kwargs):
+        source_scoped.append(kwargs.get('locate_single_owner', False))
         revised = {}
         for decision in draft['decisions']:
             iid = decision['insight_id']
@@ -220,16 +225,17 @@ def test_last_unresolved_owner_in_a_reviewed_batch_gets_one_final_correction(mon
     def verdict(gateway, messages, schema, audit, *args, **kwargs):
         audit['output_attempts'] = []
         packet = decode_records(json.loads(messages[-1]['content'].split('\n', 1)[1].rsplit('\n', 1)[0]))
-        if not packet['copy_review_ids']:
+        if not packet['copy_review_ids'] and workers >= 8:
             return schema(accepted=True, prioritized_insight_ids=[], reason='The selected findings cover the source.')
-        iid, = packet['copy_review_ids']
-        accepted = (iid == sibling and len(revisions) == 3) or (len(revisions) == 4 and accept_last)
-        return schema(accepted=accepted, reason='Checked this finding against the source.',
-                      page_issues=[] if accepted else [dict(insight_id=iid, reason='Clarify the attribution.')])
+        pending = [iid for iid in packet['copy_review_ids'] or [owner, sibling]
+                   if not (iid == sibling and len(revisions) >= regular_rounds)
+                   and not (len(revisions) > regular_rounds and accept_last)]
+        return schema(accepted=not pending, reason='Checked each finding against the source.',
+                      page_issues=[dict(insight_id=iid, reason='Clarify the attribution.') for iid in pending])
 
     monkeypatch.setattr(retained_page_revision, 'revise_retained_pages', revise)
     monkeypatch.setattr(coverage_verdict_format, 'complete_coverage_verdict', verdict)
-    gateway = SimpleNamespace(discovery_workers=8)
+    gateway = SimpleNamespace(discovery_workers=workers)
     if accept_last:
         retained_analysis.select_retained_analysis(gateway, result)
         final_draft = retained_analysis.selected_record(result)['selection']
@@ -239,10 +245,11 @@ def test_last_unresolved_owner_in_a_reviewed_batch_gets_one_final_correction(mon
         assert retained_analysis.selected_record(result) is None
         final_draft = json.loads(result.validation_warnings[-1].message)['rejected_draft']
 
-    assert [set(batch) for batch in revisions] == [{owner, sibling}] * 3 + [{owner}]
+    assert [set(batch) for batch in revisions] == [{owner, sibling}] * regular_rounds + [{owner}]
+    assert source_scoped == [False] * regular_rounds + [True]
     final_pages = {decision['insight_id']: decision['page'] for decision in final_draft['decisions']}
-    assert final_pages[sibling] == revisions[2][sibling].model_dump(mode='json', exclude_none=True)
-    assert final_pages[owner] == revisions[3][owner].model_dump(mode='json', exclude_none=True)
+    assert final_pages[sibling] == revisions[-2][sibling].model_dump(mode='json', exclude_none=True)
+    assert final_pages[owner] == revisions[-1][owner].model_dump(mode='json', exclude_none=True)
     reviews = [json.loads(w.message) for w in result.validation_warnings if w.code == 'retained_selection_coverage']
     assert reviews[-1]['copy_review_ids'] == [owner]
     assert reviews[-1]['review']['accepted'] is accept_last

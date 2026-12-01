@@ -345,6 +345,21 @@ def test_executive_summary_cross_slide_consistency() -> None:
 # Requirement 10: Slide Title Polishing
 # ---------------------------------------------------------------------------
 
+def test_placeholder_repair_preserves_absence_disclosures_and_bullet_sources():
+    lead = "The adjustment was RMB 128 thousand in FY2022, with none in FY2023."
+    disclosure = "None of the internal development costs were capitalized."
+    slide = PresentationSlide(id="costs", slide_type="analysis", title=disclosure, message=lead,
+                              bullets=[lead, "None", disclosure], observation_ids=["adjustment"],
+                              bullet_observation_ids=[["adjustment"], ["adjustment"], []])
+    plan = PresentationPlan(title="Reported expenditure", slides=[slide])
+    checker = CrossSlideValidator(plan, observations=[])
+    issues = checker.validate_and_repair(auto_repair=False)
+    assert [i.code for i in issues if i.code.startswith("banned_placeholder")] == ["banned_placeholder_found"]
+    checker.validate_and_repair(auto_repair=True)
+    assert (slide.title, slide.message, slide.bullets) == (disclosure, lead, [lead, disclosure])
+    assert slide.bullet_observation_ids == [["adjustment"], []]
+
+
 def test_slide_title_polishing() -> None:
     """Awkward titles like 'Net Widened From FY2020 to FY2022 and Trajectory' must be polished."""
     awkward = "Net Widened From FY2020 to FY2022 and Trajectory"

@@ -249,12 +249,17 @@ def _review_retained_analysis(gateway, result, *, progress=None, rejected_review
     # Derived transport hints add no source authority. Keep the checkpoint's
     # binding identity on its complete original inputs, not duplicated hints.
     context['planned_source_citations'] = planned_source_citations(selected, context, result)
-    from adaptive_document_agent.utils.record_encoding import encode_records, INSTRUCTIONS
+    from adaptive_document_agent.utils.record_encoding import encode_records, encode_record_runs, INSTRUCTIONS, RUNS, RUN_INSTRUCTIONS
     from .audit_source_layout import LAYOUT_INSTRUCTIONS
     from .retained_page_sources import PERIOD_AND_ASSURANCE_RULES
     # Keep compact source records, then put each slide and its named audience
     # copy together at the end of the packet on every publication review.
-    packet = encode_records({key: value for key, value in context.items() if key != 'slides'})
+    record_fields = ('source_rows', 'observations')
+    packet = {key: encode_record_runs(value, 'table_id') if key in record_fields else encode_records(value)
+              for key, value in context.items() if key != 'slides'}
+    wire_instructions = INSTRUCTIONS
+    if any(isinstance(packet.get(key), dict) and RUNS in packet[key] for key in record_fields):
+        wire_instructions += RUN_INSTRUCTIONS
     recheck_instructions = ''
     if rejected_review is not None:
         packet['previous_review_questions'] = [dict(slide_id=v.slide_id, question=v.reason)
@@ -333,7 +338,7 @@ def _review_retained_analysis(gateway, result, *, progress=None, rejected_review
         'If deferred_copy_review_objections is supplied, verify those concerns against the current '
         'original evidence and final pages. They are questions, not accepted facts or required rankings. '
         'do not rewrite copy or approve by relying on selection reasons. '
-        + recheck_instructions + PERIOD_AND_ASSURANCE_RULES + ASSURANCE_REVIEW_RULES + LAYOUT_INSTRUCTIONS + INSTRUCTIONS},
+        + recheck_instructions + PERIOD_AND_ASSURANCE_RULES + ASSURANCE_REVIEW_RULES + LAYOUT_INSTRUCTIONS + wire_instructions},
         untrusted_document_message(json.dumps(packet, ensure_ascii=False, separators=(',', ':')))]
     # One bounded review. No 16k -> 32k retry of the same evidence packet.
     review = gateway.generate_structured(messages, RetainedAnalysisReview,

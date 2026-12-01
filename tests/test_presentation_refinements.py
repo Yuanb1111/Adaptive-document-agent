@@ -507,6 +507,9 @@ def test_template_text_completeness_and_sanitization() -> None:
     slide = prs.slides.add_slide(prs.slide_layouts[6])
     tb = slide.shapes.add_textbox(Inches(1), Inches(2), Inches(6), Inches(1))
     tb.text_frame.text = "The CSV export contains the complete retained fact base with {dataset_name} and None values."
+    reported = slide.shapes.add_textbox(Inches(1), Inches(3), Inches(6), Inches(1))
+    disclosure = "None of the costs were capitalized, with none in the following period."
+    reported.text_frame.text = disclosure
 
     preflight = PresentationPreflight(prs)
     issues = preflight.validate_and_sanitize()
@@ -516,6 +519,7 @@ def test_template_text_completeness_and_sanitization() -> None:
     assert "retained fact" not in clean_text
     assert "{dataset_name}" not in clean_text
     assert "None" not in clean_text
+    assert reported.text_frame.text == disclosure
     assert "  " not in clean_text  # No double spaces
     assert "The CSV export contains the complete  base." not in clean_text
 

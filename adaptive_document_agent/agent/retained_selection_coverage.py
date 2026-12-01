@@ -40,10 +40,11 @@ class RetainedSelectionCoverage(BaseModel):
 
 
 class SelectionCoverageError(ValueError):
-    def __init__(self, message, review: RetainedSelectionCoverage):
+    def __init__(self, message, review: RetainedSelectionCoverage, *, original_review=None):
         super().__init__(message)
         self.priority_ids = review.prioritized_insight_ids
         self.page_issues = review.page_issues
+        self.original_review = original_review
 
 
 class RetainedPriorityCoverage(BaseModel):
@@ -384,4 +385,4 @@ def _review_selection_coverage(gateway, context, selection, result,*,priority_on
         raise SelectionCoverageError(
             f'Retained selection omits material findings {effective.missing_insight_ids}: {effective.reason}. '
             f'Complete feasible priority selection: {effective.prioritized_insight_ids}. Page corrections: {copy_issues}',
-            effective)
+            effective, original_review=review if not fidelity else None)

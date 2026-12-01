@@ -17,6 +17,7 @@ from typing import Any, TYPE_CHECKING
 
 from adaptive_document_agent.document_model.period_semantic_validator import extract_period_basis
 from adaptive_document_agent.models import Observation, PipelineResult, PresentationPlan, PresentationSlide
+from adaptive_document_agent.services.language_qa import NULL_VALUE_PLACEHOLDER
 from adaptive_document_agent.validation.claim_validator import (
     ClaimValidator,
     classify_metric_semantic_family,
@@ -29,7 +30,7 @@ if TYPE_CHECKING:
 
 
 _BANNED_PLACEHOLDERS = re.compile(
-    r"(?i)\b(?:unknown|none|null|nan|undefined)\b"
+    r"(?i:\b(?:unknown|nan|undefined)\b)|" + NULL_VALUE_PLACEHOLDER.pattern
 )
 
 _FLOAT_ARTIFACT_PATTERN = re.compile(
@@ -150,18 +151,20 @@ class CrossSlideValidator:
 
             # Check bullets
             cleaned_bullets: list[str] = []
-            for b in slide.bullets:
+            kept_indexes = []
+            for index, b in enumerate(slide.bullets):
                 if _BANNED_PLACEHOLDERS.search(b):
                     if auto_repair:
                         cb = _BANNED_PLACEHOLDERS.sub("", b).strip(" :;,-")
-                        if len(cb) > 10:
-                            cleaned_bullets.append(cb)
                         issues.append(_qa_item(
                             code="banned_placeholder_repaired",
                             severity="INFO",
                             message=f"Sanitized placeholder text in slide {slide.id} bullet.",
                             slide_id=slide.id,
                         ))
+                        if not cb:
+                            continue
+                        b = cb
                     else:
                         issues.append(_qa_item(
                             code="banned_placeholder_found",
@@ -169,9 +172,10 @@ class CrossSlideValidator:
                             message=f"Slide {slide.id} bullet contains banned placeholder: '{b}'",
                             slide_id=slide.id,
                         ))
-                        cleaned_bullets.append(b)
-                else:
-                    cleaned_bullets.append(b)
+                kept_indexes.append(index)
+                cleaned_bullets.append(b)
+            if len(slide.bullet_observation_ids) == len(slide.bullets):
+                slide.bullet_observation_ids = [slide.bullet_observation_ids[i] for i in kept_indexes]
             slide.bullets = cleaned_bullets
 
         return issues

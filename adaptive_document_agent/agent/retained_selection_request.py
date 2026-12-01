@@ -7,7 +7,7 @@ from .presentation_budget_output import complete_budget_output, SELECTION_TOKEN_
 
 
 def selection_request(gateway, messages, schema, result, attempt, *, max_tokens=8000,
-                      capacity_tokens=None, repair_missing=None):
+                      capacity_tokens=None, repair_missing=None, repair_kind='owned_missing_fields'):
     output = {}
     try:
         return complete_budget_output(gateway, messages, schema, output,
@@ -25,7 +25,7 @@ def selection_request(gateway, messages, schema, result, attempt, *, max_tokens=
                 value = gateway.repair_structured_output(exc, schema, stage='presentation',
                                                           diagnostics=diagnostic, max_tokens=max_tokens)
             else:
-                diagnostic['repair_kind'] = 'owned_missing_fields'
+                diagnostic['repair_kind'] = repair_kind
             diagnostic['status'] = 'repaired'
             return value
         except Exception as failure:

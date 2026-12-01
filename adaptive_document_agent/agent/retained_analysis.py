@@ -298,11 +298,11 @@ def _select_retained_analysis(gateway, result):
     # A drained batch can retry a locally invalid page without using all the
     # subsequent independent source-review rounds for its successful siblings.
     local_copy_retries_left = 2 if getattr(gateway,'discovery_workers',1)>=8 else 0
-    final_owned_retry = getattr(gateway,'discovery_workers',1)>=8
+    final_owned_retry = True
     earlier_page_issues = (feedback or {}).get('earlier_page_issues', {})
     priority_draft = None
 
-    def revise_issues(issues, draft, prior_issues, description_edits=None):
+    def revise_issues(issues, draft, prior_issues, description_edits=None, *, locate_single_owner=False):
         nonlocal copy_revisions_left, local_copy_retries_left
         from .retained_page_revision_parallel import complete_owned_copy_revisions
         offered = copy_revisions_left + local_copy_retries_left
@@ -312,7 +312,8 @@ def _select_retained_analysis(gateway, result):
             addressed = description_edits
             description_edits = None  # A failed scoped edit uses ordinary repair on the next allowed round.
             return revise_retained_pages(gateway, result, packet, aliases, draft, pending,
-                earlier_issues=prior_issues, rejected_attempts=attempts, description_edits=addressed)
+                earlier_issues=prior_issues, rejected_attempts=attempts, description_edits=addressed,
+                **({'locate_single_owner': True} if locate_single_owner else {}))
 
         try:
             revised, remaining = complete_owned_copy_revisions(issues, offered, revise_pending)
@@ -416,6 +417,12 @@ def _select_retained_analysis(gateway, result):
                                                            'copy_review_ids': copy_review_ids},
                                                   selection, result)
                     except SelectionCoverageError as exc:
+                        if (not failures and not copy_revisions_left and not final_owned_retry
+                                and len(copy_review_ids) == 1 and exc.original_review is not None):
+                            from .retained_source_addendum import amend_isolated_source_issue
+                            if amend_isolated_source_issue(gateway, selection, context, result,
+                                    copy_review_ids[0], exc.original_review, earlier_page_issues):
+                                break
                         failures.append(str(exc))
                         if exc.page_issues and not exc.priority_ids and (copy_review_ids or
                                 getattr(gateway,'discovery_workers',1)>=8):
@@ -441,8 +448,10 @@ def _select_retained_analysis(gateway, result):
                     # An addressed copy defect does not require regenerating
                     # every selected page first. Ranking changes still take
                     # the separate bounded priority-revision path.
-                    if (not copy_revisions_left and final_owned_retry and localizable
-                            and len(page_issues) == 1 and page_issues.keys() <= set(copy_review_ids)):
+                    final_correction = (not copy_revisions_left and final_owned_retry and localizable
+                        and len(page_issues) == 1 and page_issues.keys() <= set(copy_review_ids)
+                        and (len(copy_review_ids) > 1 or getattr(gateway, 'discovery_workers', 1) >= 8))
+                    if final_correction:
                         # Spend the final correction on the sole unresolved page
                         # from this review. Accepted siblings keep their reviewed copy.
                         copy_revisions_left = 1
@@ -450,7 +459,8 @@ def _select_retained_analysis(gateway, result):
                     if not copy_revisions_left or not localizable or not page_issues:
                         raise ValueError('\n'.join(failures))
                     try:
-                        revised = revise_issues(page_issues, draft, previous_issues, description_edits)
+                        revised = revise_issues(page_issues, draft, previous_issues, description_edits,
+                                                locate_single_owner=final_correction)
                     except (ValueError, LLMResponseError) as exc:
                         raise ValueError('\n'.join([*failures, f'Page revision failed: {exc}'])) from exc
                     copy_review_ids = sorted(revised)

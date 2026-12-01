@@ -229,7 +229,7 @@ def review_supplementary_sources(gateway, result, brief, *, progress=None, previ
             return json.dumps({**context, 'original_brief_item_count': len(brief.items),
                 'first_addition_index': len(brief.items), 'maximum_additions': maximum_additions, 'source_pages': [
                 {**page, 'has_structured_tables': page['page'] in structured_pages}
-                for page in source_pages]}, ensure_ascii=False)
+                for page in source_pages]}, ensure_ascii=False, separators=(',', ':'))
         encoded = source_payload(numbered_source_pages(context['source_pages']))
         if len(encoded) > 120_000:
             encoded = source_payload(context['source_pages'])
@@ -422,7 +422,19 @@ def review_supplementary_sources(gateway, result, brief, *, progress=None, previ
                 entry['draft'] = draft.model_dump(mode='json')
                 if submitted != entry['draft']:
                     entry['submitted_draft'] = submitted
-                merged = _validate(draft, result, brief, checks)
+                try:
+                    merged = _validate(draft, result, brief, checks)
+                except ValueError as error:
+                    if ': unsupported numeric claims ' not in str(error):
+                        raise
+                    from .source_wrapped_quote import repair_wrapped_reference
+                    frozen = {i for d in draft.decisions if prior_review and prior_review[1][d.section_id].accepted
+                              for i in d.brief_item_indexes}
+                    draft, merged, literal = repair_wrapped_reference(
+                        draft, result, brief, checks, error, frozen, _validate)
+                    entry.setdefault('submitted_draft', submitted)
+                    entry['draft'] = draft.model_dump(mode='json')
+                    entry['wrapped_numeric_reference'] = literal.model_dump()
                 review_context = merged_review_context(context, draft, merged)
                 if entry.get('appended_source_items'):
                     # The author's coverage map is not a source verdict. Judge
@@ -452,8 +464,8 @@ def review_supplementary_sources(gateway, result, brief, *, progress=None, previ
                      'claim from its own evidence. Keep textual source references in the evidence '
                      'fields, where the renderer can cite all applicable pages. '
                      + SOURCE_MATERIALITY_RULES + MERGED_BRIEF_INSTRUCTIONS},
-                    untrusted_document_message(json.dumps(review_context, ensure_ascii=False)),
-                    untrusted_document_message(json.dumps({'draft': entry['draft']}, ensure_ascii=False))],
+                    untrusted_document_message(json.dumps(review_context, ensure_ascii=False, separators=(',', ':'))),
+                    untrusted_document_message(json.dumps({'draft': entry['draft']}, ensure_ascii=False, separators=(',', ':')))],
                     SourceIntegrationReview, entry, checks, budget, token_limits=SOURCE_OUTPUT_TOKEN_LIMITS)
                 entry['review'] = review.model_dump(mode='json')
                 verdicts = {v.section_id: v for v in review.verdicts}

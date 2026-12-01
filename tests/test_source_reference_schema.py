@@ -49,7 +49,8 @@ def test_wire_resolves_a_valid_explicit_range_outside_the_suggested_chunks():
     assert bound.decisions[0].evidence[0].text == pages[2].splitlines()[0]
 
 
-def test_full_scoped_brief_repairs_overlong_body_into_owned_table():
+@pytest.mark.parametrize('long_table_body', [False, True])
+def test_full_scoped_brief_repairs_overlong_body_into_owned_table(long_table_body):
     from adaptive_document_agent.agent.source_integration_copy import revise_reopened_additions
     from tests.test_budget_output_v145 import gateway, response
 
@@ -65,15 +66,23 @@ def test_full_scoped_brief_repairs_overlong_body_into_owned_table():
         evidence=item['evidence'], brief_item_indexes=[6])])
     refs = [entry['ref'] for entry in numbered[0]['table_cell_reference_options']]
     table = dict(headers=['Notice', 'Consequence'], rows=[refs])
-    llm, _ = gateway([response(json.dumps({'item_6': {**item, 'text': 'A' * 690}})),
-                       response(json.dumps({'item_6': {'text': item['text'], 'comparison_table': table}}))])
+    table_body = item['text'] * 17 if long_table_body else item['text']
+    replies = [response(json.dumps({'item_6': {**item, 'text': 'A' * 690}})),
+               response(json.dumps({'item_6': {'text': table_body, 'comparison_table': table}}))]
+    if long_table_body:
+        replies.append(response(json.dumps({'item_6': {'complete': table_body, 'concise': item['text']}})))
+    llm, _ = gateway(replies)
     entry = {}
     repaired = revise_reopened_additions(llm, messages, draft, ['contracts'], 6, entry)
     bound = bind_source_quotes(repaired, pages)
     assert bound.additions[0].comparison_table.rows == [text.splitlines()]
     assert bound.additions[0].evidence[0].text == text
     assert repaired.decisions == draft.decisions
-    assert [row['operation'] for row in llm.usage] == ['ReopenedSourceAdditions', 'ReopenedSourceOverflowTable']
+    operations = ['ReopenedSourceAdditions', 'ReopenedSourceOverflowTable']
+    if long_table_body:
+        operations.append('SourceOverflowBodies')
+    assert [row['operation'] for row in llm.usage] == operations
+    assert bound.additions[0].text == item['text']
     assert 'review' not in entry
 
 

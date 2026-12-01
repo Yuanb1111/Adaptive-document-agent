@@ -1,10 +1,11 @@
 """A priority correction authors only changed pages, then earns fresh review."""
 from copy import deepcopy
+import json
 
 import pytest
 
 from adaptive_document_agent.agent import retained_analysis as retained
-from adaptive_document_agent.agent.retained_priority_patch import priority_patch
+from adaptive_document_agent.agent.retained_priority_patch import priority_patch, recover_priority_patch
 from adaptive_document_agent.services.llm.exceptions import LLMResponseError
 from tests.test_retained_analysis_v216 import gateway
 from tests.test_retained_source_citations import fixture
@@ -95,3 +96,51 @@ def test_priority_order_alone_needs_no_retranscription_request():
                              ['additional',iid],{})
     assert selection.ordered_insight_ids==['additional',iid] and not llm.usage
     assert selection.model_dump(mode='json',exclude_none=True)['decisions']==draft['decisions']
+
+
+def displaced_pages():
+    result, iid, draft, added = proposal()
+    second = deepcopy(added['page'])
+    first = deepcopy(draft['decisions'][0]['page'])
+    first.pop('source_context', None)
+    loose = {'reasons':{iid:'Correct this page.', 'additional':added['reason']},
+             'pages':{iid:first, 'source_context':[]}, 'additional':second}
+    expected = {'reasons':loose['reasons'], 'pages':{iid:{**first,'source_context':[]}, 'additional':second}}
+    return result, iid, draft, loose, expected
+
+
+def test_prematurely_closed_owned_page_map_recovers_without_another_model_request():
+    result, iid, draft, loose, expected = displaced_pages()
+    priorities = [iid,'additional']
+    issues = {iid:['Correct this page.']}
+    assert recover_priority_patch(json.dumps(loose), json.dumps(expected), draft, priorities, issues) == expected
+    gw = gateway([loose])
+    selection = priority_patch(gw, [], retained.SourceAuthoredAnalysisSelection,
+                               result, 1, draft, priorities, issues)
+    from adaptive_document_agent.agent.retained_page_sources import RetainedPage
+    assert [d.page for d in selection.decisions] == [RetainedPage.model_validate(p) for p in expected['pages'].values()]
+    assert [u['operation'] for u in gw.usage] == ['PriorityPagePatch']
+    audit = json.loads(result.validation_warnings[-1].message)
+    assert audit['repair_kind'] == 'owned_page_envelope' and audit['status'] == 'repaired'
+    assert retained.selected_record(result) is None
+
+
+@pytest.mark.parametrize('change', ['foreign','duplicate','nonempty_context','ambiguous_context','modified_repair','duplicate_json_key'])
+def test_misplaced_priority_pages_remain_unusable_when_ownership_or_content_changes(change):
+    _, iid, draft, loose, expected = displaced_pages()
+    if change == 'foreign':
+        loose['foreign'] = loose.pop('additional')
+    elif change == 'duplicate':
+        loose['pages']['additional'] = loose['additional']
+    elif change == 'nonempty_context':
+        loose['pages']['source_context'] = ['an unowned qualifier']
+    elif change == 'ambiguous_context':
+        loose['pages']['additional'] = loose.pop('additional')
+        loose['pages']['additional'].pop('source_context', None)
+    elif change == 'modified_repair':
+        expected = deepcopy(expected)
+        expected['pages'][iid]['message'] = 'A changed claim.'
+    raw = json.dumps(loose)
+    if change == 'duplicate_json_key':
+        raw = '{"reasons":{},' + raw[1:]
+    assert recover_priority_patch(raw, json.dumps(expected), draft, [iid,'additional'],{iid:[]}) is None

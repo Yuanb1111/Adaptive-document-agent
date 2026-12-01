@@ -367,10 +367,40 @@ def revise_reopened_additions(gateway, messages, previous, sections, original_co
                 'Return ONLY these failed keys: ' + ', '.join(sorted(bad_keys)) + '. '
                 'All other proposed items are frozen and merged locally; never rewrite them. '
                 'No source or semantic approval is granted; the complete merge is reviewed afresh.')]
-            repaired = complete_budget_output(gateway, correction, correction_schema, entry,
-                audit_key='targeted_format_output_attempts', token_limits=SOURCE_OUTPUT_TOKEN_LIMITS,
-                stage='report')
-            for key, edits in repaired.model_dump(mode='json').items():
+            try:
+                repaired = complete_budget_output(gateway, correction, correction_schema, entry,
+                    audit_key='targeted_format_output_attempts', token_limits=SOURCE_OUTPUT_TOKEN_LIMITS,
+                    stage='report')
+                edited_fields = repaired.model_dump(mode='json')
+            except LLMStructuredOutputError as error:
+                if getattr(error.response.usage, 'finish_reason', None) != 'stop':
+                    raise
+                details = schema_feedback(error, correction_schema).get('schema_errors', [])
+                if not details or any(e['type'] != 'string_too_long' or len(e['loc']) != 3
+                        or e['loc'][1] != 'text' or type(e['loc'][2]) is not int for e in details):
+                    raise
+                # The per-sentence transport widths leave spare space on the slide.
+                # Accept complete unchanged lists only when their joined body fits.
+                edited_fields = complete_patch(error, correction_fields)
+                oversized, source_targets = {}, {}
+                for key, edits in edited_fields.items():
+                    if not isinstance(edits, dict) or set(edits) != set(requested_fields[key]):
+                        raise error
+                    if 'text' in edits:
+                        parts = TypeAdapter(_SourceCopySentences).validate_python(edits['text'])
+                        body = ' '.join(parts)
+                        if len(body) > 550:
+                            oversized[key] = ([body], 550)
+                            source_targets[key] = dict(locked_evidence=values[key]['evidence'],
+                                locked_quantity_representations=values[key].get('quantity_representations', []),
+                                prior_review_questions=[])
+                if oversized:
+                    from .source_addition_parts import repair_source_parts
+                    bodies = repair_source_parts(gateway, oversized, entry, source_targets)
+                    for key, body in bodies.items():
+                        edited_fields[key]['text'] = body
+                entry['retained_measured_sentences'] = True
+            for key, edits in edited_fields.items():
                 if key in separate_body:
                     lengths = entry.setdefault('targeted_body_lengths', {}).setdefault(key, {})
                     edits['text'] = _fitting_copy_text(edits['text'], 550, lengths)
@@ -461,13 +491,56 @@ def _scoped_overflow_tables(gateway, request, schema, values, errors, entry, rev
             raise
         from .source_overflow_table_recovery import recover_overflow_tables
         try:
-            return recover_overflow_tables(error, request, schema, repair, values, reviewed_text, entry)
+            return recover_overflow_tables(error, request, schema, repair, values, reviewed_text, entry,
+                                           gateway=gateway)
         except (ValueError, TypeError, KeyError, IndexError):
             raise error
     repaired = {**values}
     for key, edited in reply.model_dump(mode='json').items():
         repaired[key] = {**values[key], **edited}
     return schema.model_validate(repaired)
+
+
+def _retry_scalar_alongside_split(gateway, exc, fields, split, targets, content, entry):
+    """Retain valid split selections when another field made strict length progress."""
+    from .presentation_budget_output import complete_budget_output
+    from .source_integration_review import SOURCE_OUTPUT_TOKEN_LIMITS
+
+    if not split or getattr(exc.response.usage, 'finish_reason', None) != 'stop':
+        raise exc
+    try:
+        values = complete_patch(exc, fields)
+        remaining = {
+            key: field for key, field in fields.items()
+            if key not in split and isinstance(values[key], str)
+            and targets[key]['maximum_characters'] < len(values[key]) < targets[key]['original_characters']
+        }
+        if not remaining:
+            raise exc
+        locked = {key: field for key, field in fields.items() if key not in remaining}
+        locked_model = create_model('SourceCopyLocked', __config__=ConfigDict(extra='forbid'), **locked)
+        locked_model.model_validate({key: values[key] for key in locked})
+    except (ValueError, TypeError):
+        raise exc
+    alternatives = {key: (_SubmittedCopyVersions, ...) if key.endswith('_text') else field
+                    for key, field in remaining.items()}
+    patch = create_model('SourceCopyRemaining', __config__=ConfigDict(extra='forbid'), **alternatives)
+    packet = {key: {**targets[key], 'previous_too_long': values[key]} for key in remaining}
+    messages = [untrusted_document_message(json.dumps(packet, ensure_ascii=False)),
+                {'role': 'user', 'content': content + ' Return only the supplied fields. For each body, supply '
+                 'two standalone versions. The complete version preserves details. The concise version must '
+                 'convey the material conclusion and qualifications in three short sentences, aiming for '
+                 '100 characters per sentence including spaces. Omit secondary examples. Both versions '
+                 'must stand alone. Python will measure both and use the first that fits.'}]
+    entry['retained_copy_fields'] = list(locked)
+    reply = complete_budget_output(gateway, messages, patch, entry, stage='report',
+        audit_key='remaining_copy_output_attempts', token_limits=SOURCE_OUTPUT_TOKEN_LIMITS)
+    repaired = reply.model_dump()
+    for key in remaining:
+        if key.endswith('_text'):
+            lengths = entry.setdefault('remaining_copy_lengths', {}).setdefault(key, {})
+            repaired[key] = _fitting_copy_text(repaired[key], targets[key]['maximum_characters'], lengths)
+    return {**values, **repaired}
 
 
 def shorten_additions(gateway, messages, schema, pending, entry, original_count, *,
@@ -578,16 +651,20 @@ def shorten_additions(gateway, messages, schema, pending, entry, original_count,
             audit_key='shortened_output_attempts', token_limits=SOURCE_OUTPUT_TOKEN_LIMITS)
     except LLMStructuredOutputError as exc:
         entry['copy_failure'] = dict(raw_response=exc.response.text, detail=str(exc.__cause__ or exc))
-        if not sentence_compress or getattr(exc.response.usage, 'finish_reason', None) != 'stop':
+        if not sentence_compress:
+            values = _retry_scalar_alongside_split(gateway, exc, fields, split, targets, content, entry)
+            values = patch.model_validate(values).model_dump()
+        elif getattr(exc.response.usage, 'finish_reason', None) != 'stop':
             raise
         # Uneven sentence widths may fail the transport budget while the entire
         # authored alternative still fits. Require the exact complete envelope
         # and every original field; normal schema validation follows selection.
-        try:
-            values = complete_patch(exc, fields)
-        except (ValueError, TypeError):
-            raise exc
-        raw_error = exc
+        else:
+            try:
+                values = complete_patch(exc, fields)
+            except (ValueError, TypeError):
+                raise exc
+            raw_error = exc
     else:
         values = patch.model_validate(reply.model_dump()).model_dump()
     for key, breaks in exact_breaks.items():

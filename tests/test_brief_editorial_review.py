@@ -1,4 +1,5 @@
 """Dated context must not discard a complete, source-bound scenario table."""
+import json
 import pytest
 
 from adaptive_document_agent.agent.executive_brief import ExecutiveBriefWriter
@@ -67,6 +68,7 @@ def test_writer_supplies_literal_identity_without_displacing_selected_evidence()
     ExecutiveBriefWriter(g).generate(result)
     request = client.editorial_calls[1][1]['content']
     assert source in request and 'Independent Research Centre.' in request
-    assert '"identity_source_pages": [13]' in request
+    packet = json.loads(request.split('\n', 1)[1].rsplit('\n', 1)[0])
+    assert packet['document_context']['identity_source_pages'] == [13]
     assert 'General background.' not in request
     assert len(client.editorial_calls) == 2

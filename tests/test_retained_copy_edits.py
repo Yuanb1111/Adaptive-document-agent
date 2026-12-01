@@ -65,6 +65,47 @@ def test_recover_only_complete_unambiguous_spilled_edit_map(problem):
             'finding-a': a, 'finding-b': b}
 
 
+def test_owned_edit_envelope_keeps_siblings_and_uses_normal_revision_gates(monkeypatch):
+    result, context, selection = fixture()
+    iid = selection.ordered_insight_ids[0]
+    packet, aliases = writer_context(context)
+    packet['source_row_assurance'] = source_row_assurance(result, aliases)
+    first = selection.decisions[0].page
+    fixed = 'The source reports the revenue balance.'
+    following = 'The original period applies.'
+    raw = {'pages': {}, 'edits': {iid: {'edits': {
+        'message': [{'span_id': 'copy-0', 'before': None, 'after': fixed}]},
+        'message_append': [following]}}}
+    llm = gateway([raw])
+    generate = llm.client.generate_text
+
+    def stopped_response(*args, **kwargs):
+        response = generate(*args, **kwargs)
+        response.usage.finish_reason = 'stop'
+        return response
+
+    monkeypatch.setattr(llm.client, 'generate_text', stopped_response)
+    revised = revise_retained_pages(llm, result, packet, aliases, selection.model_dump(), {iid: ['Clarify the balance.']})
+    assert revised[iid].message == fixed + ' ' + following
+    assert revised[iid].title == first.title and revised[iid].companion_ids == first.companion_ids
+    assert [entry['operation'] for entry in llm.usage] == ['RetainedPageRevisions']
+    assert retained.selected_record(result) is None
+
+
+@pytest.mark.parametrize('nested', [
+    {'message_append': ['overlapping field']}, {'unrelated-owner': {'message': []}},
+    {'edits': {'message': []}}, {'message': [{'before': 'a', 'span_id': 'copy-0', 'after': 'b'}]},
+    {}, [],
+])
+def test_redundant_edit_envelope_never_discards_fields_or_changes_owner(nested):
+    failure = LLMStructuredOutputError('Invalid revision', response=LLMResponse(
+        text=json.dumps({'edits': {'a': {'edits': nested, 'message_append': ['existing']}}}),
+        usage=LLMUsage(provider='mock', model='mock', finish_reason='stop')))
+    with pytest.raises(LLMStructuredOutputError) as caught:
+        _recover_misplaced_edits(failure, {'a'})
+    assert caught.value is failure
+
+
 def test_unchanged_flagged_span_retries_original_draft_with_its_question():
     result, context, selection = fixture()
     iid = selection.ordered_insight_ids[0]

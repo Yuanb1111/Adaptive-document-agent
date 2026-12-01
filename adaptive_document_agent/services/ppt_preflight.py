@@ -6,6 +6,8 @@ from collections import Counter
 import re
 from typing import Any
 
+from .language_qa import NULL_VALUE_PLACEHOLDER
+
 # Forbidden internal/debug phrases that must never appear in client-facing decks
 BANNED_PHRASES = (
     "calculated result",
@@ -646,12 +648,11 @@ class PresentationPreflight:
                         )
                         for var in unresolved:
                             clean = clean.replace(var, "")
-                    # Check and clean literal "None" or "null" appearing as words
-                    if re.search(r"\b(?:None|null)\b", clean):
+                    if NULL_VALUE_PLACEHOLDER.search(clean):
                         self.issues.append(
                             PreflightIssue(idx, "literal_none_null", "Literal 'None' or 'null' detected in text", severity="warning")
                         )
-                        clean = re.sub(r"\b(?:None|null)\b", "", clean)
+                        clean = NULL_VALUE_PLACEHOLDER.sub("", clean)
                     # Check and clean double spaces
                     if "  " in clean:
                         clean = re.sub(r"[ \t]{2,}", " ", clean)

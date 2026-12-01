@@ -81,13 +81,13 @@ def retain_selection_feedback(previous, *, live_review=False):
     if (previous.failed_stage != 'presentation_selection'
             or previous.failure_details.get('component') != 'RetainedAnalysisSelection'):
         return None
-    issue = next((w for w in reversed(previous.validation_warnings)
-                  if w.code == 'retained_page_draft_rejected'), None)
-    if issue is None:
+    issue_for_draft = next((w for w in reversed(previous.validation_warnings)
+                            if w.code == 'retained_page_draft_rejected'), None)
+    if issue_for_draft is None:
         return None
     from .retained_analysis import selection_context, fingerprint
     try:
-        draft = json.loads(issue.message)
+        draft = json.loads(issue_for_draft.message)
         context = selection_context(previous, source_authoring=True)
         # Older checkpoints stored the structured priority verdict separately.
         # Carry it forward as correction feedback, never as publication approval.
@@ -127,6 +127,13 @@ def retain_selection_feedback(previous, *, live_review=False):
                         reasons.append(issue['reason'])
         record = dict(context_fingerprint=feedback_fingerprint(context), rejected=draft,
                       earlier_page_issues=earlier_page_issues, pending_copy_issues=pending_copy_issues)
+        from .retained_priority_checkpoint import recover_checkpoint_patch
+        try:
+            recovered = recover_checkpoint_patch(previous, context, issue_for_draft, draft)
+        except (ValueError, KeyError, TypeError):
+            recovered = None
+        if recovered is not None:
+            record['recovered_priority_patch'] = recovered
     except (ValueError, KeyError, TypeError):
         return None
     return ValidationIssue(code=CODE, stage='presentation', severity='info',
@@ -134,7 +141,7 @@ def retain_selection_feedback(previous, *, live_review=False):
 
 
 def selection_retry_feedback(result, context):
-    from .retained_analysis import RetainedAnalysisSelection, _validate_selection, repair_omission_ids
+    from .retained_analysis import RetainedAnalysisSelection, _validate_selection, fingerprint, repair_omission_ids
     from .retained_page_sources import rebind_context_evidence, validate_authored_pages
     issue = next((w for w in reversed(result.validation_warnings) if w.code == CODE), None)
     if issue is None:
@@ -145,6 +152,10 @@ def selection_retry_feedback(result, context):
             return None
         rejected = record['rejected']
         draft = rejected['rejected_draft']
+        recovered = record.get('recovered_priority_patch')
+        if (recovered and recovered['source_sha256'] == result.document.sha256
+                and recovered['input_fingerprint'] == fingerprint(context)):
+            draft = recovered['draft']
         selection = RetainedAnalysisSelection.model_validate(draft)
         if repair_omission_ids(selection, context):
             draft = selection.model_dump(mode='json', exclude_none=True)

@@ -125,7 +125,8 @@ def test_brief_retrieves_leading_selected_topic_pages_and_repairs_missing_covera
     assert len(brief.items) == 2
     assert len(client.editorial_calls) == 3
     request = client.editorial_calls[1][1]['content']
-    assert all(f'"page": {page}' in request for page in (10, 11, 12))
+    packet = json.loads(request.split('\n', 1)[1].rsplit('\n', 1)[0])
+    assert {10, 11, 12} <= {row['page'] for row in packet['source_excerpt_scope']}
 
 
 class WebRecorder:

@@ -35,6 +35,26 @@ def copy_request(raw, value, original_count=3):
     return repaired, entry, client
 
 
+def test_valid_split_survives_overlong_scalar_in_same_reply():
+    raw = _outputs('The written agreement governs cancellation.')[0].model_dump(mode='json')
+    original = ' '.join(complete_sentences())
+    raw['additions'][0]['text'] = original
+    raw['additions'].append(deepcopy(raw['additions'][0]))
+    raw['decisions'][0]['brief_item_indexes'] = [4, 5]
+    errors = [dict(loc=['additions', i, 'text'], ctx=dict(max_length=550)) for i in (0, 1)]
+    split = dict(split_at='break_1', labels=['Records', 'Cancellation'])
+    llm, client = gateway([response(json.dumps(dict(addition_0_text=split, addition_1_text=original[:551]))),
+                           response(json.dumps(dict(addition_1_text={
+                               'complete': original, 'concise': ['The agreement governs cancellation.']})))])
+    audit = {}
+    result = shorten_additions(llm, [], SourceIntegrationDraft, (raw, errors), audit, 4)
+    assert audit['retained_copy_fields'] == ['addition_0_text']
+    assert [item.text for item in result.additions] == [
+        complete_sentences()[0] + ' ', 'The agreement governs cancellation.', complete_sentences()[1]]
+    assert result.decisions[0].brief_item_indexes == [4, 5, 6]
+    assert 'addition_0_text' not in client.requests[1][0][0]['content']
+
+
 def test_model_selected_break_copies_exact_words_and_remaps_only_owners():
     first, second = complete_sentences()
     draft, _ = _outputs('The manufacturer must retain the contractual records.')

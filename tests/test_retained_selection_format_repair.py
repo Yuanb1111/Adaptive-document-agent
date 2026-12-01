@@ -28,8 +28,13 @@ def test_format_repair_is_bounded_and_retains_failed_output(kind):
     malformed = valid.replace('"ordered_insight_ids":', 'ordered_insight_ids":', 1)
     repaired = valid.replace('Synthetic complete input coverage', 'Different content') if kind=='changed_content' else '{broken'
     mock = gateway([malformed, repaired])
-    with pytest.raises(LLMResponseError):
+    with pytest.raises(LLMResponseError) as caught:
         retained.select_retained_analysis(mock, result)
+    if kind == 'changed_content':
+        assert 'changed the original content or structure' in str(caught.value)
+        assert 'Different content' not in str(caught.value)
+    else:
+        assert 'remained invalid after one repair attempt' in str(caught.value)
     assert retained.selected_record(result) is None and len(mock.client.calls) == 2
     audit = json.loads(next(w.message for w in result.validation_warnings
                             if w.code=='retained_selection_format_repair'))

@@ -283,9 +283,6 @@ class LLMGateway:
             if response.usage and response.usage.finish_reason == "length":
                 raise LLMResponseError("Format repair output was truncated; missing facts cannot be recovered by reformatting.")
             value = validate_structured_text(response.text, response_model)
-            if preserve_content and not preserves_json_content(invalid_text, response.text):
-                raise LLMResponseError('Format repair changed content or structure; source re-reading is required.')
-            return value
         except AnalysisTimeLimitExceeded as exc:
             if exc.attempts:
                 self._record_failure(exc, stage, operation=response_model.__name__, request_metadata=request_metadata)
@@ -301,6 +298,12 @@ class LLMGateway:
             raise LLMResponseError(
                 f"Structured response for stage '{stage}' remained invalid after one repair attempt ({detail})."
             ) from exc
+        if preserve_content and not preserves_json_content(invalid_text, response.text):
+            raise LLMResponseError(
+                f"Format repair for {response_model.__name__} in stage '{stage}' changed the original "
+                "content or structure. The source must be checked again."
+            )
+        return value
 
     def _record_failure(self, exc: LLMTransportError, stage: str, *, operation: str = "text",
                         request_metadata: dict[str, str | int] | None = None) -> None:

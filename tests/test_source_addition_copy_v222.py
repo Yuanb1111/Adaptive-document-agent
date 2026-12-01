@@ -159,8 +159,8 @@ def test_reopened_same_section_copy_receives_claim_inventory_and_full_slot_budge
     assert 'under 450 characters' not in prompt
 
 
-@pytest.mark.parametrize('invalid', [False, True])
-def test_dense_body_format_uses_bounded_sentences_and_freezes_the_table(invalid):
+@pytest.mark.parametrize('width', [0, 151, 551])
+def test_dense_body_format_uses_bounded_sentences_and_freezes_the_table(width):
     from adaptive_document_agent.agent.source_integration_copy import revise_reopened_additions
     from adaptive_document_agent.services.llm.exceptions import LLMStructuredOutputError
     constraint = 'The contract may be cancelled without compensation.'
@@ -169,19 +169,18 @@ def test_dense_body_format_uses_bounded_sentences_and_freezes_the_table(invalid)
     value = draft.additions[0].model_dump(mode='json')
     value['text'] = 'A' * 551
     value['comparison_table'] = dict(headers=['Term', 'Scope'], rows=[['may be cancelled', 'without compensation']])
-    sentences = ['A' * 151] if invalid else ['The contract may be cancelled.', 'No compensation is payable.']
-    llm, _ = gateway([response(json.dumps({'item_6': value})),
-                      response(json.dumps({'item_6': {'text': sentences}}))])
-    if invalid:
-        with pytest.raises(LLMStructuredOutputError):
-            revise_reopened_additions(llm, [], draft, ['contracts'], 6, {})
-    else:
-        revised = revise_reopened_additions(llm, [], draft, ['contracts'], 6, {})
-        assert revised.additions[0].text == ' '.join(sentences)
-        assert len(revised.additions[0].text) <= 452
-        assert revised.additions[0].model_dump(mode='json')['comparison_table'] == value['comparison_table']
-        assert revised.additions[0].evidence == draft.additions[0].evidence
-    assert len(llm.usage) == 2
+    sentences = ['A' * width] if width else ['The contract may be cancelled.', 'No compensation is payable.']
+    replies = [response(json.dumps({'item_6': value})),
+               response(json.dumps({'item_6': {'text': sentences}}))]
+    if width > 550:
+        replies.append(response(json.dumps({'item_6': {'part_1': constraint}})))
+    llm, _ = gateway(replies)
+    revised = revise_reopened_additions(llm, [], draft, ['contracts'], 6, {})
+    assert revised.additions[0].text == (constraint if width > 550 else ' '.join(sentences))
+    assert len(revised.additions[0].text) <= 550
+    assert revised.additions[0].model_dump(mode='json')['comparison_table'] == value['comparison_table']
+    assert revised.additions[0].evidence == draft.additions[0].evidence
+    assert len(llm.usage) == len(replies)
 
 
 def test_revising_existing_source_table_cannot_drop_it_into_overlong_prose():

@@ -651,7 +651,7 @@ class AuthoredPageErrors(ValueError):
         super().__init__('\n'.join(f'{iid}: {issue}' for iid, issues in by_insight.items() for issue in issues))
 
 
-def validate_authored_pages(selection, context, result):
+def validate_authored_pages(selection, context, result, *, direction_spans=None):
     from adaptive_document_agent.models import PresentationSlide
     from adaptive_document_agent.validation.claim_validator import ClaimValidator
     from .retained_analysis import findings
@@ -674,6 +674,11 @@ def validate_authored_pages(selection, context, result):
                                   source_pages=sorted(context_evidence_pages(decision.page, context, result)))
         observations = [o for o in result.observations if o.id in ids]
         errors = ClaimValidator().validate_slide(probe, observations)
+        if direction_spans is not None and errors and not copy_errors:
+            from .retained_revision_drivers import authored_direction_offsets
+            spans = authored_direction_offsets(decision.page.message, probe.message, errors)
+            if spans:
+                direction_spans[insight.id] = spans
         if copy_errors:
             failures[insight.id] = copy_errors
         if not errors:

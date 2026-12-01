@@ -110,7 +110,7 @@ def scoped_calculation_catalog(observations: list[Observation],scopes) -> dict[s
     """
     output=calculation_catalog(observations)
     index={o.id:o for o in observations}
-    for scope in {tuple(sorted(set(ids))) for ids in scopes}:
+    for scope in sorted({tuple(sorted(set(ids))) for ids in scopes}):
         if not scope or set(scope)-index.keys():continue
         for cid,calculation in calculation_catalog([index[oid] for oid in scope]).items():
             if cid in output and output[cid]!=calculation:

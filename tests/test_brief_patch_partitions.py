@@ -109,3 +109,57 @@ def test_schema_failure_retains_complete_successful_siblings_only_as_unverified_
     assert retained['item_1']['text'] == retained['item_2']['text'] == 'A finding.'
     assert len(retained['item_0']['text']) > 550
     assert all('response' in audit['patch_partitions'][i] for i in (1, 2))
+
+
+@pytest.mark.parametrize('fallback', [False, True])
+def test_large_five_item_patch_shares_sources_and_keeps_each_quantity_and_citation_owned(fallback):
+    from adaptive_document_agent.agent.brief_evidence_blocks import ReferencedBriefItem
+    from adaptive_document_agent.agent.brief_patch_partitions import generate_patch
+    from adaptive_document_agent.agent.brief_quantity_references import quantity_patch_fields, expand_quantity_patch
+    from adaptive_document_agent.services.llm.exceptions import LLMStructuredOutputError
+
+    items = [f'item_{i}' for i in range(5)]
+    errors = {key: ['unsupported numeric claims'] for key in items[:2]}
+    money = {key: [dict(amount_text=f'USD {i + 1} million')] for i, key in enumerate(items[:2])}
+    fields, catalogs = quantity_patch_fields({key: (ReferencedBriefItem, ...) for key in items}, money, errors)
+    schema = create_model('ExecutiveBriefPatch', __config__=ConfigDict(extra='forbid'), **fields, title=(str, ...))
+    evidence = {f'p{i}_b1': dict(text='A verified source sentence. ' * 400, page=i) for i in range(1, 6)}
+    locked = {'item_5': dict(label='Locked item', text='Its accepted copy.')}
+    context = dict(evidence_blocks=evidence, locked_items=locked,
+        invalid_items={key: dict(label=key, text='Draft.') for key in items}, validation_errors=errors,
+        source_quantity_reference_options=catalogs)
+    audit, calls = {}, []
+
+    class Gateway:
+        discovery_workers = 4
+
+        def generate_structured(self, messages, response_model, **kwargs):
+            keys = tuple(response_model.model_fields)
+            owned = [key for key in keys if key.startswith('item_')]
+            calls.append(keys)
+            scoped = json.loads(messages[-2]['content'].split('\n', 1)[1].rsplit('\n', 1)[0])
+            assert set(scoped['invalid_items']) == set(owned)
+            assert scoped['evidence_blocks'] == evidence and scoped['locked_items'] == locked
+            assert set(scoped['parallel_sibling_drafts']) == set(items) - set(owned)
+            assert scoped['source_quantity_reference_options'] == {k: catalogs[k] for k in owned if k in catalogs}
+            if fallback and owned == items[2:]:
+                raise LLMStructuredOutputError('Truncated', response=LLMResponse(text='{"item_2":',
+                    usage=LLMUsage(provider='mock', model='mock', finish_reason='length')))
+            reply = {k: dict(label=k, text=['Amount: ', dict(quantity_ref='q0')] if k in catalogs else 'A claim.',
+                evidence=[dict(ref=f'p{items.index(k) + 1}_b1')]) for k in owned}
+            if 'title' in keys:
+                reply['title'] = 'Corrected title'
+            return response_model.model_validate(reply)
+
+    response = generate_patch(Gateway(), [dict(role='system', content='Use the complete source.'),
+        dict(role='user', content='context')], schema, context, audit)
+    expected_calls = [(*items[:2], 'title'), tuple(items[2:])]
+    if fallback:
+        expected_calls.extend((key,) for key in items[2:])
+        assert [record['requested_fields'] for record in audit['patch_partitions'][1]['capacity_partitions']
+                ] == [[key] for key in items[2:]]
+    assert sorted(calls) == sorted(expected_calls)
+    expanded = expand_quantity_patch(response.model_dump(mode='json'), catalogs)
+    assert [expanded[k]['text'] for k in items[:2]] == ['Amount: USD 1 million', 'Amount: USD 2 million']
+    assert [expanded[k]['evidence'][0]['ref'] for k in items] == list(evidence)
+    assert expanded['title'] == 'Corrected title' and 'item_5' not in expanded

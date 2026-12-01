@@ -26,7 +26,13 @@ def _owned_correction_source_pages(reasons, anchors, available_pages):
         references = list(_REVIEW_PAGE_REFERENCE.finditer(reason))
         if not references:
             return sorted(available)
-        for first, last in (reference.groups() for reference in references):
+        for reference in references:
+            # A compact page list may continue without another page label.
+            # A partial match must not hide that remaining evidence.
+            if re.match(r'\s*(?:[,;/&]\s*(?:(?:and|or)\s+)?|(?:and|or)\s+)\d',
+                        reason[reference.end():], re.I):
+                return sorted(available)
+            first, last = reference.groups()
             start, end = int(first), int(last or first)
             if start > end or end - start >= len(available):
                 return sorted(available)
@@ -145,6 +151,18 @@ def _recover_misplaced_edits(error, expected, schema=RetainedPageRevisions, *, c
             raise error
         combined = {**edits, **misplaced}
         normalized = False
+        for iid, edit in combined.items():
+            if not isinstance(edit, dict) or 'edits' not in edit:
+                continue
+            # A redundant envelope on one owned page can wrap some of its
+            # fields while other fields stay beside it. Never overwrite either
+            # occurrence or move an edit between owners.
+            nested = edit['edits']
+            if not isinstance(nested, dict) or not nested or nested.keys() & edit.keys():
+                raise error
+            siblings = {field: value for field, value in edit.items() if field != 'edits'}
+            combined[iid] = {**siblings, **nested}
+            normalized = True
         if schema is PublishedPageRevisions and published:
             from .published_description_edits import recover_display_prefix
             for iid, edit in combined.items():
@@ -185,11 +203,15 @@ def _unchanged_copy_errors(revision, current, proposed):
     return errors
 
 
-def merge_page_revisions(revision, decisions, expected, *, published_descriptions=None):
-    """Compile one response against the same immutable draft used by its writer."""
+def _require_revision_owners(revision, expected):
     if (revision.pages.keys() & revision.edits.keys()
             or (revision.pages.keys() | revision.edits.keys()) != expected):
         raise ValueError('Page revision must replace exactly the flagged insight IDs')
+
+
+def merge_page_revisions(revision, decisions, expected, *, published_descriptions=None):
+    """Compile one response against the same immutable draft used by its writer."""
+    _require_revision_owners(revision, expected)
     replacements = dict(revision.pages)
     addressed = published_descriptions or {}
     for iid in revision.pages.keys() & addressed.keys():
@@ -218,7 +240,7 @@ def merge_page_revisions(revision, decisions, expected, *, published_description
     return replacements
 
 
-def copy_contract_errors(replacements, packet, aliases, result):
+def copy_contract_errors(replacements, packet, aliases, result, *, direction_spans=None):
     from .retained_analysis import RetainedAnalysisSelection
     from .retained_page_sources import AuthoredPageErrors, validate_authored_pages,rebind_context_evidence
     probe = RetainedAnalysisSelection(decisions=[dict(insight_id=iid, decision='include',
@@ -234,7 +256,8 @@ def copy_contract_errors(replacements, packet, aliases, result):
             replacements[decision.insight_id].context_evidence=decision.page.context_evidence
             replacements[decision.insight_id].source_context=decision.page.source_context
     try:
-        validate_authored_pages(probe, context, result)
+        validate_authored_pages(probe, context, result, **(
+            {'direction_spans': direction_spans} if direction_spans is not None else {}))
     except AuthoredPageErrors as exc:
         return exc.by_insight
     return {}
@@ -242,9 +265,12 @@ def copy_contract_errors(replacements, packet, aliases, result):
 
 def revise_retained_pages(gateway, result, packet, aliases, draft, issues, *, earlier_issues=None,
                           preserve_numeric_inputs=False, rejected_attempts=None, description_edits=None,
-                          prefer_sparse_descriptions=True, prefer_quoted_sentences=True, published_descriptions=None):
+                          prefer_sparse_descriptions=True, prefer_quoted_sentences=True, published_descriptions=None,
+                          locate_single_owner=False):
     """Isolate flagged pages in fast cloud mode; no worker merges or approves copy."""
     publication = {'published_descriptions': published_descriptions} if published_descriptions else {}
+    if locate_single_owner:
+        publication['locate_single_owner'] = True
     if getattr(gateway, 'discovery_workers', 1) >= 8 and len(issues) > 1:
         from .retained_page_revision_parallel import revise_owned_pages
         return revise_owned_pages(issues, lambda own_issues: _revise_page_batch(
@@ -263,7 +289,8 @@ def revise_retained_pages(gateway, result, packet, aliases, draft, issues, *, ea
 
 def _revise_page_batch(gateway, result, packet, aliases, draft, issues, *, earlier_issues=None,
                        preserve_numeric_inputs=False, rejected_attempts=None, description_edits=None,
-                       prefer_sparse_descriptions=True, prefer_quoted_sentences=True, published_descriptions=None):
+                       prefer_sparse_descriptions=True, prefer_quoted_sentences=True, published_descriptions=None,
+                       locate_single_owner=False):
     from adaptive_document_agent.services.source_citations import evidence_pages
     from adaptive_document_agent.services.presentation_evidence import calculation_catalog
     findings = {f['insight']['id']: f for f in packet['findings']}
@@ -294,7 +321,7 @@ def _revise_page_batch(gateway, result, packet, aliases, draft, issues, *, earli
     for iid, slots in published.items():
         by_page[iid]['published_source_descriptions'] = slots
     use_owned_writer = getattr(gateway, 'discovery_workers', 1) >= 8 and len(issues) == 1
-    if use_owned_writer:
+    if use_owned_writer or (locate_single_owner and len(issues) == 1):
         iid, = issues
         original = RetainedPage.model_validate(by_page[iid]['draft'])
         anchors = set(by_page[iid]['source_page_numbers']) | {q.page for q in original.all_context_evidence}
@@ -494,6 +521,7 @@ def _revise_page_batch(gateway, result, packet, aliases, draft, issues, *, earli
             'supported explanation once in its source slot. Preserve each distinct source qualification. '
             'The corrected page still undergoes independent source review.')
     replacements, current = {}, decisions
+    preserved_siblings = {}
     active = issues.keys()
     def check_candidate(iid, page):
         if len(page.message) > local_limits[iid] or not set(decisions[iid]['page']['companion_ids']) <= set(page.companion_ids):
@@ -521,11 +549,25 @@ def _revise_page_batch(gateway, result, packet, aliases, draft, issues, *, earli
             from .retained_revision_choices import choose_revision_candidates
             revision, pending = choose_revision_candidates(
                 gateway, alternates, schema, current, active, published, issues, check_candidate)
+        if preserved_siblings:
+            # Validate the full response against the request it actually answered.
+            # An older aggregate retry repeats every owner, even those whose
+            # initial replacement was already independently valid locally.
+            from .retained_revision_siblings import restrict_revision
+            _require_revision_owners(revision, active)
+            active = active - preserved_siblings.keys()
+            revision = restrict_revision(revision, active)
+            pending = {iid: reasons for iid, reasons in pending.items() if iid in active}
         try:
             proposed = merge_page_revisions(revision, current, active, published_descriptions=published)
         except (CopySpanError, ValidationError) as exc:
             if attempt or not revision.edits:
                 raise
+            if len(active) > 1:
+                from .retained_revision_siblings import valid_siblings
+                preserved_siblings = valid_siblings(revision, current, active - pending.keys(),
+                    validate=check_candidate, published=published, by_page=by_page, questions=issues)
+                replacements.update(preserved_siblings)
             errors = {iid: [str(exc)] for iid in active}
         else:
             replacements.update(proposed)
@@ -561,6 +603,25 @@ def _revise_page_batch(gateway, result, packet, aliases, draft, issues, *, earli
                 return replacements
             if attempt:
                 from .retained_page_sources import AuthoredPageErrors
+                if len(errors) == 1:
+                    from .retained_revision_proofs import select_revised_proofs
+                    owner, = errors
+                    rebound = select_revised_proofs(gateway, owner, proposed[owner], errors[owner], packet, result)
+                    if rebound is not None:
+                        direction_spans = {}
+                        errors = copy_contract_errors({owner: rebound}, packet, aliases, result,
+                                                      direction_spans=direction_spans)
+                        if owner in direction_spans:
+                            from .retained_revision_drivers import revise_source_drivers
+                            def validate_driver(candidate):
+                                return copy_contract_errors({owner: candidate}, packet, aliases, result)
+                            attributed = revise_source_drivers(gateway, owner, rebound, direction_spans[owner],
+                                result.document, local_limits[owner], validate_driver)
+                            if attributed is not None:
+                                rebound = attributed
+                                errors = validate_driver(rebound)
+                        if not errors:
+                            return {**replacements, owner: rebound}
                 raise AuthoredPageErrors(errors)
             # A no-op on a flagged span can come with a redundant, unapproved
             # appendix. Let its writer work from the last intact draft.
@@ -573,6 +634,18 @@ def _revise_page_batch(gateway, result, packet, aliases, draft, issues, *, earli
                                            'errors': reasons} for iid, reasons in errors.items()}
         payload['earlier_review_questions'] = {
             iid: [*issues.get(iid, []), *(earlier_issues or {}).get(iid, [])] for iid in errors}
+        if len(errors) == 1:
+            iid, = errors
+            # This writer repairs only the remaining owner's local contract.
+            # Both the original and revised proof locations must stay visible.
+            anchors = set(by_page[iid]['source_page_numbers'])
+            for page in (by_page[iid]['draft'], current[iid]['page']):
+                anchors.update(q.page for q in RetainedPage.model_validate(page).all_context_evidence)
+            available = {p['page'] for p in payload['source_pages']}
+            if anchors <= available:
+                selected = _owned_correction_source_pages(
+                    [*errors[iid], *payload['earlier_review_questions'][iid]], anchors, available)
+                payload['source_pages'] = [p for p in payload['source_pages'] if p['page'] in selected]
         active = errors.keys()
         messages = [*messages[:2], dict(role='user', content=
             'The proposed edits failed exact-span, merged-length or deterministic source binding. '
