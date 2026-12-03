@@ -9,6 +9,28 @@ from adaptive_document_agent.utils.caching import DiskCache
 from tests.test_streamlit_auto_flow import _Streamlit
 
 
+def test_new_table_cache_keeps_only_matching_open_reporting_retry():
+    from adaptive_document_agent.utils.hashing import sha256_bytes
+    raw, settings = b'original-pdf', LLMSettings(model='test')
+    old = app._analysis_scope_key(raw, 'focus', settings, extraction_version='extraction-v24')
+    new = app._analysis_scope_key(raw, 'focus', settings)
+    assert new != old
+    checkpoint = PipelineResult(document=ParsedDocument(document_id='doc', sha256=sha256_bytes(raw),
+        safe_filename='source.pdf', page_count=1), profile=DocumentProfile(),
+        pipeline_version=app.PIPELINE_VERSION, pipeline_state='partial', retry_from='reporting')
+    st = SimpleNamespace(session_state=dict(analysis_partial_key=old, analysis_partial=checkpoint,
+        analysis_result_key=old, analysis_result=checkpoint, analysis_failure={'scope_key': old, 'scope': None}))
+    other = app._analysis_scope_key(raw, 'different', settings)
+    app._restore_reporting_retry(st, raw, 'different', settings, other)
+    assert app._retry_checkpoint(st, other) is None and st.session_state['analysis_partial_key'] == old
+    st.session_state['analysis_attempts'] = {old: {'state': 'running'}}
+    assert app._restore_reporting_retry(st, raw, 'focus', settings, new) == old
+    st.session_state['analysis_attempts'].clear()
+    app._restore_reporting_retry(st, raw, 'focus', settings, new)
+    assert app._retry_checkpoint(st, new) is checkpoint and app._analysis_failure(st, new)['scope_key'] == new
+    assert st.session_state['analysis_result_key'] == new
+
+
 def test_simple_reasoning_policy_invalidates_completed_result_cache():
     settings = LLMSettings(model="test", simple_task_reasoning="reduced")
     reduced = app._analysis_scope_key(b"pdf", "", settings)

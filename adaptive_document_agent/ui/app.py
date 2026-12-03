@@ -22,7 +22,7 @@ _LOGGER = logging.getLogger("adaptive_document_agent.timing.analysis_attempt")
 _ATTEMPT_LOCK = Lock()
 
 
-def _analysis_scope_key(raw_pdf: bytes, analysis_focus: str, settings) -> str:
+def _analysis_scope_key(raw_pdf: bytes, analysis_focus: str, settings, *, extraction_version=None) -> str:
     """Invalidate finished outputs independently of reusable model/extraction caches."""
     return sha256_bytes(
         "|".join(
@@ -30,7 +30,7 @@ def _analysis_scope_key(raw_pdf: bytes, analysis_focus: str, settings) -> str:
                 PIPELINE_VERSION,
                 PRESENTATION_VERSION,
                 ANALYSIS_VERSION,
-                EXTRACTION_VERSION,
+                extraction_version or EXTRACTION_VERSION,
                 sha256_bytes(raw_pdf),
                 analysis_focus.strip(),
                 settings.provider.value,
@@ -88,6 +88,30 @@ def _retry_checkpoint(st, scope_key):
             p.table_extraction_status == 'failed' for p in result.document.pages):
         return result
     return None
+
+
+def _restore_reporting_retry(st, raw_pdf, instructions, settings, scope_key):
+    """Keep the open reporting retry when only the borderless table cache version changed."""
+    state = st.session_state
+    old = state.get('analysis_partial_key')
+    if (not old or old == scope_key or scope_key in state.get('analysis_attempts', {})
+            or old != _analysis_scope_key(raw_pdf, instructions, settings, extraction_version='extraction-v24')):
+        return
+    checkpoint = _retry_checkpoint(st, old)
+    old_attempt = state.get('analysis_attempts', {}).get(old, {})
+    if (checkpoint and checkpoint.document.sha256 == sha256_bytes(raw_pdf)
+            and (old_attempt.get('state') == 'running' or not old_attempt.get('published', True))):
+        return old
+    failure = _analysis_failure(st, old)
+    if (checkpoint is None or checkpoint.pipeline_state != 'partial' or checkpoint.retry_from != 'reporting'
+            or checkpoint.document.sha256 != sha256_bytes(raw_pdf) or not failure):
+        return
+    state['analysis_partial_key'] = scope_key
+    state['analysis_failure'] = {**failure, 'scope_key': scope_key}
+    if state.get('analysis_result_key') == old and state.get('analysis_result') is checkpoint:
+        state['analysis_result_key'] = scope_key
+    if state.get('analysis_scope_key') == old:
+        state['analysis_scope_key'] = scope_key
 
 
 def _retry_analysis_button(st, scope_key):
@@ -311,6 +335,7 @@ def run_app() -> None:
         return
     raw_pdf = uploaded.getvalue()
     scope_key = _analysis_scope_key(raw_pdf, scope_instructions, settings)
+    scope_key = _restore_reporting_retry(st, raw_pdf, scope_instructions, settings, scope_key) or scope_key
     result = st.session_state.get("analysis_result") if st.session_state.get("analysis_result_key") == scope_key else None
     from .processing_progress import ProcessingProgress
     progress = ProcessingProgress(st.empty(), timer=st.empty())
