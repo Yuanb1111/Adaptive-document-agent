@@ -39,11 +39,17 @@ def generate_summary_presentation(gateway, result, pages, response_model, *, sco
     company = CompanyProfile(summary_review=review)
     try:
         review.source_blocks = source_blocks(result, pages)
-        with record_timing(review.timings_ms, 'reading'):
-            read_summary(gateway, result, review, cancelled=cancelled)
         requirements = result.profile.report_requirements
         from adaptive_document_agent.services.slide_budgets import introduction_limit
         limit = introduction_limit(requirements)
+        from .introduction_scope_revision import prior_scope_reading
+        previous = prior_scope_reading(result, review, limit)
+        if previous is None:
+            with record_timing(review.timings_ms, 'reading'):
+                read_summary(gateway, result, review, cancelled=cancelled)
+        else:
+            review = previous
+            company.summary_review = review
         if limit is not None:
             # Allocate a bounded share to the introduction before writing local
             # themes. Actual total/body counts are checked against the export.

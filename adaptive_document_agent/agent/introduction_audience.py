@@ -132,6 +132,52 @@ def select_introduction_audience(gateway, result, review, *, cancelled=None):
     rules += ' ' + QUALIFIED_ASSERTION_RULE
     messages = [{'role':'system','content':rules + ' ' + _AUTHOR_EVIDENCE_RULE},
                 untrusted_document_message(json.dumps(source,ensure_ascii=False))]
+    review_rules = rules + (' Independently review this proposed selection. Accept only '
+         'if the included union explains the actual source subject and essential context accurately '
+         'and the omitted parts have defensible relevance/redundancy reasons. Review all source parts, '
+         'including short important paragraphs and material qualifications. Do not demand every '
+         'financial/technical table or transaction detail on introduction slides. Reject missing '
+         'essential scope, conditions, misleading positive-only selection or unjustified omissions. '
+         'Also review the required_meanings against each included part in FULL: reject an incomplete '
+         'checklist that keeps names/categories but loses their defining characteristics, material '
+         'contrasts or qualifications, or bundles unrelated assertions that cannot be checked '
+         'individually. This checklist will bind the author and subsequent reviewer. '
+         'Inspect every included meaning before returning a verdict; report all detected '
+         'defects and affected part_ids, not only the first issue. For a current meaning '
+         'that contains a comparison, report all detected missing or wrongly scoped elements '
+         'of that comparison together in the exact meaning’s finding. A sentence or shared source '
+         'may contain multiple independent assertions; do not treat their common subject, '
+         'period or attribution as grounds for bundling them. '
+         'Verify EVERY meaning as actual audience copy against its OWN complete source part. '
+         'Reject unsupported values, scope, causal claims, units, periods, attribution and uncertainty. '
+         'Canonical source_quote fields are the original owning passage copied by Python and '
+         'retained in the audit, not evidence authored by a model. This review wire references '
+         'that complete source.parts[].source_text by part_id rather than repeating each '
+         'canonical quotation. Empty source_quote fields in newly authored meanings or returned '
+         'review findings reference their owning part before Python binds the evidence. '
+         'They never require clearing canonical evidence already bound in the supplied draft; '
+         'omitted repeated fields are not missing evidence. '
+         'proposed_source_quote, if present, is an untrusted diagnostic proposal and '
+         'cannot establish evidence or replace the actual source. Copying an owned passage does '
+         'not prove the assertion: reject a meaning not grounded in that exact part. '
+         'When rejecting, set repair_scope=meanings if the include/omit selection is defensible '
+         'and only the included required_meanings need correction or splitting. Keep each '
+         'independent assertion separate while keeping its necessary period, basis, attribution '
+         'and conditions together. Use repair_scope=selection when importance/omission '
+         'decisions themselves must change. '
+         'If meaning_revision_base is supplied, also compare its chosen assertions against '
+         'the revised union: a meaning-only correction must preserve every previously '
+         'selected intended central assertion and its necessary qualifiers, with unsupported '
+         'wording corrected to the scope established by its own source. Do not demand '
+         'preservation of an unsupported stronger statement. Reject dropping or '
+         'substituting a selected assertion merely to avoid the earlier review failure. '
+         'If inventory_revision_base is supplied, also review the original malformed inventory '
+         'against the corrected selection. Identifier correction does not justify dropping '
+         'supported included assertions, inventing claims or changing their source ownership. '
+         'Judge resolved duplicate or unknown identifiers against the complete actual source; '
+         'reject unsupported reassignment or loss of selected meaning. An all-omitted original '
+         'requires a defensible source-based new selection, not automatic inclusion. '
+         'Return a verdict only; do not author slide copy.')
     attempts = []
     selection = None
     meaning_revision_base = None
@@ -141,10 +187,18 @@ def select_introduction_audience(gateway, result, review, *, cancelled=None):
     binding_budget = {'used': False}
     meaning_resolution = None
     from .introduction_recovery import IntroductionRepairBudget, MAX_SEMANTIC_REVIEWS
+    from .introduction_scope_revision import needs_scope_revision, rejected_scope_checkpoint, revise_scope
     recovery = IntroductionRepairBudget(audit_cursor=len(review.plan_audits))
+    scope_revision = None
+    start = 0
+    previous = rejected_scope_checkpoint(review, source, review_rules)
+    if previous:
+        selection, values, verdict, start = previous
+        selection, scope_revision = revise_scope(gateway, source, selection, values, verdict, review,
+                                                 cancelled=cancelled)
     # Three standard rounds, then bounded recovery for newly discovered bound
     # source findings. Every correction still needs a fresh independent review.
-    for attempt in range(MAX_SEMANTIC_REVIEWS):
+    for attempt in range(start, MAX_SEMANTIC_REVIEWS):
         if selection is None:
             selection = complete_response(gateway, messages, IntroductionAudienceSelection, cancelled=cancelled)
         from .introduction_selection_inventory import inventory_diagnostics, invalid_inventory, repair_selection_inventory
@@ -167,63 +221,17 @@ def select_introduction_audience(gateway, result, review, *, cancelled=None):
                     meaning['proposed_source_quote'] = proposed
         from adaptive_document_agent.services.introduction_audience import validate_required_meanings
         validate_required_meanings(review, values)
-        review_rules = rules + (' Independently review this proposed selection. Accept only '
-             'if the included union explains the actual source subject and essential context accurately '
-             'and the omitted parts have defensible relevance/redundancy reasons. Review all source parts, '
-             'including short important paragraphs and material qualifications. Do not demand every '
-             'financial/technical table or transaction detail on introduction slides. Reject missing '
-             'essential scope, conditions, misleading positive-only selection or unjustified omissions. '
-             'Also review the required_meanings against each included part in FULL: reject an incomplete '
-             'checklist that keeps names/categories but loses their defining characteristics, material '
-             'contrasts or qualifications, or bundles unrelated assertions that cannot be checked '
-             'individually. This checklist will bind the author and subsequent reviewer. '
-             'Inspect every included meaning before returning a verdict; report all detected '
-             'defects and affected part_ids, not only the first issue. For a current meaning '
-             'that contains a comparison, report all detected missing or wrongly scoped elements '
-             'of that comparison together in the exact meaning’s finding. A sentence or shared source '
-             'may contain multiple independent assertions; do not treat their common subject, '
-             'period or attribution as grounds for bundling them. '
-             'Verify EVERY meaning as actual audience copy against its OWN complete source part. '
-             'Reject unsupported values, scope, causal claims, units, periods, attribution and uncertainty. '
-             'Canonical source_quote fields are the original owning passage copied by Python and '
-             'retained in the audit, not evidence authored by a model. This review wire references '
-             'that complete source.parts[].source_text by part_id rather than repeating each '
-             'canonical quotation. Empty source_quote fields in newly authored meanings or returned '
-             'review findings reference their owning part before Python binds the evidence. '
-             'They never require clearing canonical evidence already bound in the supplied draft; '
-             'omitted repeated fields are not missing evidence. '
-             'proposed_source_quote, if present, is an untrusted diagnostic proposal and '
-             'cannot establish evidence or replace the actual source. Copying an owned passage does '
-             'not prove the assertion: reject a meaning not grounded in that exact part. '
-             'When rejecting, set repair_scope=meanings if the include/omit selection is defensible '
-             'and only the included required_meanings need correction or splitting. Keep each '
-             'independent assertion separate while keeping its necessary period, basis, attribution '
-             'and conditions together. Use repair_scope=selection when importance/omission '
-             'decisions themselves must change. '
-             'If meaning_revision_base is supplied, also compare its chosen assertions against '
-             'the revised union: a meaning-only correction must preserve every previously '
-             'selected intended central assertion and its necessary qualifiers, with unsupported '
-             'wording corrected to the scope established by its own source. Do not demand '
-             'preservation of an unsupported stronger statement. Reject dropping or '
-             'substituting a selected assertion merely to avoid the earlier review failure. '
-             'If inventory_revision_base is supplied, also review the original malformed inventory '
-             'against the corrected selection. Identifier correction does not justify dropping '
-             'supported included assertions, inventing claims or changing their source ownership. '
-             'Judge resolved duplicate or unknown identifiers against the complete actual source; '
-             'reject unsupported reassignment or loss of selected meaning. An all-omitted original '
-             'requires a defensible source-based new selection, not automatic inclusion. '
-             'Return a verdict only; do not author slide copy.')
         verdict = review_current_selection(gateway, source, values, review_rules, review,
             attempt=attempt, meaning_revision_base=meaning_revision_base,
             inventory_revision_base=inventory_revision_base, binding_budget=binding_budget,
-            cancelled=cancelled, meaning_resolution=meaning_resolution)
+            cancelled=cancelled, meaning_resolution=meaning_resolution, scope_revision=scope_revision)
         primary_verdict = verdict
         if verdict.accepted and getattr(gateway, 'discovery_workers', 1) >= 8:
             from .introduction_source_entailment import SOURCE_ENTAILMENT_RULES
             verdict = review_current_selection(gateway, source, values, SOURCE_ENTAILMENT_RULES, review,
                 attempt=attempt, meaning_revision_base=meaning_revision_base,
                 inventory_revision_base=inventory_revision_base, binding_budget=binding_budget,
-                cancelled=cancelled, meaning_resolution=meaning_resolution)
+                cancelled=cancelled, meaning_resolution=meaning_resolution, scope_revision=scope_revision)
         attempts.append({'decisions':values,'review':verdict.model_dump(),
                          **({'selection_review':primary_verdict.model_dump(),
                              'source_entailment_review':verdict.model_dump()}
@@ -239,6 +247,15 @@ def select_introduction_audience(gateway, result, review, *, cancelled=None):
                 'independent_review':verdict.model_dump(),'attempts':attempts}
             audience_part_ids(review)
             return
+        if needs_scope_revision(verdict, values, source['audience_prose_target_words']):
+            if scope_revision or attempt + 1 >= MAX_SEMANTIC_REVIEWS:
+                break
+            selection, scope_revision = revise_scope(gateway, source, selection, values, verdict, review,
+                                                     cancelled=cancelled)
+            # The reviewer reopened selection. The new current assertions and
+            # their owners remain exact; prior meaning-only baselines are history.
+            meaning_revision_base = inventory_revision_base = meaning_resolution = None
+            continue
         if not recovery.allow_repair(values, verdict, review, attempt=attempt):
             break
         if not meaning_repair_used and verdict.repair_scope == 'meanings':

@@ -50,6 +50,8 @@ class PreparedCompanyIntroduction:
         self._source = PipelineResult(
             document=result.document.model_copy(deep=True),
             profile=result.profile.model_copy(deep=True),
+            validation_warnings=[issue.model_copy(deep=True) for issue in result.validation_warnings
+                                 if issue.code == 'introduction_selection_retry_input'],
         )
         self._draft = PresentationPlan(title="Introduction draft")
         self._future: Future | None = None

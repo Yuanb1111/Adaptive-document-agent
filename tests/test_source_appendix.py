@@ -12,6 +12,103 @@ from adaptive_document_agent.services.source_appendix import source_passages
 from tests.test_source_integration_v166 import fixture
 
 
+def test_fitting_an_overlong_field_preserves_other_fields_and_never_slices_authored_copy():
+    from adaptive_document_agent.agent.source_appendix_review import AppendixDispositions, _fit_conclusions
+    long_text = 'An unchanged source-supported condition. ' * 20
+    proposal = AppendixDispositions(sections=[dict(section_id='scope', disposition='include',
+        reason='Preserve conditions.', references=['P1.1'], conclusions=[
+            dict(label='A long descriptive heading ' * 3, text=long_text, references=['P1.1']),
+            dict(label='Other finding', text='Other supported text.', references=['P1.1'])])])
+    original = proposal.model_copy(deep=True)
+    class Client:
+        def generate_structured(self, messages, schema, **kwargs):
+            if schema.__name__ == 'AppendixFieldAlternatives':
+                return schema(s0_i0=[long_text], s0_i0_heading=['An even longer heading. ' * 5, 'Service conditions'])
+            assert set(schema.model_fields) == {'s0_i0'}
+            return schema(s0_i0=['The service depends on staff training.'])
+    _fit_conclusions(Client(), proposal, {'P1.1': {'text': 'The service depends on staff training.'}}, {})
+    actual, other = proposal.sections[0].conclusions
+    assert actual.label == 'Service conditions' and actual.text == 'The service depends on staff training.'
+    assert actual.references == original.sections[0].conclusions[0].references
+    assert other == original.sections[0].conclusions[1]
+
+
+def test_remaining_appendix_slots_and_objections_survive_invalid_scoped_patch():
+    result, condition = fixture()
+    result.validation_warnings.append(ValidationIssue(code=SELECTION_CODE, severity='info', stage='report',
+        message=json.dumps({'chart_interpretation': True})))
+    checks = result.profile.source_coverage.checks
+    checks.append(checks[0].model_copy(update={'section_id': 'additional'}))
+    writes, reviews = [], []
+
+    class Client:
+        def generate_structured(self, messages, schema, **kwargs):
+            packet = json.loads(messages[-1]['content'].split('\n', 1)[1].rsplit('\n', 1)[0])
+            if schema.__name__ == 'AppendixDispositions':
+                writes.append(packet)
+                if len(writes) == 1:
+                    return schema(sections=[dict(section_id=sid, disposition='include', references=['P12.1'],
+                        reason='The cancellation right affects purchases.', conclusions=[dict(label='Contract terms',
+                        text=condition, references=['P12.1'])] if sid == 'contracts' else [dict(label='Purchases',
+                        text='Customers may cancel purchases.', references=['P12.1'])]) for sid in packet['requested']])
+                assert packet['requested'] == ['additional'] and packet['context']['available_new_items'] == 3
+                assert packet['feedback'] == {'additional': 'Assess the effect on demand.'}
+                row = packet['previous']['additional']
+                if len(writes) == 2:
+                    row['conclusions'] *= 4
+                else:
+                    assert packet['protocol_error'] and len(row['conclusions']) == 1
+                    row['conclusions'][0]['text'] = 'Cancellation rights limit the certainty of future demand.'
+                return schema(sections=[row])
+            reviews.append(packet)
+            return schema(verdicts=[dict(section_id=row['section_id'],
+                accepted=row['section_id']=='contracts' or len(reviews)>1, reason='Assess the effect on demand.')
+                for row in packet['decisions']])
+
+    merged = review_supplementary_sources(Client(), result, result.executive_brief)
+    assert resolved_source_check_ids(result, merged) == {'additional', 'contracts'}
+    assert len(writes) == 3 and len(reviews) == 2
+
+
+@pytest.mark.parametrize('accept_correction', [True, False])
+def test_last_protocol_attempt_can_receive_one_source_review_correction(accept_correction):
+    result, condition = fixture()
+    result.validation_warnings.append(ValidationIssue(code=SELECTION_CODE, severity='info', stage='report',
+        message=json.dumps({'chart_interpretation': True})))
+    writes, reviews = [], []
+
+    class Client:
+        def generate_structured(self, messages, schema, **kwargs):
+            packet = json.loads(messages[-1]['content'].split('\n', 1)[1].rsplit('\n', 1)[0])
+            if schema.__name__ == 'AppendixDispositions':
+                writes.append(packet)
+                if len(writes) <= 2:
+                    return schema(sections=[])
+                return schema(sections=[dict(section_id='contracts', disposition='include',
+                    reason='Early termination affects demand certainty.', references=['P12.1'],
+                    conclusions=[dict(label='Contract risk', text=condition, references=['P12.1'])])])
+            reviews.append(packet)
+            return schema(verdicts=[dict(section_id='contracts', accepted=accept_correction and len(reviews)==2,
+                reason='Preserve the exact termination condition.')])
+
+    updated = review_supplementary_sources(Client(), result, result.executive_brief)
+    assert len(writes) == 4 and len(reviews) == 2
+    assert writes[-1]['feedback'] == {'contracts': 'Preserve the exact termination condition.'}
+    assert bool(resolved_source_check_ids(result, updated)) == accept_correction
+    if not accept_correction:
+        class ResumeClient(Client):
+            def generate_structured(self, messages, schema, **kwargs):
+                if schema.__name__ == 'AppendixDispositions':
+                    packet = json.loads(messages[-1]['content'].split('\n', 1)[1].rsplit('\n', 1)[0])
+                    assert packet['previous']['contracts']['conclusions'][0]['text'] == condition
+                    assert packet['requested'] == ['contracts'] and packet['feedback']
+                    return schema(sections=[packet['previous']['contracts']])
+                return schema(verdicts=[dict(section_id='contracts', accepted=True, reason='Fresh source review.')])
+        retried = result.model_copy(deep=True)
+        updated = review_supplementary_sources(ResumeClient(), retried, result.executive_brief, previous=result)
+        assert resolved_source_check_ids(retried, updated) == {'contracts'}
+
+
 def test_checked_appendix_preserves_source_and_native_links_after_serialization():
     from adaptive_document_agent.services.pptx_export import _resolve_template_path
     from adaptive_document_agent.services.presentation_summary import render_complete_summary

@@ -1,5 +1,7 @@
 """Source defects remain visible without blocking an unrelated slide story."""
 
+import pytest
+
 from adaptive_document_agent.extraction.borderless_table_extractor import BorderlessTableExtractor
 from adaptive_document_agent.agent.presentation_topic_selector import series_directory
 from adaptive_document_agent.models import (
@@ -12,6 +14,36 @@ from adaptive_document_agent.validation.presentation_data_qa import validate_pre
 from adaptive_document_agent.validation.presentation_plan_validator import PresentationPlanValidator
 from tests.test_borderless_alignment_regressions import TextPage, result_for
 from tests.test_pptx_export import _result
+
+
+@pytest.mark.parametrize('fault', [None, 'missing_tier', 'overlap', 'changed_source', 'metric'])
+def test_only_proven_next_table_date_header_clears_archived_alignment(fault):
+    caption = 'For the Year Ended June 30,'
+    label = 'For the Year Ended June'
+    if fault == 'metric':
+        caption, label = 'Service units outstanding 30', 'Service units outstanding'
+    years = '2020 2021 2022'
+    row = TableRow(cells=[label,'30',None,None], page=1, alignment_status='ambiguous')
+    first = ExtractedTable(table_id='first', page=1, rows=[row], bbox=(10,20,200,100),
+        raw_body_lines=[caption,years], raw_cells=[row.cells,['','2020','2021','2022']])
+    second = ExtractedTable(table_id='next', page=1, bbox=(10,90 if fault=='overlap' else 120,200,180),
+        raw_header_lines=[caption] if fault=='missing_tier' else [caption,years])
+    result = result_for(first)
+    page = result.document.pages[0]
+    page.text = '' if fault=='changed_source' else caption + '\n' + years
+    page.tables.append(second)
+    issues = validate_presentation_data(result)
+    assert any(i.code=='ambiguous_table_alignment' and i.severity=='CRITICAL' for i in issues) == bool(fault)
+    assert any(i.code=='archived_period_header' for i in issues) == (fault is None)
+
+
+def test_repeated_full_date_caption_is_header_evidence_never_a_numeric_row():
+    caption = 'For the Year Ended June 30,'
+    text = '\n'.join([caption, '2020 2021 2022', 'Sales 100 200 300', 'Costs 40 80 120',
+                      caption, '2020 2021 2022', 'Receipts 60 70 80', 'Fees 10 20 30'])
+    tables = BorderlessTableExtractor().extract(TextPage(text), 1)
+    assert len(tables)==2 and all(caption in t.raw_header_lines for t in tables)
+    assert [[r.cells[0] for r in table.rows] for table in tables] == [['Sales','Costs'],['Receipts','Fees']]
 
 
 def _sparse_result():

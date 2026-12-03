@@ -24,9 +24,16 @@ def validate_presentation_data(result: PipelineResult):
         if table_id
     }
     for page in result.document.pages:
-        for table in page.tables:
+        for table_index, table in enumerate(page.tables):
             for row_index, row in enumerate(table.rows):
                 if row.alignment_status == "ambiguous":
+                    following = page.tables[table_index + 1] if table_index + 1 < len(page.tables) else None
+                    if (row_index == len(table.rows) - 1 and
+                            _archived_next_period_header(table, following, row, page, result.observations)):
+                        issues.append(QAItem(code="archived_period_header", severity="WARNING", related_ids=[table.table_id],
+                            message=f"Page {row.page}: the archived raw grid includes the next table's date header. "
+                                    "Both header tiers are retained as source evidence."))
+                        continue
                     severity = "CRITICAL" if scoped_ids is None or table.table_id in selected_tables else "WARNING"
                     issues.append(QAItem(code="ambiguous_table_alignment", severity=severity, related_ids=[table.table_id],
                         message=f"Table {table.table_id}, page {row.page}, row {row_index + 1} has unresolved blank-cell alignment. Raw values are retained; re-extract with source geometry before export."))
@@ -143,6 +150,32 @@ def validate_presentation_data(result: PipelineResult):
                 message=f"Slide {slide.id} repeats the title, narrative and evidence of slide {seen[signature]}."))
         seen[signature] = slide.id
     return issues
+
+
+def _archived_next_period_header(table, following, row, page, observations):
+    """Recognize an exact two-tier header shared across an archived table boundary."""
+    from adaptive_document_agent.extraction.borderless_table_extractor import BorderlessTableExtractor
+    if (following is None or following.page != row.page or page.page_number != row.page
+            or not table.bbox or not following.bbox or table.bbox[3] > following.bbox[1]
+            or len(table.raw_cells) < 2 or table.raw_cells[-2] != row.cells
+            or len(table.raw_body_lines) < 2 or len(row.cells) < 2 or not row.cells[0]):
+        return False
+    caption, years = table.raw_body_lines[-2:]
+    if not BorderlessTableExtractor._date_header(caption):
+        return False
+    cells = [str(cell).strip() for cell in row.cells if cell]
+    tier = table.raw_cells[-1]
+    tokens = years.split()
+    if (len(cells) != 2 or ' '.join(cells).rstrip(',') != caption.rstrip(',')
+            or len(tokens) < 2 or any(not re.fullmatch(r'(?:19|20)\d{2}', token) for token in tokens)
+            or not tier or tier[0] or list(tier[1:]) != tokens
+            or not any(a == caption and b == years for a, b in zip(following.raw_header_lines, following.raw_header_lines[1:]))
+            or ' '.join([caption, *tokens]) not in ' '.join(page.text.split())):
+        return False
+    # A ledger that actually consumed this purported data row must be repaired.
+    return not any((ob.effective_table_id == table.table_id and ob.metric_original.strip() == cells[0])
+                   or any(ev.table_id == table.table_id and (ev.row_label or '').strip() == cells[0]
+                          for ev in ob.evidence) for ob in observations)
 
 
 def _presentation_evidence_ids(result: PipelineResult) -> set[str] | None:

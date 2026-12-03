@@ -220,7 +220,7 @@ def selection_wire(values):
 
 def review_current_selection(gateway, source, values, rules, review, *, attempt,
                              meaning_revision_base, inventory_revision_base,
-                             binding_budget, cancelled=None, meaning_resolution=None):
+                             binding_budget, cancelled=None, meaning_resolution=None, scope_revision=None):
     """At most one shared binding re-review; bound semantic rejections are final verdicts."""
     from .introduction_audience import complete_response
     from .introduction_review_history import (
@@ -245,6 +245,11 @@ def review_current_selection(gateway, source, values, rules, review, *, attempt,
                    current_meaning_unions=[dict(part_id=decision['part_id'], meaning_ids=[
                        row['meaning_id'] for row in inventory if row['part_id'] == decision['part_id']])
                        for decision in values if decision['include']])
+    if scope_revision:
+        payload['scope_revision'] = scope_revision
+        rules += (' The prior reviewer reopened the introduction scope. Judge the current included AND '
+                  'omitted material against the full source, essential context, qualifiers and page budget. '
+                  'The historical removal decisions carry no semantic approval.')
     for re_review in (False, True):
         record = dict(round=attempt + 1, re_review=re_review,
                       selection_digest=payload['current_selection_digest'], decisions=values,

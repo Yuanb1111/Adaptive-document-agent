@@ -5,7 +5,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
 from adaptive_document_agent.models import ValidationIssue
-from adaptive_document_agent.models.executive_brief import BriefQuote, ExecutiveBriefItem
+from adaptive_document_agent.models.executive_brief import BRIEF_LABEL_LIMIT, BriefQuote, ExecutiveBriefItem
 from adaptive_document_agent.services.source_appendix import CONTRACT, appendix_digest, source_passages
 from adaptive_document_agent.services.llm.exceptions import LLMStructuredOutputError
 from .presentation_budget_output import complete_budget_output
@@ -16,7 +16,7 @@ from .source_integration_output import review_output
 
 class AppendixConclusion(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    label: str = Field(min_length=1, max_length=60)
+    label: str = Field(min_length=1, max_length=240)
     text: str = Field(min_length=1, max_length=1800)
     references: list[str] = Field(min_length=1, max_length=6)
 
@@ -79,46 +79,140 @@ def _assemble(sections, passages, checks, brief):
         key: list(dict.fromkeys(refs)) for key, refs in bindings.items()}
 
 
-def _retained_proposal(previous, result, brief):
+def _reviewed_sections(entry, result, brief, checks, passages):
+    """Restore only a complete proposal that round-trips to today's exact source passages."""
+    from .source_integration_review import SourceIntegrationDraft, SourceIntegrationReview, _validate
+    draft = SourceIntegrationDraft.model_validate(entry['draft'])
+    review = SourceIntegrationReview.model_validate(entry['review'])
+    indexes = {}
+    for key, passage in passages.items():
+        indexes.setdefault((passage['page'], passage['text'].strip()), []).append(key)
+
+    def references(quotes):
+        matches = [indexes.get((q.page, q.text), []) for q in quotes]
+        if any(len(keys) != 1 for keys in matches):
+            raise ValueError('A retained passage has no unique current source address.')
+        return [keys[0] for keys in matches]
+
+    _validate(draft, result, brief, checks)
+    if (len(review.verdicts) != len(checks) or {v.section_id for v in review.verdicts} != set(checks)):
+        raise ValueError('Incomplete prior source review.')
+    sections = {}
+    for decision in draft.decisions:
+        items = [draft.additions[i - len(brief.items)] for i in decision.brief_item_indexes if i >= len(brief.items)]
+        sections[decision.section_id] = AppendixDisposition(section_id=decision.section_id,
+            disposition=decision.disposition, reason=decision.reason, references=references(decision.evidence),
+            existing_item_indexes=[i for i in decision.brief_item_indexes if i < len(brief.items)],
+            conclusions=[AppendixConclusion(label=item.label, text=item.text, references=references(item.evidence))
+                         for item in items])
+    rebuilt, _ = _assemble(sections, passages, checks, brief)
+    if rebuilt != draft:
+        raise ValueError('The current appendix cannot reconstruct the exact retained draft.')
+    feedback = {v.section_id: v.reason for v in review.verdicts if not v.accepted}
+    if not feedback:
+        raise ValueError('Expected rejected sections in this retry checkpoint.')
+    return sections, feedback
+
+
+def _retained_input(previous, result, brief, checks, passages):
     from .source_integration_review import _fingerprint
     if (not previous or previous.document.sha256 != result.document.sha256 or
             previous.executive_brief != brief or _fingerprint(previous, brief) != _fingerprint(result, brief)):
         return None
     for warning in reversed(previous.validation_warnings):
+        if warning.code == 'source_integration_review':
+            return None
         if warning.code != 'source_integration_unresolved':
             continue
-        record = json.loads(warning.message)
-        if record.get('contract') != CONTRACT:
+        try:
+            record = json.loads(warning.message)
+        except (TypeError, ValueError):
             return None
-        for entry in reversed(record['attempts']):
+        if (not isinstance(record, dict) or record.get('contract') != CONTRACT
+                or not isinstance(record.get('attempts'), list)):
+            return None
+        raw_proposal = None
+        baseline = record.get('previous_reviewed_input')
+        entries = ([baseline] if baseline else []) + record['attempts']
+        for entry in reversed(entries):
+            if not isinstance(entry, dict):
+                return None
+            if 'review' in entry and 'draft' in entry:
+                try:
+                    sections, feedback = _reviewed_sections(entry, result, brief, checks, passages)
+                    if raw_proposal and {r.section_id for r in raw_proposal.sections} != set(feedback):
+                        raw_proposal = None
+                    return sections, feedback, raw_proposal, {'draft': entry['draft'], 'review': entry['review']}
+                except (KeyError, ValueError, TypeError, IndexError):
+                    return None
             error = entry.get('error')
             raw = error.get('raw_response') if isinstance(error, dict) else None
-            if raw:
+            if raw_proposal is None and entry.get('submitted_sections'):
                 try:
-                    return AppendixDispositions.model_validate_json(raw)
+                    raw_proposal = AppendixDispositions.model_validate(entry['submitted_sections'])
+                except ValueError:
+                    pass
+            if raw and raw_proposal is None:
+                try:
+                    raw_proposal = AppendixDispositions.model_validate_json(raw)
                 except ValueError:
                     continue
+        if raw_proposal and {r.section_id for r in raw_proposal.sections} == set(checks):
+            return {}, {}, raw_proposal, None
         return None
 
 
 def _fit_conclusions(gateway, proposal, passages, entry):
-    items = {f's{section}_i{item}': conclusion for section, row in enumerate(proposal.sections)
-             for item, conclusion in enumerate(row.conclusions) if len(conclusion.text) > 550}
+    items = {}
+    fields = {}
+    for section, row in enumerate(proposal.sections):
+        for index, conclusion in enumerate(row.conclusions):
+            key = f's{section}_i{index}'
+            for field, limit in [('text', 550), ('label', BRIEF_LABEL_LIMIT)]:
+                if len(getattr(conclusion, field)) > limit:
+                    address = key if field == 'text' else key + '_heading'
+                    items[address] = conclusion, field, limit
+                    fields[address] = list[str], Field(min_length=1, max_length=3)
     if not items:
         return
-    fields = {key:(str, Field(min_length=1, max_length=550)) for key in items}
-    schema = create_model('AppendixBodyEdits', __config__=ConfigDict(extra='forbid'), **fields)
-    packet = {key:dict(body=item.text, excerpts={ref:passages[ref]['text'] for ref in item.references
-                                                 if ref in passages}) for key,item in items.items()}
+    schema = create_model('AppendixFieldAlternatives', __config__=ConfigDict(extra='forbid'), **fields)
+    packet = {key:dict(field=field, maximum_characters=limit, heading=item.label, body=item.text,
+                       excerpts={ref:passages[ref]['text'] for ref in item.references if ref in passages})
+              for key, (item, field, limit) in items.items()}
     messages = [dict(role='system', content=PLACEMENT +
-        ' Edit only the supplied overlength body paragraphs. Aim for 45–65 words, 280–400 characters, '
-        'absolute maximum 550. Write direct, self-contained decision copy. Keep material qualifiers and '
-        'exceptions. Supporting procedures are linked verbatim in the appendix. Leave all other items intact.'),
+        ' Return two complete standalone alternatives per named field in preference order. Python can only '
+        'use a complete alternative within maximum_characters. For headings, give short topic labels of '
+        'three to six words. For body fields, return ONLY the factual paragraph, never prefix a heading. '
+        'Aim for 45–65 words and 280–400 characters; make the second alternative shorter. Use compact '
+        'clauses to retain material parties, relationships, periods, conditions, attribution and exceptions. '
+        'Omit repetition and generic recommendations. Supporting procedures remain linked verbatim.'),
         untrusted_document_message(json.dumps(packet, ensure_ascii=False))]
-    edits = complete_budget_output(gateway, messages, schema, entry, audit_key='body_edit_attempts',
-                                   token_limits=(4096, 8192), stage='report')
-    for key, item in items.items():
-        item.text = getattr(edits, key)
+    for attempt in range(2):
+        try:
+            edits = complete_budget_output(gateway, messages, schema, entry, audit_key='body_edit_attempts',
+                                           token_limits=(4096, 8192), stage='report')
+        except LLMStructuredOutputError as exc:
+            from .structured_output_correction import schema_feedback
+            entry['field_format_error'] = schema_feedback(exc, schema)
+            raise
+        missing = {}
+        for key, (item, field, limit) in items.items():
+            options = [text.strip() for text in getattr(edits, key)]
+            fitted = next((text for text in options if 0 < len(text) <= limit), None)
+            if fitted is None:
+                missing[key] = dict(maximum=limit, returned_lengths=list(map(len, options)))
+            else:
+                setattr(item, field, fitted)
+        if not missing:
+            return
+        if attempt == 0:
+            items = {key: items[key] for key in missing}
+            schema = create_model('ShorterAppendixFields', __config__=ConfigDict(extra='forbid'),
+                                  **{key: fields[key] for key in missing})
+            messages += [untrusted_document_message(json.dumps(missing)),
+                         dict(role='user', content='Only rephrase the fields that still exceed their limits. '
+                              'Provide substantially shorter complete alternatives for each.')]
+    raise ValueError('No complete proposed appendix wording fits the field limits: ' + str(missing))
 
 
 def integrate_source_appendix(gateway, result, brief, checks, context, audit, progress, previous):
@@ -129,50 +223,88 @@ def integrate_source_appendix(gateway, result, brief, checks, context, audit, pr
     passages = source_passages(result)
     audit.update(contract=CONTRACT)
     context = {**context, 'source_pages': {key: row['text'] for key, row in passages.items()},
+               'complete_physical_pdf_pages': sorted({row['page'] for row in passages.values()}),
                'available_new_items': min(4, 7 - len(brief.items))}
     if len(json.dumps(context, ensure_ascii=False)) > 120_000:
         raise ValueError('Complete supplementary appendix exceeds the bounded review context.')
     requirements = instruction_messages(result.profile)
     sections = {}
-    retained = _retained_proposal(previous, result, brief)
+    retained = _retained_input(previous, result, brief, checks, passages)
     pending = set(checks)
     feedback = {}
-    for attempt in range(3):
+    protocol_error = None
+    if retained is not None:
+        sections, feedback, retained, baseline = retained
+        if baseline:
+            audit['previous_reviewed_input'] = baseline
+        if feedback:
+            pending = set(feedback)
+            audit['resumed_rejected_sections'] = sorted(pending)
+    # A first semantic objection on the last protocol attempt still gets one
+    # scoped correction. Every changed proposal goes back to the full reviewer.
+    for attempt in range(4):
         entry = {}
         audit['attempts'].append(entry)
+        locked_count = sum(len(row.conclusions) for sid, row in sections.items() if sid not in pending)
+        remaining = context['available_new_items'] - locked_count
+        wire_schema = AppendixDispositions
+        if len(pending) == 1 and remaining < 4:
+            bounded_row = create_model('BoundedAppendixDisposition', __base__=AppendixDisposition,
+                conclusions=(list[AppendixConclusion], Field(default_factory=list, max_length=remaining)))
+            wire_schema = create_model('AppendixDispositions', __base__=AppendixDispositions,
+                sections=(list[bounded_row], Field(min_length=1, max_length=1)))
         writer = [{'role':'system', 'content': PLACEMENT +
             ' For each requested section_id decide covered, include or omit. Bind covered to existing '
             'zero-based brief item indexes. Include adds concise conclusions with precise source passage IDs. '
             'Omit requires a source-supported reason. Keep accepted sections unchanged. Each new conclusion '
             'has at most 550 characters. Use the available slots across all sections. Provide references for '
-            'every material statement and every numerical literal, including its period and assurance.'},
-            *requirements, untrusted_document_message(json.dumps(dict(context=context, requested=sorted(pending),
-                previous={sid: row.model_dump() for sid, row in sections.items()}, feedback=feedback),
+            'every material statement and every numerical literal, including its period and assurance. '
+            'Preserve the exact source spelling of numbers including spelled-out durations. When correcting '
+            'a missing condition, state the actual source-supported condition and its starting point. '
+            'A source sentence may continue in the next numbered passage on the same page. Cite BOTH '
+            'passage IDs on the SAME conclusion when they jointly supply a number, unit, term or condition. '
+            'If the available references cannot ground multiple claims together, use a separate conclusion '
+            'within the available slots or narrow the copy to its supported claims. The available_new_items '
+            'limit is the TOTAL for the requested sections after reserving all locked items. For a rejected '
+            'section return its complete replacement. Preserve supported material conditions from the current '
+            'copy while addressing the reviewer; edit existing conclusions before adding new ones. '
+            'Do not generalize a time interval or threshold into an unspecified period or limit.'},
+            *requirements, untrusted_document_message(json.dumps(dict(context={**context, 'available_new_items': remaining},
+                requested=sorted(pending), previous={sid: row.model_dump() for sid, row in sections.items()},
+                feedback=feedback, protocol_error=protocol_error),
                 ensure_ascii=False))]
         try:
             if retained is not None:
                 response, retained = retained, None
                 entry['reused_source_checked_input_proposal'] = True
             else:
-                response = complete_budget_output(gateway, writer, AppendixDispositions, entry,
+                response = complete_budget_output(gateway, writer, wire_schema, entry,
                     audit_key='writer_output_attempts', token_limits=(8192, 16384), stage='report')
+            entry['submitted_sections'] = response.model_dump(mode='json')
             _fit_conclusions(gateway, response, passages, entry)
             updated = {row.section_id: row for row in response.sections}
             if len(updated) != len(response.sections) or set(updated) != pending:
                 raise ValueError('Return each requested section ID exactly once.')
-            sections.update(updated)
-            draft, bindings = _assemble(sections, passages, checks, brief)
+            if sum(len(row.conclusions) for row in updated.values()) > remaining:
+                raise ValueError(f'Requested sections may return at most {remaining} conclusions in total.')
+            proposed = {**sections, **updated}
+            draft, bindings = _assemble(proposed, passages, checks, brief)
             merged = _validate(draft, result, brief, checks)
         except (ValueError, LLMStructuredOutputError) as exc:
-            feedback = schema_feedback(exc, AppendixDispositions) if isinstance(exc, LLMStructuredOutputError) else str(exc)
-            entry['error'] = feedback
-            if attempt == 2:
+            protocol_error = (entry.get('field_format_error') or schema_feedback(exc, wire_schema)
+                              if isinstance(exc, LLMStructuredOutputError) else str(exc))
+            entry['error'] = protocol_error
+            if attempt >= 2:
                 raise
             continue
+        sections = proposed
+        protocol_error = None
         entry['draft'] = draft.model_dump(mode='json')
         review = review_output(gateway, [{'role':'system','content': PLACEMENT +
             ' Independently judge each exact disposition against the supplied original text and what the reader '
-            'will actually see in the merged body and appendix. Reject unsupported numbers, decision-changing '
+            'will actually see in the merged body and appendix. The indexed passages together reproduce '
+            'every character of complete_physical_pdf_pages. A statement limited to those physical pages '
+            'has that scope only. Reject unsupported numbers, decision-changing '
             'omissions, misleading predicates, weak analysis or unjustified omissions. A source link alone '
             'cannot substitute for a decision-changing condition in the body. Explain each failed verdict '
             'by naming the affected conclusion and the precise correction. Return one verdict per section.'},
@@ -190,4 +322,6 @@ def integrate_source_appendix(gateway, result, brief, checks, context, audit, pr
             result.validation_warnings.append(ValidationIssue(code='source_integration_review', stage='report',
                 severity='info', related_ids=list(checks), message=json.dumps(audit, ensure_ascii=False)))
             return merged
+        if attempt == 2 and any('review' in prior for prior in audit['attempts'][:-1]):
+            break
     raise ValueError('Supplementary source appendix review: ' + json.dumps(feedback, ensure_ascii=False))

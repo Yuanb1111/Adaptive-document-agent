@@ -206,7 +206,7 @@ class BorderlessTableExtractor:
 
     @staticmethod
     def _date_header(line):
-        return re.fullmatch(r'(?i)(?:year\s*ended\s*|ended\s*)?'
+        return re.fullmatch(r'(?i)(?:(?:for\s+the\s+)?year\s*ended\s*|ended\s*)?'
             r'(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2},?', line)
 
     @classmethod
