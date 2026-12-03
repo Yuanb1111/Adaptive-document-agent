@@ -36,6 +36,16 @@ class AppendixDispositions(BaseModel):
     sections: list[AppendixDisposition]
 
 
+class ReceivedAppendixDisposition(AppendixDisposition):
+    # An author may repeat its four conclusions' individual proof lists here.
+    # Only a separately selected set of up to four can enter a disposition.
+    references: list[str] = Field(min_length=1, max_length=28)
+
+
+class ReceivedAppendixDispositions(AppendixDispositions):
+    sections: list[ReceivedAppendixDisposition]
+
+
 PLACEMENT = (
     'The reader receives a concise decision brief and a visible, hyperlinked appendix containing EVERY supplied '
     'source passage verbatim with its physical PDF page. In the body explain the effect on the requested '
@@ -154,7 +164,7 @@ def _retained_input(previous, result, brief, checks, passages):
                     pass
             if raw and raw_proposal is None:
                 try:
-                    raw_proposal = AppendixDispositions.model_validate_json(raw)
+                    raw_proposal = ReceivedAppendixDispositions.model_validate_json(raw)
                 except ValueError:
                     continue
         if raw_proposal and {r.section_id for r in raw_proposal.sections} == set(checks):
@@ -257,7 +267,12 @@ def integrate_source_appendix(gateway, result, brief, checks, context, audit, pr
             ' For each requested section_id decide covered, include or omit. Bind covered to existing '
             'zero-based brief item indexes. Include adds concise conclusions with precise source passage IDs. '
             'Omit requires a source-supported reason. Keep accepted sections unchanged. Each new conclusion '
-            'has at most 550 characters. Use the available slots across all sections. Provide references for '
+            'has at most 550 characters. Use the available slots across all sections. Give each section '
+            'one to four representative passage IDs supporting its disposition. Each conclusion separately '
+            'cites up to six supporting passages. Keep each material number and its currency, scale, '
+            'date and any table footnote grounded in the cited evidence. If a detailed figure is not '
+            'necessary to the decision, explain its material implication and let readers inspect the '
+            'original table in the appendix. Provide references for '
             'every material statement and every numerical literal, including its period and assurance. '
             'Preserve the exact source spelling of numbers including spelled-out durations. When correcting '
             'a missing condition, state the actual source-supported condition and its starting point. '
@@ -278,8 +293,23 @@ def integrate_source_appendix(gateway, result, brief, checks, context, audit, pr
                 response, retained = retained, None
                 entry['reused_source_checked_input_proposal'] = True
             else:
-                response = complete_budget_output(gateway, writer, wire_schema, entry,
-                    audit_key='writer_output_attempts', token_limits=(8192, 16384), stage='report')
+                try:
+                    response = complete_budget_output(gateway, writer, wire_schema, entry,
+                        audit_key='writer_output_attempts', token_limits=(8192, 16384), stage='report')
+                except LLMStructuredOutputError as exc:
+                    raw = getattr(getattr(exc, 'response', None), 'text', None)
+                    if not raw:
+                        raise
+                    try:
+                        received = ReceivedAppendixDispositions.model_validate_json(raw)
+                    except ValueError:
+                        raise exc
+                    if not any(len(row.references) > 4 for row in received.sections):
+                        raise
+                    response = received
+            from .appendix_section_references import fit_section_references
+            fit_section_references(gateway, response, passages, checks, entry)
+            response = wire_schema.model_validate(response.model_dump())
             entry['submitted_sections'] = response.model_dump(mode='json')
             _fit_conclusions(gateway, response, passages, entry)
             updated = {row.section_id: row for row in response.sections}

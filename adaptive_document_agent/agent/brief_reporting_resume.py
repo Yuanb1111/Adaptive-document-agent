@@ -144,7 +144,19 @@ def retained_brief_reporting(previous, current, gateway, requested_focus=None, s
                     # actual slides before the writer applies single-page copy limits.
                     from .presentation_budget_refinement import measure
                     measure(candidate)
-                    repair_retained_source_copy(gateway, candidate, previous)
+                    from .retained_analysis_review import REVIEW_CODE, can_focus_chart_wording
+                    if (sum(w.code == REVIEW_CODE for w in previous.validation_warnings) > 1
+                            and previous.failure_details.get('message', '').startswith('Retained-analysis evidence review rejected')
+                            and can_focus_chart_wording(candidate, verdict)):
+                        focused = candidate.model_copy(deep=True)
+                        try:
+                            repair_retained_source_copy(gateway, focused, previous, driver_wording_only=True)
+                        except ValueError:
+                            repair_retained_source_copy(gateway, candidate, previous)
+                        else:
+                            candidate = focused
+                    else:
+                        repair_retained_source_copy(gateway, candidate, previous)
                 else:
                     from .retained_omission_repair import repair_retained_omission
                     if not repair_retained_omission(gateway, candidate, verdict):

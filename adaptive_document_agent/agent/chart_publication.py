@@ -30,6 +30,22 @@ def reader_balance(text, observations, source_rows, *, legacy_order=False):
     """Print one bound balance as amount, date and assurance, including legacy captions."""
     from .chart_series_context import _source_literal
     from adaptive_document_agent.services.presentation_labels import qualify_heading
+    if not legacy_order and re.search(r' — \d{4}-\d{2}-\d{2}', text):
+        from datetime import date as calendar_date
+        by_id = {r['id']: r for r in source_rows}
+        for obs in observations:
+            if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', obs.period or '') or obs.id not in by_id:
+                continue
+            value = _source_literal(by_id[obs.id], obs)
+            if not value or obs.period not in literal_calendar_dates(obs.period):
+                continue
+            status = f' ({obs.audited_status})' if obs.audited_status in {'audited', 'unaudited'} else ''
+            label = qualify_heading(obs.metric_original, [obs])
+            original = f'{label} — {obs.period}{status}: {value}.'
+            when = calendar_date.fromisoformat(obs.period)
+            replacement = f'{label} — {value} as of {when:%B} {when.day}, {when.year}{status}.'
+            text = re.sub(r'(^|(?<=[.!?])\s+)' + re.escape(original) + r'(?=\s|$)',
+                          lambda m: m[1] + replacement, text)
     dates = dict.fromkeys(re.findall(r'\b(\d{4}-\d{2}-\d{2}) \((audited|unaudited)\)', text))
     for date, status in dates:
         owners=[o for o in observations if o.period==date]

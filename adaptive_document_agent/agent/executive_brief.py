@@ -185,6 +185,14 @@ class ExecutiveBriefWriter:
             for passage in passages:
                 if passage not in excerpts.get(page, ''):
                     excerpts[page] = excerpts.get(page, '') + '\n[SEPARATE SOURCE PASSAGE]\n' + passage
+        if chart_brief and result.presentation_plan:
+            # A semantic page selection can omit every page of a retained
+            # exhibit. Give the author its original PDF evidence as well.
+            for slide in result.presentation_plan.slides:
+                if slide.slide_type == 'analysis' and slide.chart_ids and not set(slide.source_pages).intersection(excerpts):
+                    page = next((p for p in slide.source_pages if pages.get(p)), None)
+                    if page is not None:
+                        excerpts[page] = pages[page][:9000]
         included_topics = [(title, [page for page in source_pages if page in excerpts])
                            for title, source_pages in topic_pages]
         included_topics = [(title, source_pages) for title, source_pages in included_topics if source_pages]

@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, create_model
 from adaptive_document_agent.document_model import DocumentIndex
 from adaptive_document_agent.models import ValidationIssue
 from .chart_planner import ChartPlanner
+from .chart_decision_context import SourceDriver, bind_source_drivers
 from .prompting import untrusted_document_message
 from .retained_literal_proof_references import literal_proof_catalog
 
@@ -60,6 +61,8 @@ class ExhibitCopy(BaseModel):
     judgment: str = Field(min_length=10, max_length=600)
     qualification: str = Field(min_length=10, max_length=870)
     passages: list[str] = Field(min_length=1, max_length=8)
+    drivers: list[SourceDriver] = Field(default_factory=list, max_length=4,
+        description='Concise source-attributed explanations with their original scope and passage IDs.')
 
 
 class ChartInterpretation(ExhibitCopy):
@@ -82,8 +85,9 @@ def write_selected_exhibits(gateway, messages, order, omissions):
     # has to reconstruct membership, order or a complementary omission list.
     schema = create_model('SelectedExhibitCopy', __config__=ConfigDict(extra='forbid'),
                           **{ref: (ExhibitCopy, ...) for ref in order})
-    response = gateway.generate_structured(messages, schema, stage='presentation',
-                                           allow_repair=False, max_tokens=9000)
+    from .presentation_budget_output import complete_budget_output
+    response = complete_budget_output(gateway, messages, schema, {}, audit_key='output_attempts',
+                                      token_limits=(14000,22000), stage='presentation')
     return InterpretedExhibits(pages=[ChartInterpretation(finding=ref, **getattr(response, ref).model_dump())
                                       for ref in order], omissions=omissions)
 
@@ -354,7 +358,10 @@ def chart_interpretation_selection(gateway, result, context, exhibits):
         'of findings for the reader, including contrary evidence. Python owns every chart, metric, value, '
         'date, unit, axis and source citation. These appear directly beside your copy. Do not transcribe '
         'numbers, dates, rankings or comparisons into judgment or qualification. Explain what the exhibit '
-        'means for the requested decision and what limits that inference. Distinguish an inference from a '
+        'means for the requested decision and what limits that inference. State the measure neutrally in '
+        'a prospective judgment. Comparative adjectives and nouns such as higher spending, a declining '
+        'balance or revenue expansion also assert a historical movement. In date-free copy, explain '
+        'what the reader should test without asserting such a movement. Distinguish an inference from a '
         'reported fact. Be specific to the economics or subject of this finding. For each factual driver '
         'or attributed qualification, select the exact supplied passage IDs supporting it. Use conditions '
         'and evidence that could change the judgment. Write a decision and a testable condition. Never '
@@ -362,7 +369,15 @@ def chart_interpretation_selection(gateway, result, context, exhibits):
         'an exposure but does not make a second quantitative series part of this exhibit. Do not invent forecasts, causal links, missing facts '
         'or terms. Write in the requested reader language. Use short natural sentences without editorial '
         'instructions. The selected finding IDs are the exact named fields of your reply. Their membership '
-        'and order are already fixed. Write only their judgments, qualifications and source passage references.')
+        'and order are already fixed. Keep the judgment and qualification brief and prospective. Put '
+        'material historical explanations in drivers, which will be printed with their scope and sources. '
+        'For each, use the literal source discussion period or a bound row period, and a description '
+        'starting with a reporting verb. Preserve primary and additional causes, reconciliation basis, '
+        'offsets, exceptions and material remaining concentration. Keep a management characterization '
+        'distinct from the plotted result. For a historical comparison repeat the measure and both '
+        'exact periods in its clause. Cite the original paragraph or the table header, years and rows '
+        'supporting that driver. Aim for one or two short drivers per exhibit when material. Avoid '
+        'repeating driver narratives in the judgment or qualification.')
     def wire(data):
         return untrusted_document_message(json.dumps(data, ensure_ascii=False, separators=(',', ':')))
     from .retained_source_authoring_parallel import source_priority_schema, repair_missing_priority_reasons
@@ -424,8 +439,14 @@ def chart_interpretation_selection(gateway, result, context, exhibits):
                 order = []
                 raise ValueError(f'Choose at least {minimum} distinct available native exhibits. Avoid duplicate series.')
             local_issues = {}
+            drivers = {}
+            originals = {p['page']:p['text'] for p in context['source_pages']}
             for ref, item in selected.items():
                 problems = []
+                try:
+                    drivers[ref] = bind_source_drivers(item.drivers, source, pages=originals)
+                except ValueError as exc:
+                    problems.append(str(exc))
                 if any(k not in source for k in item.passages):
                     problems.append('Use only the exact supplied original passage IDs.')
                 if re.search(r'\d', item.judgment + ' ' + item.qualification):
@@ -460,6 +481,7 @@ def chart_interpretation_selection(gateway, result, context, exhibits):
                 decisions.append(dict(insight_id=iid, decision='include', reason=item.judgment,
                     page=dict(title=title, message=message,
                               companion_ids=companions,
+                              source_context=drivers[ref],
                               context_evidence=[source[k].model_dump() for k in dict.fromkeys(item.passages)])))
             selection = SourceAuthoredAnalysisSelection(decisions=decisions, ordered_insight_ids=ids)
             _validate_selection(selection, context)
@@ -471,7 +493,9 @@ def chart_interpretation_selection(gateway, result, context, exhibits):
                 problems = {ref: ' '.join(exc.by_insight[iid][:2]) +
                     ' Recast this as a prospective decision condition. Remove the entire unbound historical '
                     'comparison, including synonymous changes of direction. Keep the specific exposure '
-                    'and what an investor should verify. Do not recite another metric trajectory.'
+                    'and what an investor should verify. A material historical driver belongs in its '
+                    'own source-bound description. Correct the cited scope and proof of a rejected '
+                    'driver; preserve the other valid drivers and do not recite an unbound trajectory.'
                     for ref, iid in zip(refs, ids) if iid in exc.by_insight}
                 authored = repair_interpretations(gateway, authored, problems, catalog, source, requirements, rules)
                 continue

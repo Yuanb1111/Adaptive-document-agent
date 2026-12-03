@@ -9,9 +9,17 @@ from adaptive_document_agent.services.calendar_claims import literal_calendar_da
 _YEAR = r'(?:19|20)\d{2}'
 _YEAR_ROW = re.compile(rf'\s*{_YEAR}(?:\s+{_YEAR})+\s*')
 _DURATION = r'(?:years?|(?:' + '|'.join(MONTH_COUNTS) + r'|1[0-2]|[1-9]) months?)'
-_HEADING = rf'(?P<duration>{_DURATION}) ended (?P<end>[A-Za-z]+ \d{{1,2}})'
+_END = r'(?:[A-Za-z]+ \d{1,2}|\d{1,2} [A-Za-z]+)'
+_HEADING = rf'(?:(?P<duration>{_DURATION}) ended|as (?:at|of)) (?P<end>{_END})'
 _YEAR_LIST = rf'(?P<more>(?:\s*(?:,\s*(?:and\s+)?|\band\s+){_YEAR}\b)+)(?=\s*(?:[;:.)]|$))'
 _WINDOW = re.compile(rf'\b{_HEADING},? (?P<year>{_YEAR})\b(?:{_YEAR_LIST})?', re.I)
+
+
+def _period_kind(heading):
+    duration = heading['duration']
+    if duration is None:
+        return 'as_of'
+    return 'FY' if duration.lower().startswith('year') else f'{month_count(duration.lower().split()[0])}M'
 
 
 def _header_windows(header, year_line, periods):
@@ -23,14 +31,21 @@ def _header_windows(header, year_line, periods):
     groups = []
     for index, (label, year) in enumerate(zip(labels, years)):
         owner = re.fullmatch(r'(FY|(?:1[0-2]|[1-9])M)(' + _YEAR + ')', label)
-        if not owner or owner[2] != year[0]:
+        dates = literal_calendar_dates(label)
+        if owner and owner[2] == year[0]:
+            kind = owner[1]
+        elif len(dates) == 1 and next(iter(dates))[:4] == year[0]:
+            kind = 'as_of'
+        else:
             return set()
-        if not groups or groups[-1][0] != owner[1]:
-            groups.append((owner[1], [], []))
+        if not groups or groups[-1][0] != kind:
+            groups.append((kind, [], []))
         groups[-1][1].append(index)
     centers = [(years[cols[0]].start() + years[cols[-1]].end()) / 2 for _, cols, _ in groups]
     for line in header:
         for span in re.finditer(r'\S+(?: \S+)*', line):
+            if span[0].lower() in {'note', 'notes'} and span.end() <= years[0].start():
+                continue
             center = (span.start() + span.end()) / 2
             distances = [abs(center - x) for x in centers]
             if distances.count(min(distances)) != 1:
@@ -41,16 +56,35 @@ def _header_windows(header, year_line, periods):
         heading = re.fullmatch(r'(?:for (?:the )?)?' + _HEADING + ',?', ' '.join(fragments), re.I)
         if not heading:
             return set()
-        duration = heading['duration'].lower()
-        prefix = 'FY' if duration.startswith('year') else f'{month_count(duration.split()[0])}M'
+        prefix = _period_kind(heading)
         if prefix != label:
             return set()
         for col in cols:
-            dates = literal_calendar_dates(f"{heading['end']}, {years[col][0]}")
-            if len(dates) != 1:
+            dates = literal_calendar_dates(f"{heading['end']} {years[col][0]}")
+            if len(dates) != 1 or (prefix == 'as_of' and dates != literal_calendar_dates(labels[col])):
                 return set()
             windows.add((prefix, dates.pop()))
     return windows
+
+
+def _separate_annual_header(header, year_line, following, raw, periods):
+    # Some tables begin their stored header at the years, with the annual
+    # caption immediately above on the PDF. Require both adjacent raw tiers
+    # below the caption and the same ordered years in the stored columns.
+    if len(header) != 1 or not following:
+        return set()
+    caption = ' '.join(header[0].split())
+    heading = re.fullmatch(_HEADING + ',?', caption, re.I)
+    if not heading or _period_kind(heading) != 'FY':
+        return set()
+    key = [''.join(s.split()).casefold() for s in (year_line, following)]
+    if raw[:2] != key:
+        return set()
+    years = re.findall(_YEAR, year_line)
+    labels = [label for label, _ in groupby(p for p in periods if p)]
+    if len(labels) != len(years) or any(label not in (year, 'FY' + year) for label, year in zip(labels, years)):
+        return set()
+    return _header_windows(header, year_line, ['FY' + year for year in years])
 
 
 def mask_cited_table_windows(text, quotes, pages):
@@ -85,14 +119,17 @@ def mask_cited_table_windows(text, quotes, pages):
                     raw = [''.join(s.split()).casefold() for s in table.raw_header_lines]
                     if any(raw[n:n+len(key)] == key for n in range(len(raw)-len(key)+1)):
                         candidates.append(_header_windows(header, line, table.column_periods))
+                    elif i + 1 < len(lines):
+                        separate = _separate_annual_header(header, line, lines[i + 1], raw, table.column_periods)
+                        if separate:
+                            candidates.append(separate)
                 if candidates and all(candidate == candidates[0] for candidate in candidates):
                     windows.update(candidates[0])
     def mask(match):
-        period = match['duration'].lower()
-        prefix = 'FY' if period.startswith('year') else f'{month_count(period.split()[0])}M'
+        prefix = _period_kind(match)
         years = [match['year'], *re.findall(_YEAR, match['more'] or '')]
         for year in years:
-            dates = literal_calendar_dates(f"{match['end']}, {year}")
+            dates = literal_calendar_dates(f"{match['end']} {year}")
             if not any((prefix, date) in windows for date in dates):
                 return match[0]
         return ' '

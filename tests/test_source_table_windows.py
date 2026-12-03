@@ -28,3 +28,32 @@ def test_adjacent_physical_headers_bind_the_exact_column_window_only():
         assert mask_cited_table_windows(valid, incomplete, [page]) == valid
     table.column_periods[-1] = 'FY2025'
     assert mask_cited_table_windows(valid, quotes, [page]) == valid
+
+
+def test_cited_day_first_income_and_balance_headers_require_matching_table_periods():
+    years = '                       2023        2024        2025'
+    for caption, periods, wording in [
+        ('Year ended 31 December', ['FY2023', 'FY2024', 'FY2025'], 'Year ended December 31, 2023, 2024 and 2025'),
+        ('As at 31 December', [f'31 Dec {y}' for y in (2023,2024,2025)], 'As at 31 December, 2023, 2024 and 2025')]:
+        header = '         Notes                    ' + caption
+        table = SimpleNamespace(raw_header_lines=[header, years], column_periods=[None,*periods])
+        page = SimpleNamespace(page_number=1, text=header+'\n'+years, tables=[table])
+        quotes = [BriefQuote(page=1,text=line.strip()) for line in (header,years)]
+        assert not mask_cited_table_windows(wording,quotes,[page]).strip()
+        unsupported = wording.replace('2024','2020')
+        assert mask_cited_table_windows(unsupported,quotes,[page]) == unsupported
+        table.column_periods[-1] = '2025-01-01'
+        assert mask_cited_table_windows(wording,quotes,[page]) == wording
+
+
+def test_standalone_annual_caption_must_touch_both_stored_header_tiers():
+    header='               Year ended December 31,'
+    years='         2021          2022          2023'
+    units='     Amount   %     Amount   %     Amount   %'
+    table=SimpleNamespace(raw_header_lines=[years,units],column_periods=[None,'2021','2022','2022','2023','2023'])
+    page=SimpleNamespace(page_number=1,text='\n'.join([header,years,units]),tables=[table])
+    quotes=[BriefQuote(page=1,text=line.strip()) for line in (header,years)]
+    text='Year ended December 31, 2021, 2022 and 2023'
+    assert not mask_cited_table_windows(text,quotes,[page]).strip()
+    table.raw_header_lines=[years,'A different table']
+    assert mask_cited_table_windows(text,quotes,[page])==text

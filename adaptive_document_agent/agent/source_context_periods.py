@@ -6,6 +6,8 @@ from adaptive_document_agent.services.number_words import cardinal_claim_text
 
 _YEAR=r'(?:19|20)\d{2}'
 _YEARS=rf'{_YEAR}(?:\s*(?:,\s*(?:and\s+)?|and\s+|to\s+|[–-]\s*){_YEAR})*'
+_EACH_YEAR_OF = re.compile(rf'\bin each year of\s+(?P<years>{_YEAR}(?:(?:,\s*(?:and\s+)?|\s+and\s+){_YEAR})+)'
+                           r'(?!\s*,\s*(?:and\s+)?\d|[.,]\d)(?=\s*[,.;:]|\s*$)', re.I)
 _REFERENCE=re.compile(rf'\b(?:in|during|for|from|to|since|until|through|between|and)\s+(?P<years>{_YEARS})'
     r'(?=\s*(?:[,.;:)]|$|\b(?:and|then|as|when|because|due|primarily|mainly|while|during|from|to|for|in|with|onwards?|forward)\b))',re.I)
 _YEAR_COMPARISON=re.compile(rf'(?<![\w-]){_YEAR}\s+compared\s+with\s+{_YEAR}'
@@ -160,6 +162,14 @@ def mask_source_periods(text,proof,*,scope=False,periods=()):
     normalize=lambda value:' '.join(bound_period_dates(value,[*dates,*periods]).split())
     source=normalize(proof)
     words=normalize(text)
+    # A list explicitly introduced as calendar years can qualify a disclosure.
+    # Require the same ordered list in its own proof, never a numerical table row.
+    def listed_years(match):
+        return tuple(re.findall(_YEAR, match['years']))
+    year_lists = {listed_years(match) for match in _EACH_YEAR_OF.finditer(source)}
+    if scope and words.casefold().startswith('each year of '):
+        words = 'in ' + words
+    words = _EACH_YEAR_OF.sub(lambda match: ' ' if listed_years(match) in year_lists else match[0], words)
     source_references=list(_REFERENCE.finditer(source))
     years={year for match in source_references
            for year in re.findall(_YEAR,match['years'])}

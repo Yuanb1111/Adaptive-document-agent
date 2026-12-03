@@ -1,0 +1,180 @@
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from adaptive_document_agent.agent import linked_decision_brief as decisions
+from adaptive_document_agent.agent.chart_driver_wording import revise_driver_wording
+from adaptive_document_agent.agent.reported_source_context import QualifiedSourceCopy
+from adaptive_document_agent.models.executive_brief import BriefQuote
+
+
+@pytest.mark.parametrize('final_objection', ['', 'The revised chart still omits a central measure.'])
+def test_late_first_review_can_request_another_chart(monkeypatch, final_objection):
+    exhibits = {name: dict(title=name, pdf_pages=[i]) for i, name in enumerate(['sales', 'orders', 'cash'], 1)}
+    blocks = {f'p{i}_b1': dict(page=i, text=f'Original disclosure for {name}.')
+              for i, name in enumerate(exhibits, 1)}
+    points = [dict(heading=name, judgment='Monitor the original disclosure closely.',
+                   exhibit_ids=[name], source_block_ids=[f'p{i}_b1']) for i, name in enumerate(exhibits, 1)][:2]
+    points[0]['source_block_ids'] = ['unknown']
+    result = SimpleNamespace(validation_warnings=[], profile=None)
+    monkeypatch.setattr(decisions, 'instruction_messages', lambda _: [])
+    monkeypatch.setattr(decisions, 'validate_executive_brief', lambda *args, **kwargs: [])
+    monkeypatch.setattr(decisions, 'context_key', lambda *args: 'case')
+    monkeypatch.setattr(decisions, 'save_checks', lambda *args: None)
+    calls = []
+
+    class Gateway:
+        def generate_structured(self, messages, schema, **kwargs):
+            calls.append(schema.__name__)
+            packet = json.loads(messages[-1]['content'].split('\n', 1)[1].rsplit('\n', 1)[0])
+            if schema is decisions.DecisionDraft:
+                return schema(title='Assessment', points=points)
+            if schema is decisions.DecisionReview:
+                issue = 'Link cash to show the central measure.' if calls.count(schema.__name__) == 1 else final_objection
+                return schema(verdicts=[dict(point=0, issue=issue), dict(point=1, issue='')])
+            edit = packet['findings']['point_0']['original']
+            if 'DecisionReview' in calls:
+                assert 'p3_b1' in packet['original_blocks'] and 'cash' in packet['exhibits']
+                assert packet['other_findings'] == [points[1]]
+                edit.update(exhibit_ids=['cash'], source_block_ids=['p3_b1'])
+            elif calls.count('DecisionRevisions') == 3:
+                edit['source_block_ids'] = ['p1_b1']
+            return schema(point_0=edit)
+
+    def run():
+        return decisions.linked_decision_brief(Gateway(), result, dict(user_focus='Assess trends',
+            output_limits=dict(maximum_findings=3), evidence_blocks=blocks), {}, [], exhibits)
+
+    if final_objection:
+        with pytest.raises(ValueError, match=final_objection):
+            run()
+    else:
+        assert run().items[0].analysis_slide_ids == ['cash']
+    assert calls[-3:] == ['DecisionReview', 'DecisionRevisions', 'DecisionReview']
+    assert len(calls) == 7
+
+
+@pytest.mark.parametrize('code', ['non_monotonic_claim', 'direction_scope_ambiguous'])
+def test_claim_without_a_repair_span_returns_its_business_error(monkeypatch, code):
+    from adaptive_document_agent.agent.retained_page_sources import AuthoredPageErrors, validate_authored_pages
+    from adaptive_document_agent.models import ValidationIssue
+    from adaptive_document_agent.validation.claim_validator import ClaimValidator
+    from tests.test_retained_source_citations import fixture
+
+    result, context, selection = fixture()
+    issue = ValidationIssue(code=code, severity='error', stage='presentation',
+                            message='The selected series cannot support this movement.')
+    monkeypatch.setattr(ClaimValidator, 'validate_slide', lambda *_: [issue])
+    spans = {}
+    with pytest.raises(AuthoredPageErrors) as exc:
+        validate_authored_pages(selection, context, result, direction_spans=spans)
+    assert issue.message in exc.value.by_insight[selection.ordered_insight_ids[0]]
+    assert not spans
+
+
+@pytest.mark.parametrize('phrase, valid', [('mainly reflects', True), ('separate expense', False)])
+def test_wording_revision_is_bound_to_the_same_drivers_original_quote(monkeypatch, phrase, valid):
+    from adaptive_document_agent.agent import chart_driver_wording as wording
+    from adaptive_document_agent.agent.retained_analysis import RetainedPage
+    monkeypatch.setattr(wording, 'instruction_messages', lambda _: [])
+    drivers = [QualifiedSourceCopy(scope='Period', description=desc, quote=BriefQuote(page=i, text=quote))
+               for i, (desc, quote) in enumerate([
+                   ('describes investment and recruitment.', 'The change mainly reflects investment.'),
+                   ('identifies a separate expense.', 'Recruitment is a separate expense.')], 1)]
+    page = RetainedPage.model_construct(title='Cost drivers', message='The source explains the costs.', source_context=drivers)
+    selection = SimpleNamespace(decisions=[SimpleNamespace(insight_id='cost', page=page)])
+    class Gateway:
+        def generate_structured(self, messages, schema, **kwargs):
+            return schema(edits=[dict(driver_index=0, description='attributes the change mainly to investment.',
+                                      supporting_phrases=[phrase])])
+    def run():
+        return revise_driver_wording(Gateway(), SimpleNamespace(profile=None, document=SimpleNamespace(pages=[])),
+                                     selection, {'cost': 'Clarify attribution.'})
+    if valid:
+        edited = run()['cost'].source_context
+        assert edited[0].description != drivers[0].description and edited[0].quote == drivers[0].quote
+        assert edited[1] == drivers[1]
+    else:
+        with pytest.raises(ValueError, match='own literal source'):
+            run()
+
+
+def test_section_reference_repair_cannot_change_conclusions_or_cross_pages():
+    from adaptive_document_agent.agent.appendix_section_references import fit_section_references
+    from adaptive_document_agent.agent.source_appendix_review import ReceivedAppendixDispositions, AppendixDispositions
+
+    keys = [f'P5.{i}' for i in range(1, 7)]
+    passages = {k: dict(page=5, text=f'Original passage {k}.') for k in keys}
+    proposal = ReceivedAppendixDispositions(sections=[dict(section_id='terms', disposition='include',
+        reason='Material subscription conditions.', references=keys, conclusions=[dict(label='Pricing',
+        text='Verify these terms before relying on historical pricing.', references=keys)])])
+    proof = proposal.sections[0].conclusions[0].model_copy(deep=True)
+    class Gateway:
+        def generate_structured(self, messages, schema, **kwargs):
+            return schema(section_0=[keys[-1], keys[1]])
+
+    checks = {'terms': SimpleNamespace(pages=[5])}
+    passages[keys[-1]]['page'] = 6
+    with pytest.raises(ValueError, match='own reviewed pages'):
+        fit_section_references(Gateway(), proposal, passages, checks, {})
+    passages[keys[-1]]['page'] = 5
+    fit_section_references(Gateway(), proposal, passages, checks, {})
+    final = AppendixDispositions.model_validate(proposal.model_dump()).sections[0]
+    assert final.references == [keys[-1], keys[1]] and final.conclusions == [proof]
+
+
+def test_enumerated_calendar_years_require_the_same_literal_period_list():
+    from adaptive_document_agent.agent.source_context_periods import mask_source_periods
+    text = 'Sales were concentrated in each year of 2021, 2022 and 2023.'
+    proof = 'In each year of 2021, 2022 and 2023, customers bought these products.'
+    assert not any(year in mask_source_periods(text, proof) for year in ('2021', '2022', '2023'))
+    assert '2024' in mask_source_periods(text.replace('2023', '2024'), proof)
+    assert '2021' in mask_source_periods(text, 'The amounts were 2021, 2022 and 2023.')
+
+
+@pytest.mark.parametrize('before, valid', [('on demand', True), ('unpublished text', False)])
+def test_scoped_decision_amendment_preserves_sources_and_the_other_findings(before, valid):
+    from adaptive_document_agent.agent.decision_text_amendment import amend_linked_decision
+    points = [dict(heading=key, judgment='Growth depends on demand.', source_block_ids=['p1_b1'], exhibit_ids=['mix'])
+              for key in ['Sales', 'Financing']]
+    draft = decisions.DecisionDraft(title='Outlook', points=points)
+    class Gateway:
+        def generate_structured(self, messages, schema, **kwargs):
+            return schema(edit=dict(before=before, after='on repeat demand from its main market'))
+    packet = dict(original_blocks={'p1_b1': dict(page=1,text='Repeat demand in the main market.')},
+                  exhibits={'mix': dict(title='Mix',pdf_pages=[1])})
+    fixed = amend_linked_decision(Gateway(),draft,0,[['Prior concern'],['Current concern']],packet)
+    if valid:
+        assert fixed.points[0].judgment == 'Growth depends on repeat demand from its main market.'
+        assert fixed.points[0].exhibit_ids == draft.points[0].exhibit_ids
+        assert fixed.points[0].source_block_ids == draft.points[0].source_block_ids
+        assert fixed.points[1] == draft.points[1]
+        assert draft.points[0].judgment == 'Growth depends on demand.'
+    else:
+        assert fixed is None
+
+
+@pytest.mark.parametrize('choice', ['cash', None, 'foreign'])
+def test_missing_chart_citation_must_be_selected_from_that_charts_pages(choice):
+    from adaptive_document_agent.agent.decision_exhibit_citations import repair_exhibit_citations
+    blocks = {k:dict(page=i,text=f'Original source passage on {k}.') for i,k in enumerate(('sales','cash','foreign'),1)}
+    exhibits = {'A':dict(pdf_pages=[1]),'B':dict(pdf_pages=[2])}
+    points = [dict(heading=k,judgment='Assess the disclosed funding needs.',exhibit_ids=[k],source_block_ids=['sales'])
+              for k in exhibits]
+    draft = decisions.DecisionDraft(title='Assessment',points=points)
+    class Gateway:
+        def generate_structured(self,messages,schema,**kwargs):
+            return schema(exhibit_1=choice)
+    def bind():
+        return repair_exhibit_citations(Gateway(), draft, 1, exhibits, blocks, None)
+    if choice == 'foreign':
+        with pytest.raises(ValueError):
+            bind()
+    elif choice is None:
+        assert bind() is None
+    else:
+        patched = bind()
+        assert patched.points[1].source_block_ids == ['sales','cash']
+        assert patched.points[0] == draft.points[0] and patched.points[1].judgment == draft.points[1].judgment
+        decisions._bind(patched,exhibits,blocks,2)

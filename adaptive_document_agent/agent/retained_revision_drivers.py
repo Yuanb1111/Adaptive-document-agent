@@ -27,9 +27,10 @@ def authored_direction_offsets(original, rendered, errors):
         return []
     spans = []
     for error in errors:
+        if error.code != 'direction_scope_ambiguous' or getattr(error, 'target_component', None) != 'message':
+            return []
         token, start, end = error.offending_direction, error.claim_start, error.claim_end
-        if (error.code != 'direction_scope_ambiguous' or error.target_component != 'message'
-                or not token or not isinstance(start, int) or not isinstance(end, int)
+        if (not token or not isinstance(start, int) or not isinstance(end, int)
                 or rendered[start:end] != token):
             return []
         if original != rendered:

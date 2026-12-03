@@ -38,12 +38,15 @@ def review_companions(result, primary, source_rows, issue, page, displayed):
     tables = {o.table_id for o in result.observations if o.id in primary and o.table_id}
     eligible = {r['id']: r for r in source_rows if r['table_id'] in tables}
     mentions = set(re.findall(r'(?<![\w.])\d+(?:\.\d+)?(?!\w|\.\d)', str(issue).replace(',', '')))
+    review_text = ' '.join(str(issue).casefold().split())
     candidates, published = {}, []
     for o in result.observations:
         if o.id not in eligible or o.id in primary or o.id in displayed or not o.period or o.anomaly_notes:
             continue
         raw = o.raw_value.strip('()% +-').replace(',', '')
-        if raw not in mentions and o.id not in page.companion_ids:
+        metric = ' '.join(o.metric_original.casefold().split())
+        named = metric and re.search(r'(?<!\w)' + re.escape(metric) + r'(?!\w)', review_text)
+        if raw not in mentions and not named and o.id not in page.companion_ids:
             continue
         value = _source_literal(eligible[o.id], o)
         if not value:

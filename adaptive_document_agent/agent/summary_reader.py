@@ -237,6 +237,16 @@ def _read_missing(gateway, result, blocks, parts, ranges, source_messages, cance
     if cancelled.is_set():
         raise CancelledError('Summary reading cancelled')
     try:
+        from adaptive_document_agent.services.summary_layout_evidence import layout_line_evidence
+        by_id = {b.id: b for b in blocks}
+        layout_hints = []
+        for span in ranges:
+            block = by_id[span['block_id']]
+            lines = block.text.splitlines(keepends=True)[span['start_line']-1:span['end_line']]
+            proof = layout_line_evidence(''.join(lines), block.page, result)
+            layout_hints.append(dict(**span, layout_permitted_on=[
+                span['start_line'] + row['line'] - 1 for row in proof if row['proved']]))
+        record['layout_constraints'] = layout_hints
         response = reading_request(gateway, [
             *source_messages,
             {'role': 'user', 'content': 'Read ONLY the unassigned inclusive line ranges below. '
@@ -246,8 +256,10 @@ def _read_missing(gateway, result, blocks, parts, ranges, source_messages, cance
              'still needs supported facts. If its table headers or required context lie outside '
              'the owned range, leave facts empty and explain the limitation; the literal range '
              'will remain internal evidence for the independent editor. Never borrow missing '
-             'periods, units or qualifications. Never assume a short line is a footer. '
-             + json.dumps(ranges)}], SummaryReadBatch, blocks, cancelled, record)
+             'periods, units or qualifications. Only lines listed in layout_permitted_on have '
+             'mechanical layout evidence; read other lines as heading or content. A bullet list of '
+             'claims or qualifications carries substance even if it contains only short phrases. '
+             + json.dumps(layout_hints)}], SummaryReadBatch, blocks, cancelled, record)
         record['response'] = response.model_dump(mode='json')
         # Reject modifications to accepted lines before binding or merging facts.
         if any(not any(p.block_id == r['block_id'] and
@@ -265,6 +277,15 @@ def _read_missing(gateway, result, blocks, parts, ranges, source_messages, cance
         errors += reading_errors(probe, result, complete_scope=False)
         record['errors'] = errors
         record['line_coverage'] = line_coverage(combined, blocks)
+        if errors:
+            from .summary_read_repair import _LAYOUT_ERRORS, repair_rejected_parts
+            if set(errors) <= _LAYOUT_ERRORS:
+                repaired = repair_rejected_parts(gateway, result, blocks, combined, response,
+                    record, source_messages, cancelled, record)
+                if repaired is not None and all(p in repaired for p in parts):
+                    record['errors_before_layout_repair'] = list(errors)
+                    record['errors'] = []
+                    return repaired
         if errors:
             raise ValueError('; '.join(errors))
         return combined

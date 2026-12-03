@@ -104,7 +104,7 @@ class ChartDecisionContext(BaseModel):
     heading: str | None = Field(default=None, min_length=1, max_length=150,
         description='A corrected, neutral measure and scope label if the reviewer objects to the heading. Otherwise null.')
     decision: str = Field(min_length=10, max_length=450)
-    drivers: list[SourceDriver] = Field(min_length=1, max_length=3)
+    drivers: list[SourceDriver] = Field(min_length=1, max_length=4)
     counterpoint_rows: list[str] = Field(default_factory=list, max_length=8,
         description='Exact eligible row IDs needed to display material numeric counterevidence.')
 
@@ -150,7 +150,10 @@ def edit_chart_context(gateway, problems, catalog, by_ref, earlier, source, requ
     messages=[dict(role='system',content=
         'The application prints the exact chart and interim amounts, periods and assurance. Write ONE short '
         'forward-looking decision sentence about what the reader should test, monitor or weigh. Keep all '
-        'historical assertions and trend words out of this sentence. Put the historical explanation, '
+        'historical assertions and trend words out of this sentence, including comparative adjectives '
+        'and nouns such as higher spending or expansion. Name the measure neutrally in a prospective '
+        'decision, then give the historical comparison with the metric and both exact periods together '
+        'in a sourced driver. Put the historical explanation, '
         'contrary evidence and limitations in drivers. Each driver has a scope (a source period label or '
         'the actual topic or population in the quoted source) and a qualitative description beginning with '
         'a reporting verb such as "attributes" or "describes". The application supplies "For [scope], the '
@@ -174,8 +177,14 @@ def edit_chart_context(gateway, problems, catalog, by_ref, earlier, source, requ
         'Compare the reviewer’s prior concerns with the current displayed table, driver text and labels. '
         'If formatting already corrects the objection, keep the existing analytical meaning. In each '
         'historical directional clause repeat the exact measure and both endpoints, including after “then”. '
-        'Keep materially different populations and timeframes distinct. '
-        'Use up to three brief drivers, aim below 45 words per driver. Include the actual adverse and '
+        'Keep materially different populations and timeframes distinct. Preserve source weighting and '
+        'attribution in separate clauses: do not place additional factors under a primary cause, or an '
+        'offset under an adverse factor. Keep already supported descriptions verbatim when addressing '
+        'an objection about another driver. Check the complete sentence following each causal list. '
+        'Aim below 45 words per driver. Use a fourth brief driver if needed to preserve separately '
+        'sourced explanations when the reviewer identifies an additional material qualification. In a '
+        'reconciliation distinguish its starting basis, adjustments and offsets when the source makes '
+        'that distinction. Include the actual adverse and '
         'offsetting effects in words. Preserve still-supported published context while fixing the specific '
         'objection. Check the newly supplied neighboring and remote passages before declaring that a source '
         'provides no explanation. Never infer absence from a selected passage. For a historical increase, '
@@ -219,8 +228,12 @@ def _pack_driver_quotes(quotes, pages):
 def bind_chart_drivers(item, source, *, pages=None):
     if re.search(r'\d', item.decision):
         raise ValueError('Keep the decision sentence qualitative. Use only source period references in scope.')
+    return bind_source_drivers(item.drivers, source, pages=pages)
+
+
+def bind_source_drivers(drivers, source, *, pages=None):
     result = []
-    for row in item.drivers:
+    for row in drivers:
         if any(key not in source for key in row.passages):
             raise ValueError('Use the exact original passage IDs for each source driver.')
         quotes = _pack_driver_quotes([source[key] for key in dict.fromkeys(row.passages)], pages or {})

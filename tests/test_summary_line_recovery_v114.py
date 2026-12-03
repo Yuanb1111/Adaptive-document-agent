@@ -93,6 +93,25 @@ def test_missing_nonblank_line_is_read_by_model_and_existing_parts_are_preserved
     assert bool(recovered.facts) is missing_content
 
 
+def test_missing_content_misclassified_as_layout_gets_a_scoped_semantic_reread():
+    result, blocks, rows, part = fixture()
+    result.document.pages[0].text = result.document.pages[0].text.replace('-- i --', 'Service excludes hardware.')
+    blocks = source_blocks(result, [1])
+    rows[2]['end_line'] = 5
+    rows.pop()
+    rejected = part(7, 7, 'layout')
+    repaired = part(7, 7, 'content', 'Service excludes hardware.', 7)
+    for row in [*rows, rejected, repaired]:
+        row['block_id'] = blocks[0].id
+    client = Responses([rows, rows, [rejected], [repaired]])
+    outcome = _read_batch(client, result, blocks, Event())
+    assert_complete(result, blocks, outcome)
+    record = outcome.audit['missing_range_read']
+    assert not record['layout_constraints'][0]['layout_permitted_on']
+    assert record['errors_before_layout_repair'] and not record['errors']
+    assert next(p for p in outcome.parts if p.start_line == 7).facts[0].text == 'Service excludes hardware.'
+
+
 @pytest.mark.parametrize('invalid_patch', ['overwrite', 'missing_fact', 'wrong_quote', 'overlap'])
 def test_missing_range_read_cannot_change_accepted_parts_or_invent_support(invalid_patch):
     result, blocks, rows, part = fixture()

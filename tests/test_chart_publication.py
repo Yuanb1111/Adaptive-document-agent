@@ -50,3 +50,6 @@ def test_reader_balance_binds_only_one_dated_amount_and_its_actual_assurance():
     assert reader_balance(text,[o],[])==text
     o.audited_status='unknown'
     assert reader_balance(text,[o],source)==text
+    exact = 'Check collections. Trade receivables — 2024-06-30: USD 90 thousand.'
+    assert reader_balance(exact,[o],source) == 'Check collections. Trade receivables — USD 90 thousand as of June 30, 2024.'
+    assert reader_balance(exact.replace('90', '91'),[o],source) == exact.replace('90', '91')

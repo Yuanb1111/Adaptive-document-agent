@@ -674,7 +674,7 @@ class AuthoredPageErrors(ValueError):
 
 def validate_authored_pages(selection, context, result, *, direction_spans=None):
     from adaptive_document_agent.models import PresentationSlide
-    from adaptive_document_agent.validation.claim_validator import ClaimValidator
+    from adaptive_document_agent.validation.claim_validator import ClaimValidator, DirectionalClaimIssue
     from .retained_analysis import findings
     linked = findings(result, allow_new_copy=True)
     failures = {}
@@ -708,7 +708,8 @@ def validate_authored_pages(selection, context, result, *, direction_spans=None)
         issues.extend(e.message for e in errors)
         if any(e.code == 'direction_scope_ambiguous' for e in errors):
             for error in errors:
-                if error.code == 'direction_scope_ambiguous' and error.offending_direction:
+                if (isinstance(error, DirectionalClaimIssue) and error.code == 'direction_scope_ambiguous'
+                        and error.offending_direction):
                     issues.append(f'The exact rejected direction token is {error.offending_direction!r} '
                         f'in {error.target_component} at offsets {error.claim_start}:{error.claim_end}. '
                         'Correct this occurrence, including an attributive direction inside a driver '
@@ -727,7 +728,7 @@ def validate_authored_pages(selection, context, result, *, direction_spans=None)
                 'a rebound), literal discussion scope and exact quotation, without new amounts '
                 'or invented measurement endpoints. For a qualitative driver, preserve the '
                 'actual source-attributed effect, not just a generic favorable/adverse label.')
-        if any(e.target_component == 'title' for e in errors):
+        if any(isinstance(e, DirectionalClaimIssue) and e.target_component == 'title' for e in errors):
             issues.append('Use a neutral metric/scope title, or explicitly write both '
                             'comparison endpoints in the title itself. Dates in the message do not '
                             'supply a missing title endpoint.')

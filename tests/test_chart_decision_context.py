@@ -121,6 +121,10 @@ def test_numeric_counterpoints_require_an_eligible_cell_from_the_same_table_and_
     options, prior = review_companions(result, {'base'}, eligible, '32.0% and 31.5%, also 12.0%.', page, [])
     assert options == {'a':'Component share — 9M2023: 32.0%.', 'b':'Component share — 9M2024: 31.5%.'}
     assert prior == []
+    named, prior = review_companions(result, {'base'}, eligible, 'Preserve the change in component share.', page, [])
+    assert named == options and not prior
+    unrelated, _ = review_companions(result, {'base'}, eligible, 'Check component shareholders.', page, [])
+    assert not unrelated
     page.companion_ids, page.message = ['a','b'], options['a']
     _, prior = review_companions(result, {'base'}, eligible, 'Review the qualification.', page, [])
     assert prior == ['a']

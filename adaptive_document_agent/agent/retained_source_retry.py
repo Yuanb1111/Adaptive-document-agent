@@ -9,7 +9,7 @@ from .retained_analysis import (
 )
 
 
-def repair_retained_source_copy(gateway, result, previous=None):
+def repair_retained_source_copy(gateway, result, previous=None, *, driver_wording_only=False):
     from .retained_selection_feedback import retain_selection_feedback
     from .retained_page_sources import (
         writer_context, source_row_assurance, validate_authored_pages,
@@ -68,7 +68,10 @@ def repair_retained_source_copy(gateway, result, previous=None):
         # The attempt diagnostic remains in feedback. It is not a new
         # source objection against every page on a resumed writer request.
         previous_contract = 'Original-page review failed'
-    if record.get('chart_interpretation'):
+    if driver_wording_only:
+        from .chart_driver_wording import revise_driver_wording
+        revised = revise_driver_wording(gateway, result, selection, issues)
+    elif record.get('chart_interpretation'):
         from .chart_interpretation import revise_chart_pages
         revised = revise_chart_pages(gateway, result, context, selection, linked, issues)
     else:

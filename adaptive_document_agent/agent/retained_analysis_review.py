@@ -183,17 +183,36 @@ def require_retained_review(result):
         raise ValueError('Retained-analysis evidence review is incomplete, rejected or stale. Retry reporting.')
 
 
+def can_focus_chart_wording(result, review):
+    rejected = [v for v in review.verdicts if not v.accepted]
+    record = selected_record(result) or {}
+    if (not review.omissions_accepted or not 1 <= len(rejected) <= 2
+            or any(v.assurance_changes for v in rejected) or not record.get('chart_interpretation')):
+        return False
+    pages = {d.insight_id: d.page for d in RetainedAnalysisSelection.model_validate(record['selection']).decisions}
+    slides = {s.id: s for s in result.presentation_plan.slides}
+    for verdict in rejected:
+        slide = slides.get(verdict.slide_id)
+        if not slide or not slide.chart_ids or len(slide.insight_ids) != 1:
+            return False
+        page = pages.get(slide.insight_ids[0])
+        if not page or not page.source_context:
+            return False
+    return True
+
+
 def review_retained_analysis(gateway, result, *, progress=None, repair_copy=False, initial_failure=None):
     scope = getattr(gateway, 'validated_cache_scope', nullcontext)
     with scope():
         rejected_review = None
-        for attempt in range(3 if repair_copy else 1):
+        previously_rejected = set()
+        for attempt in range(5 if repair_copy else 1):
             try:
                 if attempt == 0 and initial_failure is not None:
                     raise initial_failure
                 return _review_retained_analysis(gateway, result, progress=progress, rejected_review=rejected_review)
             except ValueError:
-                if not repair_copy or attempt == 2:
+                if not repair_copy or attempt == 4:
                     raise
                 from .retained_selection_feedback import can_retry_source_review
                 if not can_retry_source_review(result, live_review=True):
@@ -201,6 +220,15 @@ def review_retained_analysis(gateway, result, *, progress=None, repair_copy=Fals
                 latest = next(w for w in reversed(result.validation_warnings) if w.code == REVIEW_CODE)
                 audit = json.loads(latest.message)
                 review = RetainedAnalysisReview.model_validate(audit.get('effective_review', audit['review']))
+                rejected_ids = {v.slide_id for v in review.verdicts if not v.accepted}
+                focused = attempt >= 2 and can_focus_chart_wording(result, review)
+                if attempt >= 2 and not focused:
+                    # A complete recheck can identify a material defect on a
+                    # different chart for the first time.
+                    if (not review.omissions_accepted or not rejected_ids - previously_rejected
+                            or not (selected_record(result) or {}).get('chart_interpretation')):
+                        raise
+                previously_rejected.update(rejected_ids)
                 rejected_review = review
                 if not review.omissions_accepted:
                     from .retained_omission_repair import repair_retained_omission
@@ -209,10 +237,15 @@ def review_retained_analysis(gateway, result, *, progress=None, repair_copy=Fals
                     if progress:
                         progress(f'Replaced a retained finding after omission review ({attempt + 1}/2)')
                 elif any(not v.accepted for v in review.verdicts):
-                    if progress:
-                        progress(f'Correcting rejected final page copy ({attempt + 1}/2) within this run')
                     from .retained_source_retry import repair_retained_source_copy
-                    repair_retained_source_copy(gateway, result)
+                    if focused:
+                        if progress:
+                            progress('Correcting remaining chart explanations using their bound source passages')
+                        repair_retained_source_copy(gateway, result, driver_wording_only=True)
+                    else:
+                        if progress:
+                            progress(f'Correcting rejected final page copy (round {attempt + 1}) within this run')
+                        repair_retained_source_copy(gateway, result)
                 else:
                     raise
                 # A copy edit grants no publication approval and cannot silently
