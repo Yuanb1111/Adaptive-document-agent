@@ -35,8 +35,20 @@ def can_retry_source_review(previous, *, live_review=False):
             return False
         from .retained_analysis_review import review_context
         audit = json.loads(latest.message)
-        if audit.get('fingerprint') != fingerprint(review_context(previous)):
-            return False
+        current=review_context(previous)
+        if audit.get('fingerprint') != fingerprint(current):
+            # Older reviewers had the same underlying chart rows and plan,
+            # but lacked the renderer's derived heading and series names.
+            # Reuse only objections for drafting. Final approval always uses
+            # the complete current review context.
+            if not any(not v['accepted'] for v in audit['review']['verdicts']):
+                return False
+            for chart in current.get('chart_scale_evidence',[]):
+                rendered=chart.get('native_ppt_scale',{})
+                rendered.pop('measure_heading',None)
+                rendered.pop('series_names',None)
+            if audit.get('fingerprint')!=fingerprint(current):
+                return False
         record = selected_record(previous)
         context = selection_context(previous)
         if not (record and record.get('source_authoring') and selection_input_matches(record, context, previous)):
@@ -84,7 +96,8 @@ def retain_selection_feedback(previous, *, live_review=False):
     issue_for_draft = next((w for w in reversed(previous.validation_warnings)
                             if w.code == 'retained_page_draft_rejected'), None)
     if issue_for_draft is None:
-        return None
+        from .retained_selection_order import recover_order_checkpoint
+        return recover_order_checkpoint(previous)
     from .retained_analysis import selection_context, fingerprint
     try:
         draft = json.loads(issue_for_draft.message)
@@ -125,7 +138,15 @@ def retain_selection_feedback(previous, *, live_review=False):
                     reasons = earlier_page_issues.setdefault(issue['insight_id'], [])
                     if issue['reason'] not in reasons:
                         reasons.append(issue['reason'])
+        pending_owners = draft.get('pending_owned_pages', {})
+        retained_siblings = (isinstance(pending_owners, dict) and bool(pending_owners)
+                and pending_owners.keys() <= included and
+                all(isinstance(reasons, list) and reasons and all(isinstance(r, str) for r in reasons)
+                    for reasons in pending_owners.values()))
+        if retained_siblings:
+            pending_copy_issues = pending_owners
         record = dict(context_fingerprint=feedback_fingerprint(context), rejected=draft,
+                      review_all_after_repair=retained_siblings,
                       earlier_page_issues=earlier_page_issues, pending_copy_issues=pending_copy_issues)
         from .retained_priority_checkpoint import recover_checkpoint_patch
         try:
@@ -180,6 +201,8 @@ def selection_retry_feedback(result, context):
     except ValueError as exc:
         fresh_errors.append(str(exc))
     return dict(rejected_draft=draft, previous_errors=rejected['diagnostic'],
+                requires_narrative_order=record.get('requires_narrative_order', False),
+                review_all_after_repair=record.get('review_all_after_repair', False),
                 current_binding_errors=fresh_errors, source_review=record.get('source_review', False),
                 selection_unchanged=not priorities or set(selection.ordered_insight_ids) == set(priorities),
                 reviewed_priorities=priorities,

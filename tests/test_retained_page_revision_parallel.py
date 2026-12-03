@@ -74,9 +74,28 @@ def test_owned_copy_repair_cannot_return_unapproved_siblings_without_a_complete_
             raise OwnedPageRevisionErrors({'bad': ['Unbound amount']}, {'good': 'Candidate'})
         raise AuthoredPageErrors({'bad': ['The amount is still unbound']})
 
-    with pytest.raises(AuthoredPageErrors, match='still unbound'):
+    with pytest.raises(OwnedPageRevisionErrors, match='still unbound') as raised:
         complete_owned_copy_revisions({'good': [], 'bad': []}, 2, revise)
     assert calls == [{'good', 'bad'}, {'bad'}]
+    assert raised.value.unapproved_pages == {'good': 'Candidate'}
+    assert raised.value.by_insight.keys() == {'bad'}
+
+
+def test_standard_large_revision_gives_each_writer_only_its_issue(monkeypatch):
+    from types import SimpleNamespace
+    from adaptive_document_agent.agent import retained_page_revision as module
+    questions = {iid: [f'Check {iid} on PDF p. {n}']
+                 for n, iid in enumerate(('first', 'second', 'third'), 1)}
+    questions['second'] = ['Check the explanation against the complete discussion.']
+    calls = []
+    def revise(gateway, result, packet, aliases, draft, issues, **kwargs):
+        iid, = issues
+        assert kwargs['owned_writer'] and issues[iid] == questions[iid]
+        calls.append(iid)
+        return {iid: iid}
+    monkeypatch.setattr(module, '_revise_page_batch', revise)
+    revised = module.revise_retained_pages(SimpleNamespace(discovery_workers=4), None, {}, {}, {}, questions)
+    assert calls == list(questions) and set(revised) == questions.keys()
 
 
 @pytest.mark.parametrize('workers',[1,4,8])

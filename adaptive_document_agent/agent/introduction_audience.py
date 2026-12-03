@@ -275,7 +275,8 @@ def select_introduction_audience(gateway, result, review, *, cancelled=None):
             if meaning_revision_base is None:
                 meaning_revision_base = values
             selection, meaning_resolution = resolve_meaning_findings(
-                gateway, source, selection, values, verdict, review, cancelled=cancelled)
+                gateway, source, selection, values, verdict, review, cancelled=cancelled,
+                recurring_meaning=recovery.repair_recurring_meaning)
             continue
         selection = None
         messages += [untrusted_document_message(json.dumps(attempts[-1],ensure_ascii=False)),

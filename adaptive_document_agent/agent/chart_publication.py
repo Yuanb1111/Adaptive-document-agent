@@ -1,0 +1,94 @@
+"""Project validated chart evidence into reader-facing captions and table rows."""
+from collections import defaultdict
+import re
+
+from adaptive_document_agent.services.calendar_claims import literal_calendar_dates
+
+
+_DURATION = r'(?:[a-z]+|\d+) months? ended|years? ended'
+_SPELLED_END = re.compile(rf'\b(?P<duration>{_DURATION}) (?P<date>(?:[a-z]+ \d{{1,2}},? |\d{{1,2}} [a-z]+ )(?:19|20)\d{{2}})\b', re.I)
+_ISO_END = re.compile(rf'\b(?P<duration>{_DURATION}) (?P<date>\d{{4}}-\d{{2}}-\d{{2}})\b', re.I)
+
+
+def reader_periods(text, drivers):
+    """Restore a dated window's original spelling after numeric validation."""
+    if not _ISO_END.search(text):
+        return text
+    originals = {}
+    for driver in drivers:
+        for quote in driver.proof_quotes:
+            for match in _SPELLED_END.finditer(' '.join(quote.text.split())):
+                for date in literal_calendar_dates(match['date']):
+                    originals.setdefault((match['duration'].casefold(), date), match['date'])
+    def restore(match):
+        date = originals.get((match['duration'].casefold(), match['date']))
+        return match['duration'] + ' ' + date if date else match[0]
+    return _ISO_END.sub(restore, text)
+
+
+def reader_balance(text, observations, source_rows, *, legacy_order=False):
+    """Print one bound balance as amount, date and assurance, including legacy captions."""
+    from .chart_series_context import _source_literal
+    from adaptive_document_agent.services.presentation_labels import qualify_heading
+    dates = dict.fromkeys(re.findall(r'\b(\d{4}-\d{2}-\d{2}) \((audited|unaudited)\)', text))
+    for date, status in dates:
+        owners=[o for o in observations if o.period==date]
+        if len(owners)!=1 or owners[0].audited_status!=status:
+            continue
+        observation=owners[0]
+        row=next((r for r in source_rows if r['id']==observation.id),None)
+        value=_source_literal(row,observation) if row else None
+        if not value:
+            continue
+        label=qualify_heading(observation.metric_original,owners)
+        stamp = f'{date} ({status})'
+        legacy = f'{label} as of {stamp}: {value}'
+        pattern = r'(^|(?<=[.!?])\s+)(?:' + re.escape(legacy) + '|' + re.escape(stamp) + r')(?=\.(?:\s|$)|$)'
+        display = legacy if legacy_order else f'{label}: {value} as of {stamp}'
+        text = re.sub(pattern, lambda m: m[1] + display, text)
+    return text
+
+
+def reader_copy(message, paragraphs, drivers, observations, source_rows):
+    message=reader_balance(reader_periods(message,drivers),observations,source_rows)
+    return message,[reader_periods(part,drivers) for part in paragraphs]
+
+
+def distinct_table_rows(observations):
+    """Collapse fully repeated physical series only in the editable table display."""
+    series = defaultdict(list)
+    for obs in observations:
+        series[obs.effective_table_id, obs.row_id].append(obs)
+    def identity(group):
+        cells = {}
+        for o in group:
+            labels={e.row_label for e in o.evidence if e.table_id==o.effective_table_id and e.row_label}
+            if len(labels)!=1 or not o.period or o.period in cells or o.value is None or not o.raw_value:
+                return None
+            label=labels.pop()
+            dimensions=dict(o.dimensions)
+            dimensions.pop('table_context', None)
+            section=dimensions.pop('section', None)
+            categories=dict(o.category_dimensions)
+            if label==o.metric_original:
+                parent=section
+            elif label==dimensions.get('category')==categories.get('category') and section is None:
+                parent=o.metric_original
+                del dimensions['category'], categories['category']
+            else:
+                return None
+            if not parent:
+                return None
+            cells[o.period]=(parent,label,o.entity,o.currency,o.unit,o.unit_scale,o.raw_unit,o.raw_value,
+                o.value,o.audited_status,tuple(sorted(dimensions.items())),tuple(sorted(categories.items())))
+        return cells
+    proved=[(key,identity(group)) for key,group in series.items() if key[0] and key[1] is not None]
+    repeated=set()
+    for key, cells in proved:
+        if not cells or len(cells)<2:
+            continue
+        covering=[other for other,more in proved if more and key[0]!=other[0] and cells.keys()<more.keys()
+                  and all(more[period]==value for period,value in cells.items())]
+        if len(covering)==1:
+            repeated.add(key)
+    return [o.id for o in observations if (o.effective_table_id,o.row_id) not in repeated]

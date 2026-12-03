@@ -20,7 +20,8 @@ def text_frames(presentation, *, exclude_summary_items=False):
                         and properties[0].get('descr', '').startswith('ADA_SUMMARY_ITEM_V2:')):
                     continue
                 if (shape.name in {'customization:source_section', 'customization:table_label'}
-                        or shape.name.startswith('customization:source_footnote:')):
+                        or shape.name.startswith(('customization:source_footnote:', 'source-verbatim:', 'decision-basis:'))
+                        or shape.name in {'source-appendix:links', 'decision:links'}):
                     continue
                 yield shape.text_frame, shape.width.inches, shape.height.inches
             elif shape.has_table and not shape.name.startswith('customization:source_table:'):

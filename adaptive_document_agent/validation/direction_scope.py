@@ -11,6 +11,36 @@ from adaptive_document_agent.document_model.period_semantic_validator import ext
 
 
 DirectionSpan = tuple[str, str, int, int]
+
+
+def nonhistorical_direction(clause: str, start: int, end: int) -> bool:
+    """Recognize a maturity idiom or an explicit prospective decision condition."""
+    prefix, word, suffix = clause[:start], clause[start:end].casefold(), clause[end:]
+    if word in {'fall','falls','fell'} and re.search(
+            r'\b(?:as\s+(?:they|it)|(?:obligations?|liabilit(?:y|ies)|payments?|debts?|balances?))\s*$',
+            prefix, re.I):
+        return bool(re.match(r'\s+due\b(?!\s+to\b)', suffix, re.I))
+    # Distinguishing the purpose of expenditure from its unit cost asserts no
+    # direction for either measure. A dated result or a separate verb still binds.
+    if word in {'growth','expansion'} and re.match(r'\s+from\b', suffix, re.I):
+        purpose = re.search(r'\b(?:distinguish|distinguishing)\s+(?:total\s+)?'
+            r'(?:spending|funding|investment|expenditure)\s+for\s+(?:[a-z-]+\s+){1,3}$', prefix, re.I)
+        if purpose and not re.search(r'\b(?:reported|actual|historical|past|recorded)\b',purpose[0],re.I):
+            return True
+    # Do not exempt a quantity, a dated comparison, or a separate historical
+    # assertion elsewhere in the same sentence. Independent semantic review
+    # still decides whether the decision condition is supported.
+    if re.search(r'[\d;,]|\b(?:was|were|had|reported|previously|historically|last year)\b', clause, re.I):
+        return False
+    if re.fullmatch(r'\s*(?:the\s+)?(?:stance|assessment|case)\s+would\s+\w+\s+if\s+'
+                    r'(?:audited|future|subsequent)\s+(?:results|disclosures)\s+show\b'
+                    r'[^.;,]*?\bwithout\s+(?:material\s+)?(?:\w+\s+){0,2}', prefix, re.I):
+        return word in {'deterioration','improvement','decline','growth'}
+    return (word in {'easing','worsening','improving','deteriorating'} and
+            bool(re.fullmatch(r'\s*reassess\s+if\s+(?:subsequent|future)\s+disclosures\s+show\s+'
+                              r'(?:those|these|the)\s+\w+\s+(?:(?:easing|worsening|improving|deteriorating)\s+or\s+)?',
+                              prefix, re.I)))
+
 _SEQUENCE = re.compile(r"\b(?:then|before|prior to|subsequently)\b", re.I)
 _YEAR = r"(?:19|20)\d{2}"
 _PERIOD = rf"(?:{_YEAR}-\d{{2}}-\d{{2}}|(?:FY\s*|[1369]M\s*|[12]H\s*|Q[1-4]\s*)?{_YEAR})"

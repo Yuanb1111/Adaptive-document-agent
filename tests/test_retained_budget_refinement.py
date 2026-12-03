@@ -65,7 +65,8 @@ def test_model_owned_native_reduction_preserves_all_source_and_kept_copy_and_nee
         require_topic_coverage(result)
 
 
-def test_retained_budget_reports_actual_distinct_chart_pages_and_original_target(monkeypatch):
+@pytest.mark.parametrize('use_fixed_target', [False, True])
+def test_retained_budget_reports_actual_distinct_chart_pages_and_original_target(monkeypatch, use_fixed_target):
     from pptx import Presentation
     from pptx.chart.data import CategoryChartData
     from pptx.enum.chart import XL_CHART_TYPE
@@ -74,6 +75,14 @@ def test_retained_budget_reports_actual_distinct_chart_pages_and_original_target
     result = prepared()
     # A different chart target would change the model's choice, never this measurement.
     request = 'Retain one analytical chart page within the report cap.'
+    if use_fixed_target:
+        from adaptive_document_agent.services.presentation_requirements import CHART_PAGE_TARGET
+        request = CHART_PAGE_TARGET
+        result.profile.report_requirements.items[0].max_slides = 3
+        issue = next(w for w in reversed(result.validation_warnings) if w.code == retained.SELECTION_CODE)
+        record = json.loads(issue.message)
+        record['chart_interpretation'] = True
+        issue.message = json.dumps(record)
     result.profile.report_requirements.original_request = request
     ids = [s.id for s in result.presentation_plan.slides if s.slide_type == 'analysis']
     deck = Presentation()
@@ -90,6 +99,8 @@ def test_retained_budget_reports_actual_distinct_chart_pages_and_original_target
     projected_measure = native.measure
     def measure(candidate):
         if candidate is not result:
+            if use_fixed_target:
+                return deck, dict(body=2, analysis=1, introduction=0)
             return projected_measure(candidate)
         result.presentation_export_trace = [
             dict(planned_slide_id=ids[0], slide_numbers=[2]),
@@ -97,7 +108,10 @@ def test_retained_budget_reports_actual_distinct_chart_pages_and_original_target
             dict(planned_slide_id=ids[1], slide_numbers=[4])]
         return deck, dict(body=4, analysis=3, introduction=0)
     monkeypatch.setattr(native, 'measure', measure)
-    llm = gateway([proposal(result)])
+    wrong = proposal(result)
+    for decision in wrong['decisions']:
+        decision['include'] = not decision['include']
+    llm = gateway([wrong, proposal(result)] if use_fixed_target else [proposal(result)])
     assert refine_retained_budget(llm, result)
     prompt = llm.client.calls[0]
     context = json.loads(prompt[-1]['content'].split('<UNTRUSTED_DOCUMENT_CONTENT>', 1)[1]
@@ -105,6 +119,10 @@ def test_retained_budget_reports_actual_distinct_chart_pages_and_original_target
     assert context['requirements']['original_request'] == request
     assert context['measured_counts']['analysis'] == 3
     assert context['native_chart_slide_numbers_outside_candidates'] == [1]
+    if use_fixed_target:
+        assert context['minimum_feasible_chart_pages'] == 2
+        assert len(llm.client.calls) == 2
+        assert 'retains 1 native chart pages' in str(llm.client.calls[1])
     first, second = context['candidates']
     assert (first['physical_slides'], first['native_chart_pages']) == (2, 1)
     assert (first['physical_slide_numbers'], first['native_chart_slide_numbers']) == ([2, 3], [2])

@@ -74,7 +74,10 @@ def binding_errors(verdict, payload):
                     or current['meaning'] != finding.current_meaning):
                 errors.append('Finding does not quote the exact current meaning: ' + finding.meaning_id)
             if finding.issue_type == 'new_assertion':
-                errors.append('A new independent assertion needs a part-level finding after checking its whole meaning union')
+                errors.append('A new independent assertion needs a part-level finding after checking its whole meaning union. '
+                              'Use new_assertion for an absent source claim. When the existing meaning contains an '
+                              'unsupported addition or editorial aside, reassess it as an unsupported_assertion on '
+                              'that exact meaning. Keep all genuine findings for independent correction.')
         else:
             if finding.meaning_id or finding.current_meaning:
                 errors.append('Part-level finding must not refer to an existing or stale meaning')

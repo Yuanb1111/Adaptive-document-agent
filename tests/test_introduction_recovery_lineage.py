@@ -118,3 +118,24 @@ def test_merge_keeper_inherits_removed_assertion_identity():
         'part-0:meaning-2', 'part-0:meaning-4'}
     assert 'part-0:meaning-4' not in budget.meaning_origins
     assert ledger['semantic_approval'] is False
+
+
+def test_one_rewritten_claim_can_be_repaired_after_an_intervening_different_finding():
+    from adaptive_document_agent.agent.introduction_recovery import IntroductionRepairBudget
+    from adaptive_document_agent.agent.introduction_audience_review import IntroductionAudienceReview
+    _, reading, _ = fixture(3)
+    budget = IntroductionRepairBudget()
+    def rejected(attempt, index, wording):
+        part = reading.parts[index]
+        values = [dict(part_id=part.id, required_meanings=[dict(meaning=wording)])]
+        verdict = IntroductionAudienceReview(accepted=False, reason='Source check failed.', findings=[
+            dict(kind='meaning', issue_type='unsupported_assertion', part_id=part.id,
+                 meaning_id=part.id+':meaning-1', current_meaning=wording,
+                 source_quote=part.source_text, reason='Narrow the assertion to its source.')])
+        return budget.allow_repair(values, verdict, reading, attempt=attempt)
+    assert rejected(0, 0, 'Initial claim')
+    assert rejected(1, 1, 'Different claim')
+    assert rejected(2, 0, 'Narrower claim with editorial notes')
+    assert reading.plan_audits[-1]['introduction_recovery_budget']['reason'] == 'isolated_recurring_meaning'
+    assert not rejected(3, 0, 'Still unsupported')
+    assert not reading.audience_selection

@@ -188,7 +188,8 @@ def test_failed_local_source_edit_returns_complete_previous_checkpoint(monkeypat
 
 
 @pytest.mark.parametrize('stale', [False, True])
-def test_physical_budget_retry_preserves_only_unchanged_source_complete_published_brief(stale):
+@pytest.mark.parametrize('after_corrected_review', [False, True])
+def test_final_retry_preserves_only_unchanged_source_complete_published_brief(stale, after_corrected_review):
     from adaptive_document_agent.models.coverage import SourceCheck, SourceCoverage
     from adaptive_document_agent.agent.source_integration_review import review_supplementary_sources
     from tests.test_retained_analysis_v216 import gateway as mock_gateway
@@ -204,12 +205,24 @@ def test_physical_budget_retry_preserves_only_unchanged_source_complete_publishe
         dict(verdicts=[dict(section_id='source-check', accepted=True, reason='Synthetic protocol approval.')])])
     source.executive_brief = review_supplementary_sources(review_gateway, source, source.executive_brief)
     source.failed_stage, source.failure_details = 'presentation_budget', {'component': 'PresentationBudget'}
+    if after_corrected_review:
+        source.failed_stage,source.failure_details='presentation_coverage',{'component':'PresentationCoverage'}
+        ids=[s.id for s in source.presentation_plan.slides if s.slide_type=='analysis']
+        source.validation_warnings.append(ValidationIssue(code='presentation_retained_analysis_review',stage='presentation',
+            message=json.dumps(dict(contract=1,fingerprint='earlier-copy',review=dict(omissions_accepted=True,
+                omission_reason='Selection was appropriate.',verdicts=[dict(slide_id=s,accepted=False,
+                reason='Revise the earlier copy.') for s in ids])))))
+        source.validation_warnings.append(ValidationIssue(code='retained_selection_retry_feedback',stage='presentation',
+            message=json.dumps({'source_review':True})))
     current.profile = source.profile.model_copy(deep=True)
     if stale:
         source.executive_brief.items[0].text += ' A different conclusion.'
     restored = retained_brief_reporting(source, current, reuse_gateway)
     if stale:
-        assert restored is None
+        if after_corrected_review:
+            assert restored is not None and restored.executive_brief is None
+        else:
+            assert restored is None
     else:
         assert restored is not None and restored.executive_brief == source.executive_brief
         with pytest.raises(ValueError, match='Retained-analysis evidence'):

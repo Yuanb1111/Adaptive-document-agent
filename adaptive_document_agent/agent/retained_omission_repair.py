@@ -105,12 +105,15 @@ def repair_retained_omission(gateway, result, review):
                    for t in plan.themes]
     PresentationPlanValidator().validate(plan, candidate)
     candidate.presentation_plan = stamp_editorial_review(plan, candidate, origin='repaired')
+    from .linked_decision_brief import refresh_replaced_exhibits
+    refresh_replaced_exhibits(gateway,result,candidate)
     deck, after = measure(candidate)
     require_exported_budgets(deck, candidate)
     updated['physical_budget'] = {**record.get('physical_budget', {}), 'after_counts': after,
                                   'omission_replacement': proposal.model_dump(mode='json')}
     warning.message = json.dumps(updated, ensure_ascii=False)
     result.presentation_plan = candidate.presentation_plan
+    result.executive_brief = candidate.executive_brief
     result.validation_warnings = candidate.validation_warnings
     result.presentation_export_trace = candidate.presentation_export_trace
     result.presentation_slide_counts = candidate.presentation_slide_counts

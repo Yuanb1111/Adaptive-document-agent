@@ -284,7 +284,8 @@ def apply_meaning_resolution(selection, response, findings, source, *, transport
     return draft
 
 
-def resolve_meaning_findings(gateway, source, selection, values, verdict, review, *, cancelled=None):
+def resolve_meaning_findings(gateway, source, selection, values, verdict, review, *,
+                             cancelled=None, recurring_meaning=False):
     """Correct exact current findings within the caller's bounded review budget."""
     findings = finding_inventory(verdict)
     editable_meaning_ids = sorted({finding['meaning_id'] for finding in findings
@@ -347,6 +348,11 @@ def resolve_meaning_findings(gateway, source, selection, values, verdict, review
         'already-covered or outside-scope disposition. Your reply is NOT acceptance. The final fresh '
         'independent full-source review must adjudicate every disposition and the entire revised union. '
         + QUALIFIED_ASSERTION_RULE)
+    if recurring_meaning:
+        rules += (' This previously revised assertion has been rejected again. Return reader-facing '
+                  'copy grounded in the owning passage. For an unsupported inference, use the narrower '
+                  'source statement with its own date, subject, attribution and qualifications. Put '
+                  'editorial commentary in the disposition reason. Preserve actual source limitations.')
     try:
         def validate(response):
             bound_response = _bind_disposition_evidence(selection, response, findings, source)

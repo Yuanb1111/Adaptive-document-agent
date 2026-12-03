@@ -82,7 +82,8 @@ class PresentationPreflight:
     @staticmethod
     def _immutable_copy(shape):
         properties = shape.element.xpath('.//p:cNvPr')
-        return (shape.name.startswith('customization:') or any(
+        return (shape.name.startswith(('customization:', 'source-verbatim:', 'decision-basis:', 'decision:links')) or
+                shape.name == 'source-appendix:links' or any(
             p.get('descr','').startswith('ADA_SUMMARY_ITEM_V2:') for p in properties))
 
     def _check_geometry_invariants(self, idx: int, slide: Any) -> None:
@@ -297,7 +298,7 @@ class PresentationPreflight:
 
     def _check_semantic_units(self, idx: int, slide: Any) -> None:
         for shape in self._shapes(slide):
-            if shape.name.startswith('customization:'):
+            if shape.name.startswith(('customization:', 'source-verbatim:', 'decision-basis:', 'decision:links')):
                 continue
             if shape.has_text_frame:
                 text = shape.text
@@ -369,7 +370,7 @@ class PresentationPreflight:
         pattern = re.compile(rf"(?i)\b({monetary_terms})\s*[:=]?\s*([0-9,]{{3,}}(?:\.[0-9]+)?)\s*%")
         extreme_pattern = re.compile(r"(?<![\w.])([0-9][0-9,]*(?:\.[0-9]+)?)\s*%")
         for shape in self._shapes(slide):
-            if shape.name.startswith('customization:'):
+            if shape.name.startswith(('customization:', 'source-verbatim:', 'decision-basis:', 'decision:links')):
                 continue
             if shape.has_text_frame:
                 text = shape.text

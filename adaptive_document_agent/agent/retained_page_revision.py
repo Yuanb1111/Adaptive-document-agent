@@ -267,19 +267,27 @@ def revise_retained_pages(gateway, result, packet, aliases, draft, issues, *, ea
                           preserve_numeric_inputs=False, rejected_attempts=None, description_edits=None,
                           prefer_sparse_descriptions=True, prefer_quoted_sentences=True, published_descriptions=None,
                           locate_single_owner=False):
-    """Isolate flagged pages in fast cloud mode; no worker merges or approves copy."""
+    """Keep evidence and edits page-owned when repairing a large selection."""
     publication = {'published_descriptions': published_descriptions} if published_descriptions else {}
     if locate_single_owner:
         publication['locate_single_owner'] = True
-    if getattr(gateway, 'discovery_workers', 1) >= 8 and len(issues) > 1:
+    fast = getattr(gateway, 'discovery_workers', 1) >= 8
+    # Located findings can share a review with owners whose reasons omit page
+    # numbers. Those writers receive their complete available source.
+    located_batch = (len(issues) >= 3 and not preserve_numeric_inputs
+                     and any(_REVIEW_PAGE_REFERENCE.search(reason)
+                             for reasons in issues.values() for reason in reasons))
+    if (fast and len(issues) > 1) or located_batch:
         from .retained_page_revision_parallel import revise_owned_pages
+        if not fast:
+            publication['owned_writer'] = True
         return revise_owned_pages(issues, lambda own_issues: _revise_page_batch(
             gateway, result, packet, aliases, draft, own_issues,
             earlier_issues=earlier_issues, preserve_numeric_inputs=preserve_numeric_inputs,
             description_edits=description_edits, prefer_sparse_descriptions=prefer_sparse_descriptions,
             prefer_quoted_sentences=prefer_quoted_sentences,
             rejected_attempts={iid: rejected_attempts[iid] for iid in own_issues if iid in (rejected_attempts or {})},
-            **publication))
+            **publication), max_workers=4 if fast else 1)
     return _revise_page_batch(gateway, result, packet, aliases, draft, issues,
         earlier_issues=earlier_issues, preserve_numeric_inputs=preserve_numeric_inputs,
         rejected_attempts=rejected_attempts, description_edits=description_edits,
@@ -290,7 +298,7 @@ def revise_retained_pages(gateway, result, packet, aliases, draft, issues, *, ea
 def _revise_page_batch(gateway, result, packet, aliases, draft, issues, *, earlier_issues=None,
                        preserve_numeric_inputs=False, rejected_attempts=None, description_edits=None,
                        prefer_sparse_descriptions=True, prefer_quoted_sentences=True, published_descriptions=None,
-                       locate_single_owner=False):
+                       locate_single_owner=False, owned_writer=False):
     from adaptive_document_agent.services.source_citations import evidence_pages
     from adaptive_document_agent.services.presentation_evidence import calculation_catalog
     findings = {f['insight']['id']: f for f in packet['findings']}
@@ -320,7 +328,7 @@ def _revise_page_batch(gateway, result, packet, aliases, draft, issues, *, earli
     published = {iid: slots for iid, slots in (published_descriptions or {}).items() if iid in by_page and slots}
     for iid, slots in published.items():
         by_page[iid]['published_source_descriptions'] = slots
-    use_owned_writer = getattr(gateway, 'discovery_workers', 1) >= 8 and len(issues) == 1
+    use_owned_writer = (owned_writer or getattr(gateway, 'discovery_workers', 1) >= 8) and len(issues) == 1
     if use_owned_writer or (locate_single_owner and len(issues) == 1):
         iid, = issues
         original = RetainedPage.model_validate(by_page[iid]['draft'])

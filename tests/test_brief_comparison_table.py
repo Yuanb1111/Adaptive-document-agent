@@ -54,6 +54,36 @@ def test_table_requires_rectangular_bounded_cells():
         BriefComparisonTable(headers=['Case', 'Outcome'], rows=[['A']])
 
 
+def test_balance_sheet_time_deposits_do_not_become_a_scenario_multiple():
+    from adaptive_document_agent.services.brief_context import _outcomes
+    assert _outcomes('Cash 70\nTime deposits 480; if renewed, coverage is 2 times.') == {'time':{'2'}}
+
+
+def test_a_separate_historical_margin_is_not_an_outcome_of_the_runway_scenarios():
+    result, brief = fixture()
+    item = brief.items[0]
+    source = item.evidence[0].text + ' Revenue rose by 8% with strong orders and discounting.'
+    item.evidence[0].text = source
+    result.document.pages[0].text = source
+    assert not validate_executive_brief(brief,result)
+    item.comparison_table.rows.pop()
+    assert any('89' in error for error in validate_executive_brief(brief,result))
+
+
+def test_only_the_nonliteral_scenario_label_is_corrected():
+    from adaptive_document_agent.agent.chart_brief_values import repair_table_literals
+    result, brief = fixture()
+    item = brief.items[0].model_copy(deep=True)
+    item.comparison_table.rows[0][0] = 'Base case'
+    errors = validate_executive_brief(ExecutiveBrief(items=[item]), result)
+    class CorrectCell:
+        def generate_structured(self, messages, schema, **kwargs):
+            assert list(schema.model_fields) == ['r0_c0']
+            return schema(r0_c0='without expansion')
+    fixed = repair_table_literals(CorrectCell(),result,item,errors,None)
+    assert fixed==brief.items[0] and item.comparison_table.rows[0][0]=='Base case'
+
+
 def test_literal_accounting_cells_keep_signs_without_magnitude_annotations():
     from tests.test_brief_quantity_representation import magnitude_fixture
     result, brief = magnitude_fixture()

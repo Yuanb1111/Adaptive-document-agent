@@ -1,6 +1,8 @@
 """Bind presentation rules without asking a model to reinterpret numeric limits."""
 from adaptive_document_agent.models.customization import PresentationBudget, ReportRequirement, ReportRequirements
 
+CHART_PAGE_TARGET = 'Aim for five to ten informative chart pages when the source supports them.'
+
 
 def fixed_presentation_budget(budget: PresentationBudget | None = None) -> PresentationBudget:
     """Every run uses the fixed caps; callers may request stricter limits only."""
@@ -23,7 +25,7 @@ def budget_request(instructions: str, budget: PresentationBudget) -> str:
         'including cover, contents, introduction and closing. '
         f'The introduction must contain at most {min(budget.body_slides, budget.introduction_slides)} physical slides. '
         f'The data/chart analysis must contain at most {budget.analysis_slides} physical slides. '
-        'Aim for five to ten informative chart pages when the source supports them. ' + appendix)
+        + CHART_PAGE_TARGET + ' ' + appendix)
 
 
 def apply_presentation_budget(requirements, instructions: str, budget: PresentationBudget):

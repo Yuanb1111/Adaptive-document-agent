@@ -5,6 +5,33 @@ from adaptive_document_agent.agent import retained_analysis as retained
 from adaptive_document_agent.agent.retained_page_sources import validate_authored_pages,AuthoredPageErrors
 from adaptive_document_agent.agent.reported_source_context import QualifiedSourceCopy
 from adaptive_document_agent.agent.source_context_periods import mask_source_periods
+
+
+def test_mixed_annual_and_interim_scope_requires_both_source_windows():
+    scope = 'Operating metrics, 2021–six months ended June 30, 2024'
+    proof = 'Conditions in 2021 and 2022, and in the six months ended June 30, 2024.'
+    def masked(text, evidence, periods):
+        return mask_source_periods(text, evidence, scope=True, periods=periods)
+    assert not any(c.isdigit() for c in masked(scope, proof, ['FY2021']))
+    assert not any(c.isdigit() for c in masked(scope, proof, []))
+    assert '2021' in masked(scope, proof.replace('and 2022, and in',
+                         'and 2022.\n\n[Separate literal source passage]\n\nIn'), ['FY2021'])
+    assert '2021' in masked(scope, proof.replace('in 2021', 'of 2021 units'), ['FY2021'])
+    assert '2021' in masked(scope.replace('six months', 'nine months'), proof, ['FY2021'])
+
+
+@pytest.mark.parametrize('scope,accepted', [
+    ('ABC-19 response', True), ('ABC-18 response', False), ('ABC-19 response, 15 units', False),
+    ('USD-19 exposure', False), ('FY-2022 results', False)])
+def test_source_identifier_in_scope_needs_literal_proof_and_cannot_bind_a_value(scope, accepted):
+    from adaptive_document_agent.agent.reported_source_context import (
+        QualifiedSourceCopy, qualified_source_statement, reported_source_components)
+    from adaptive_document_agent.models.executive_brief import BriefQuote
+    quote = BriefQuote(page=1, text='ABC-19 affected operations. USD-19 exposure and FY-2022 results are discussed.')
+    row = QualifiedSourceCopy(scope=scope, description='describes changes to operations.', quote=quote)
+    _, parts = reported_source_components('Review operating risks. ' + qualified_source_statement(row),
+                                          [quote], declared=[row])
+    assert bool(parts) == accepted
 from adaptive_document_agent.models.executive_brief import BriefQuote
 from adaptive_document_agent.validation.presentation_plan_validator import PresentationPlanValidator
 from tests.test_reported_source_context import paraphrased
@@ -462,3 +489,39 @@ def test_year_modifier_of_a_singular_reported_level_or_event_is_source_owned(des
     statement=qualified_source_statement(item)
     _,parts=reported_source_components('Reported levels. '+statement,[item.quote],declared=[item])
     assert bool(parts)==accepted
+def test_comparable_measure_duration_needs_its_owned_window_measure_and_second_period():
+    from adaptive_document_agent.agent.source_context_periods import mask_reporting_period_references
+    proof = 'Our profit for the period rose in the nine months ended September 30, 2023 and during the same period in 2024.'
+    scope = 'Nine months ended September 30, 2023 and the same period in 2024'
+    text = 'describes higher comparable nine-month profit, from ongoing activities.'
+    labels = ['Profit for the year/period']
+    assert 'nine-month' not in mask_reporting_period_references(text,proof,scope,labels=labels)
+    for unbound in [text.replace('nine-', 'six-'), text.replace('profit,', 'loan,'),
+                    text.replace('profit,', 'profit guarantee,')]:
+        assert mask_reporting_period_references(unbound,proof,scope,labels=labels) == unbound
+    assert mask_reporting_period_references(text,proof,scope.split(' and ')[0],labels=labels) == text
+
+
+@pytest.mark.parametrize('year,window,adjective,accepted',[
+    ('2023','first five months of 2025','first-five-months movement',True),
+    ('2021','first five months of 2025','first-five-months movement',False),
+    ('2023','first five months of 2024','first-five-months movement',False),
+    ('2023','first five months of 2025','first-six-months movement',False),
+    ('2023','first five months of 2025','first-five-months payment',False),
+])
+def test_opening_window_needs_its_exact_year_and_cannot_authorize_a_payment(year,window,adjective,accepted):
+    from adaptive_document_agent.agent.reported_source_context import reported_source_components,qualified_source_statement
+    quote=BriefQuote(page=3,text='Turnover days fell in 2022 and in 2023, then rose in the first five months of 2025.')
+    item=QualifiedSourceCopy(scope=f'Turnover days, 2022, {year} and {window}',
+        description=f'describes the {adjective} as a temporary fluctuation',quote=quote)
+    statement=qualified_source_statement(item)
+    _,parts=reported_source_components('Reported levels. '+statement,[quote],declared=[item],
+        periods=['FY2022','FY2023','5M2025'])
+    assert bool(parts)==accepted
+
+
+def test_cited_duration_can_be_named_with_a_definite_article():
+    proof = 'Nine months ended September 30, 2024'
+    assert not mask_source_periods('the nine months ended September 30, 2024', proof).strip()
+    assert 'six months' in mask_source_periods('the six months ended September 30, 2024', proof)
+    assert 'nine months' in mask_source_periods('the nine months ended September 30, 2023', proof)

@@ -1,0 +1,30 @@
+from types import SimpleNamespace
+
+from adaptive_document_agent.agent.source_table_windows import mask_cited_table_windows
+from adaptive_document_agent.models.executive_brief import BriefQuote
+
+
+def test_adjacent_physical_headers_bind_the_exact_column_window_only():
+    header = '                                               Five months\n' \
+             '         Year ended December 31,               ended May 31,'
+    years = '      2022          2023          2024             2025'
+    table = SimpleNamespace(raw_header_lines=[*header.splitlines(), years],
+                            column_periods=[None, 'FY2022', 'FY2023', 'FY2024', '5M2025'])
+    page = SimpleNamespace(page_number=1, text=header + '\n\n' + years, tables=[table])
+    quotes = [BriefQuote(page=1, text=t.strip()) for t in [header, years]]
+    valid = 'from the year ended December 31, 2024 to the five months ended May 31, 2025'
+    assert not any(c.isdigit() for c in mask_cited_table_windows(valid, quotes, [page]))
+    combined = BriefQuote(page=1, text=header.strip() + '\n\n' + years + '\n(unaudited)')
+    assert not any(c.isdigit() for c in mask_cited_table_windows(valid, [combined], [page]))
+    enumerated = 'years ended December 31, 2022, 2023 and 2024; five months ended May 31, 2025'
+    assert not any(c.isdigit() for c in mask_cited_table_windows(enumerated, quotes, [page]))
+    assert '2021' in mask_cited_table_windows(enumerated.replace('2023', '2021'), quotes, [page])
+    assert '2023 units' in mask_cited_table_windows('year ended December 31, 2022 and 2023 units', quotes, [page])
+    for wrong in ['the five months ended May 31, 2024', 'the six months ended May 31, 2025',
+                  'the year ended May 31, 2025', 'the year ended December 30, 2024',
+                  'May 31, 2025', '2025 items']:
+        assert mask_cited_table_windows(wrong, quotes, [page]) == wrong
+    for incomplete in [quotes[:1], quotes[1:], [quotes[0], quotes[1].model_copy(update={'page': 2})]]:
+        assert mask_cited_table_windows(valid, incomplete, [page]) == valid
+    table.column_periods[-1] = 'FY2025'
+    assert mask_cited_table_windows(valid, quotes, [page]) == valid

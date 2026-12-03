@@ -57,6 +57,10 @@ def _sentences(text: str) -> list[str]:
 def _outcomes(text: str) -> dict[str, set[str]]:
     values: dict[str, set[str]] = {}
     for match in _OUTCOME.finditer(text):
+        # Flattened balance sheets can put a prior row's final amount next
+        # to the "Time deposits" label. That label is not an outcome unit.
+        if match['unit'].casefold() == 'time' and re.match(r'\s+deposits?\b', text[match.end():], re.I):
+            continue
         # A dated reporting window is context, not a conditional outcome.
         # Keep genuine durations (including buffers and assumed horizons); only
         # exclude an explicit period-ending date immediately after the unit.
@@ -72,6 +76,31 @@ def _outcomes(text: str) -> dict[str, set[str]]:
         unit = '%' if unit == 'percent' else unit
         values.setdefault(unit, set()).add(str(Decimal(match['number']).normalize()))
     return values
+
+
+def table_scenario_outcomes(passage, table):
+    """Check alternatives in the cited scenario, without importing other financial history."""
+    rows = [_normalized(cell) for row in table.rows for cell in row]
+    group = []
+    previous_sentence = ''
+    # Alternative branches may span physical blocks or successive sentences.
+    # A nonconditional sentence terminates the scenario.
+    for sentence in [*_sentences(passage), '']:
+        conditional = _CONDITION.search(sentence) and _outcomes(sentence)
+        continuation = re.match(r'(?:and\s+|or\s+)?(?:if|assuming|with|without|in (?:this|that|the .*?) scenario)\b',
+                                sentence, re.I)
+        if group and not (conditional and continuation):
+            joined = ' '.join(group)
+            normalized = _normalized(joined)
+            if len(_CONDITION.findall(joined)) >= 2 and any(cell and cell in normalized for cell in rows):
+                yield _outcomes(joined)
+            group.clear()
+        if conditional:
+            if (not group and continuation and previous_sentence and not _CONDITION.search(previous_sentence)
+                    and _outcomes(previous_sentence).keys() & conditional.keys()):
+                group.append(previous_sentence)
+            group.append(sentence)
+        previous_sentence = sentence
 
 
 def _emphasize_whole_operand(sentence: str) -> str:

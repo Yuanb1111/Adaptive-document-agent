@@ -7,7 +7,7 @@ from adaptive_document_agent.services.number_words import cardinal_claim_text
 _YEAR=r'(?:19|20)\d{2}'
 _YEARS=rf'{_YEAR}(?:\s*(?:,\s*(?:and\s+)?|and\s+|to\s+|[–-]\s*){_YEAR})*'
 _REFERENCE=re.compile(rf'\b(?:in|during|for|from|to|since|until|through|between|and)\s+(?P<years>{_YEARS})'
-    r'(?=\s*(?:[,.;:]|$|\b(?:and|then|as|when|because|due|primarily|while|during|from|to|for|in|with|onwards?|forward)\b))',re.I)
+    r'(?=\s*(?:[,.;:)]|$|\b(?:and|then|as|when|because|due|primarily|mainly|while|during|from|to|for|in|with|onwards?|forward)\b))',re.I)
 _YEAR_COMPARISON=re.compile(rf'(?<![\w-]){_YEAR}\s+compared\s+with\s+{_YEAR}'
     r'(?=\s*(?:[,.;:]|$|\b(?:as|when|because|which|while|was|were)\b))',re.I)
 _PROVED_YEAR_COMPARISON=re.compile(r'\b(?:in|during|for)\s+(?P<pair>'+_YEAR_COMPARISON.pattern+r')',re.I)
@@ -20,6 +20,8 @@ _LEADING=re.compile(rf'(?:^|(?<=;))\s*(?:(?:For|Within|During|In)\s+)?(?P<years>
     r'(?=\s*(?:[,.;:]|$|\band\b))',re.I)
 _ENDED=re.compile(r'\b(?:the\s+)?(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|[1-9]|1[0-2])'
     r'\s+months?\s+ended\s+(?:19|20)\d{2}-\d{2}-\d{2}\b',re.I)
+_ANNUAL_TO_ENDED = re.compile(rf'(?:^|,\s*)(?P<year>{_YEAR})\s*[–—-]\s*(?P<window>{_ENDED.pattern})'
+                              r'(?=\s*[,;.]|\s*$)', re.I)
 _HORIZON=re.compile(r'\b(?:next|following)\s+(?P<number>\d+)\s+'
     r'(?P<unit>years?|months?|weeks?|days?|hours?)\b',re.I)
 _HORIZON_COPY=re.compile(r'\b(?:next|following)\s+'
@@ -43,6 +45,17 @@ _REPORTING_COMPARISON=re.compile(r'\b(?:in|during|within|over|for)\s+(?:this|the
 _LATEST_MONTHS_PERIOD=re.compile(r'\b(?:in|during|within|over|for)\s+(?:the\s+)?latest\s+'
     r'(?P<count>[A-Za-z]+)[\s-]+(?P<unit>months?)\s+period\b',re.I)
 _FISCAL_LABEL=re.compile(r'\b(?:FY|\d{1,2}M|Q[1-4]-?|[12]H-?)(?:19|20)\d{2}E?\b',re.I)
+_MONTH_COUNT=r'(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|1[0-2]|[1-9])'
+_FIRST_MONTHS=rf'\bfirst\s+(?P<count>{_MONTH_COUNT})\s+months?\s+of\s+(?P<year>{_YEAR})\b'
+_OPENING_WINDOW=re.compile(_FIRST_MONTHS,re.I)
+_ANNUAL_AND_OPENING=re.compile(rf'(?:^|,\s*)(?P<annual>{_YEAR}(?:,\s*{_YEAR})*)\s+and\s+'
+    rf'(?:the\s+)?{_FIRST_MONTHS}(?=\s*[,;.]|\s*$)',re.I)
+_OPENING_MOVEMENT=re.compile(rf'\bfirst-(?P<count>{_MONTH_COUNT})-months?(?=\s+'
+    r'(?:movement|change|trend)\b)',re.I)
+
+
+def _opening_windows(text):
+    return {(cardinal_claim_text(m['count'].lower()),m['year']) for m in _OPENING_WINDOW.finditer(text)}
 
 
 def scope_period_feedback(scope,periods):
@@ -69,13 +82,18 @@ def scope_period_feedback(scope,periods):
         reviewer_rule='Reviewer requests cannot authorize a missing period binding.')
 
 
-def mask_reporting_period_references(text,proof,scope):
+def mask_reporting_period_references(text,proof,scope,*,labels=()):
     """Reconcile a worded reporting duration with its literal dated source scope.
 
     A measured cycle duration, another count/unit, or an unspecified end date
     cannot borrow it. No fiscal/interim label is expanded to a calendar date.
     """
     dates=literal_calendar_dates(proof)
+    scoped_windows=_opening_windows(scope)
+    if len(scoped_windows)==1 and scoped_windows<=_opening_windows(proof):
+        count,_=next(iter(scoped_windows))
+        text=_OPENING_MOVEMENT.sub(lambda m:' ' if cardinal_claim_text(m['count'].lower())==count
+                                   else m[0],text)
     source=cardinal_claim_text(bound_period_dates(proof,dates))
     scope_dates=literal_calendar_dates(scope)&dates
     def duration(match):
@@ -90,6 +108,21 @@ def mask_reporting_period_references(text,proof,scope):
         key=duration(match)
         if (key,match['date']) in source_ends:
             compared_ends.setdefault(key,set()).add(match['date'])
+    # A source can name the first window in full, then refer to the same period
+    # in another year. A time adjective on the bound measure is not a new amount.
+    same_period = re.compile(r'\b(?:the )?same period in ((?:19|20)\d{2})\b', re.I)
+    shared_years = set(same_period.findall(scope_text)) & set(same_period.findall(source))
+    paired = {key for key, ends in compared_ends.items() if len(ends) == 2 or
+              (len(ends) == 1 and any(year != next(iter(ends))[:4] for year in shared_years))}
+    if paired and labels:
+        for label in set(labels):
+            metric = re.split(r'\s+(?:for|as of|at)\s+', label.strip(), maxsplit=1, flags=re.I)[0]
+            if len(metric) < 3 or not re.search(r'(?<!\w)' + re.escape(metric) + r'(?!\w)', source, re.I):
+                continue
+            adjective = re.compile(r'\bcomparable\s+(?P<count>[A-Za-z]+|\d+)[ -]'
+                r'(?P<unit>month|week|day|year)\s+(?P<metric>' + re.escape(metric) +
+                r')(?=\s*(?:[,.;:]|$|\b(?:and|or|was|is|were|are)\b))', re.I)
+            text = adjective.sub(lambda m:'comparable ' + m['metric'] if duration(m) in paired else m[0], text)
     text=_REPORTING_COMPARISON.sub(lambda m:' ' if
         len(compared_ends.get(duration(m),()))==2 else m[0],text)
     # "latest six-month period" is only a reference to an explicitly owned
@@ -131,6 +164,26 @@ def mask_source_periods(text,proof,*,scope=False,periods=()):
     years={year for match in source_references
            for year in re.findall(_YEAR,match['years'])}
     years.update(value[:4] for value in dates)
+    if scope:
+        source_windows=_opening_windows(source)
+        annual_years={p[-4:] for p in periods if re.fullmatch(rf'(?:FY)?{_YEAR}',p,re.I)}
+        def annual_to_ended(match):
+            for passage in source.split('[Separate literal source passage]'):
+                if match['window'].casefold() not in passage.casefold():
+                    continue
+                stated = {y for ref in _REFERENCE.finditer(passage)
+                          for y in re.findall(_YEAR, ref['years'])}
+                if match['year'] in stated:
+                    return ' '
+            return match[0]
+        words = _ANNUAL_TO_ENDED.sub(annual_to_ended, words)
+        def annual_and_opening(match):
+            sequence=set(re.findall(_YEAR,match['annual']))
+            window=(cardinal_claim_text(match['count'].lower()),match['year'])
+            return ' ' if sequence<=years & annual_years and window in source_windows else match[0]
+        words=_ANNUAL_AND_OPENING.sub(annual_and_opening,words)
+        words=_OPENING_WINDOW.sub(lambda m:' ' if
+            (cardinal_claim_text(m['count'].lower()),m['year']) in source_windows else m[0],words)
     def year_ref(match):
         if not set(re.findall(_YEAR,match['years']))<=years:return match[0]
         start,end=match.span('years')
@@ -152,7 +205,10 @@ def mask_source_periods(text,proof,*,scope=False,periods=()):
     words=_REFERENCE.sub(year_ref,words)
     words=_YEAR_EVENT.sub(year_ref,words)
     words=_YEAR_REPORT.sub(year_ref,words)
-    words=_ENDED.sub(lambda m:' ' if m[0].casefold() in source.casefold() else m[0],words)
+    def quoted_window(match):
+        window = re.sub(r'^the\s+', '', match[0], flags=re.I)
+        return ' ' if re.search(r'\b' + re.escape(window) + r'\b', source, re.I) else match[0]
+    words=_ENDED.sub(quoted_window,words)
     from adaptive_document_agent.services.calendar_claims import mask_bound_month_years
     words=mask_bound_month_years(words,[*periods,*dates],proof)
     return words

@@ -1916,6 +1916,9 @@ class ClaimValidator:
                                        clause_offset + end)].add(metric)
 
                 for m_name, dir_word, direction_start, direction_end in assocs:
+                    from .direction_scope import nonhistorical_direction
+                    if nonhistorical_direction(clause, direction_start, direction_end):
+                        continue
                     if m_name == "__ambiguous_source_metric__":
                         from .source_qualitative_shape import source_shape_noun
                         if (comp_type != 'title' and slide.source_pages and source_shape_noun(

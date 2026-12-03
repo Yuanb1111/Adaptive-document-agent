@@ -293,6 +293,17 @@ def revise_reopened_additions(gateway, messages, previous, sections, original_co
                     raise
         dense_copy = any(e['loc'][1] == 'text' and values.get(e['loc'][0], {}).get('comparison_table')
                          for e in errors if len(e['loc']) == 2)
+        body_keys={e['loc'][0] for e in errors if e['type']=='string_too_long' and len(e['loc'])==2
+                   and e['loc'][1]=='text'}
+        if known_errors and dense_copy and len(body_keys)>1 and len(body_keys)==len(errors):
+            from .source_addition_parts import fit_addition_bodies
+            patch=fit_addition_bodies(gateway,values,body_keys,schema,entry)
+            revised=previous.model_copy(deep=True)
+            for i in targets:
+                revised.additions[i-original_count]=ExecutiveBriefItem.model_validate(
+                    getattr(patch,f'item_{i}').model_dump(mode='json'))
+            entry['edited_addition_indexes']=sorted(targets)
+            return revised
         if known_errors and (table_errors or quote_errors or dense_copy):
             from copy import deepcopy
             from typing import Annotated, get_args
@@ -368,9 +379,15 @@ def revise_reopened_additions(gateway, messages, previous, sections, original_co
                 'All other proposed items are frozen and merged locally; never rewrite them. '
                 'No source or semantic approval is granted; the complete merge is reviewed afresh.')]
             try:
-                repaired = complete_budget_output(gateway, correction, correction_schema, entry,
-                    audit_key='targeted_format_output_attempts', token_limits=SOURCE_OUTPUT_TOKEN_LIMITS,
-                    stage='report')
+                try:
+                    repaired = complete_budget_output(gateway, correction, correction_schema, entry,
+                        audit_key='targeted_format_output_attempts', token_limits=SOURCE_OUTPUT_TOKEN_LIMITS,
+                        stage='report')
+                except LLMStructuredOutputError as error:
+                    from .source_table_cell_repair import repair_cell_choices
+                    repaired = repair_cell_choices(gateway, messages, correction_schema, error, entry)
+                    if repaired is None:
+                        raise
                 edited_fields = repaired.model_dump(mode='json')
             except LLMStructuredOutputError as error:
                 if getattr(error.response.usage, 'finish_reason', None) != 'stop':

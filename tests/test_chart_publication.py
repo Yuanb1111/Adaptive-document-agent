@@ -1,0 +1,52 @@
+from types import SimpleNamespace
+
+from adaptive_document_agent.agent.chart_publication import distinct_table_rows, reader_balance, reader_periods
+
+
+def observation(table, period, raw, *, category=False, currency='USD'):
+    label='Trade receivables'
+    dimensions=dict(category=label) if category else dict(section='Current assets')
+    return SimpleNamespace(id=f'{table}/{period}', effective_table_id=table, row_id=0, period=period,
+        raw_value=raw, value=float(raw), metric_original='Current assets' if category else label,
+        entity='Group', unit='currency', currency=currency, raw_unit='thousands', unit_scale=1000,
+        audited_status='unknown', category_dimensions={'category':label} if category else {},
+        dimensions=dimensions, evidence=[SimpleNamespace(table_id=table,row_label=label)])
+
+
+def test_only_a_strictly_covering_table_can_replace_a_complete_equivalent_series():
+    years=['2021-12-31','2022-12-31','2023-12-31']
+    first=[observation('A',y,str(i+2),category=True) for i,y in enumerate(years[:2])]
+    second=[observation('B',y,str(i+2)) for i,y in enumerate(years)]
+    assert distinct_table_rows(first+second)==[o.id for o in second]
+    assert len(distinct_table_rows(first+second[:2]))==4
+    for attr,other in [('raw_value','999'),('currency','EUR'),('audited_status','audited'),('entity','Parent')]:
+        original=getattr(second[0],attr)
+        setattr(second[0],attr,other)
+        assert len(distinct_table_rows(first+second))==5
+        setattr(second[0],attr,original)
+    second[0].dimensions['section']='Non-current assets'
+    assert len(distinct_table_rows(first+second))==5
+
+
+def test_reader_windows_require_the_same_duration_and_physical_date():
+    driver=SimpleNamespace(proof_quotes=[SimpleNamespace(text='In the six months ended June 30, 2024, sales fell.')])
+    copy='Six months ended 2024-06-30 and nine months ended 2024-06-30. At 2024-06-30.'
+    assert reader_periods(copy,[driver])=='Six months ended June 30, 2024 and nine months ended 2024-06-30. At 2024-06-30.'
+    assert reader_periods(copy,[])==copy
+
+
+def test_reader_balance_binds_only_one_dated_amount_and_its_actual_assurance():
+    o=observation('A','2024-06-30','90');o.audited_status='unaudited'
+    source=[dict(id=o.id,amount_literal='USD 90 thousand')]
+    text='Check collections. 2024-06-30 (unaudited).'
+    expected = 'Check collections. Trade receivables: USD 90 thousand as of 2024-06-30 (unaudited).'
+    assert reader_balance(text,[o],source)==expected
+    old = 'Check collections. Trade receivables as of 2024-06-30 (unaudited): USD 90 thousand.'
+    assert reader_balance(old,[o],source)==expected
+    assert reader_balance(text,[o],source,legacy_order=True)==old
+    assert reader_balance(expected,[o],source)==expected
+    assert reader_balance(old.replace('USD 90', 'USD 91'),[o],source)==old.replace('USD 90', 'USD 91')
+    assert reader_balance(text,[o,o],source)==text
+    assert reader_balance(text,[o],[])==text
+    o.audited_status='unknown'
+    assert reader_balance(text,[o],source)==text

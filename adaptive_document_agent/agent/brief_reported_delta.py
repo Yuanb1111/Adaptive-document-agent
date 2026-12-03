@@ -20,6 +20,30 @@ _RATE = re.compile(r'(?<![\w.])[+\-−]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\s*'
                    r'(?:percentage\s+points?|percent\s+points?|basis\s+points?|bps\b|%|％|percent\b)', re.I)
 _PERCENT = re.compile(r'(?<![\w.])[+\-−]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\s*(?:%|％|percent\b)', re.I)
 
+_DIRECTION_NOUNS = {'increase': re.compile(r'\b(?:increases?|growth|rises?)\b', re.I),
+                    'decrease': re.compile(r'\b(?:decreases?|reductions?|declines?|falls?)\b', re.I)}
+
+
+def source_only_delta(comparison, item):
+    """A reviewed qualitative direction may cite a more precise source amount.
+
+    Only an entirely nonnumeric audience item qualifies. Its exact claim and
+    the original delta quote must both express the same unambiguous direction.
+    The caller still verifies the source value, grammatical slot and evidence.
+    """
+    from adaptive_document_agent.models.executive_brief import brief_claim_text
+    audience = brief_claim_text(item)
+    if re.search(r'\d|[%％]|[零〇一二两三四五六七八九十百千万亿]|'
+                 r'\b(?:one|two|three|four|five|six|seven|eight|nine|ten|hundred|thousand|million|billion|'
+                 r'doubl\w*|tripl\w*|halv\w*|half|quarter|twice|\w+fold|percent\w*|basis points?)\b',
+                 audience, re.I):
+        return False
+    def direction(text):
+        return {key for key, pattern in _DIRECTION_NOUNS.items() if pattern.search(text)}
+    return (comparison.direction == comparison.source_direction
+            and direction(comparison.claim) == direction(comparison.delta_quote) == {comparison.direction}
+            and not re.search(r'\b(?:no|not|never|without|reversed?)\b', comparison.claim, re.I))
+
 
 def _by_predicate(before):
     """A direct change predicate, or its explicit parallel noun-phrase continuation.
@@ -115,7 +139,8 @@ def reported_delta_errors(comparison, item, *, pages=None):
         errors.append('Reported change lacks its exact literal source phrase')
     try:
         quantity = _quantity(comparison.delta_value)
-        if not _reported_delta(comparison.claim, quantity) or not _reported_delta(quote, quantity):
+        if (not _reported_delta(quote, quantity) or
+                not (_reported_delta(comparison.claim, quantity) or source_only_delta(comparison, item))):
             errors.append('Reported change amount is not an exact native BY/OF-change in both audience and source')
         if Decimal(quantity[1]) == 0 and comparison.direction != 'equal':
             errors.append('A zero reported change cannot assert an increase or decrease')

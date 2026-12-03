@@ -154,7 +154,7 @@ def owned_source_packet(packet,result,aliases,iid,ordered,related_pages=()):
 
 
 def select_owned_source_pages(gateway,result,context,packet,aliases,messages,authoring):
-    from .retained_analysis import RetainedAnalysisSelection,SourceAuthoredAnalysisSelection,_validate_selection,fingerprint
+    from .retained_analysis import RetainedAnalysisSelection,_validate_selection,fingerprint
     # Transport short, exact references; retained decisions and evidence keep
     # their original IDs. The model still owns membership, order and reasons.
     references={f'finding-{i}':finding['insight']['id'] for i,finding in enumerate(packet['findings'],1)}
@@ -206,6 +206,47 @@ def select_owned_source_pages(gateway,result,context,packet,aliases,messages,aut
             unassigned_reading_hints={ref:pages for ref,pages in priority.related_reading_pages.items()
                                       if ref not in priority.ordered_insight_ids},
             final_presentation_approval=False),ensure_ascii=False)))
+    return author_selected_pages(gateway, result, packet, aliases, messages, authoring, draft, reading_pages)
+
+
+def author_missing_selection_pages(failure, gateway, result, context, packet, aliases, messages, authoring):
+    """Recover a complete ranking without treating missing editorial work as JSON repair."""
+    from .retained_analysis import RetainedAnalysisSelection, _validate_selection
+    cause = failure.__cause__
+    if not isinstance(cause, ValidationError) or not failure.response.usage or failure.response.usage.finish_reason != 'stop':
+        return None
+    missing = []
+    null_fields = []
+    for error in cause.errors(include_url=False):
+        path = error['loc']
+        if (error['type'] == 'missing' and len(path) == 4 and path[0] == 'decisions'
+                and path[2:] == ('include', 'page')):
+            missing.append(path[1])
+        elif error['type'] == 'extra_forbidden' and len(path) == 1 and error['input'] is None:
+            null_fields.append(path[0])
+        else:
+            return None
+    if not missing:
+        return None
+    try:
+        raw = json.loads(failure.response.text, object_pairs_hook=unique_json_object)
+        for key in null_fields:
+            if raw[key] is not None:
+                return None
+            del raw[key]
+        draft = RetainedAnalysisSelection.model_validate(raw)
+        if any(decision.page is not None for decision in draft.decisions):
+            return None
+        _validate_selection(draft, {k: v for k, v in context.items() if k != 'source_rows'})
+    except (KeyError, TypeError, ValueError):
+        return None
+    return author_selected_pages(gateway, result, packet, aliases, messages, authoring, draft, {})
+
+
+def author_selected_pages(gateway, result, packet, aliases, messages, authoring, draft, reading_pages):
+    from .retained_analysis import SourceAuthoredAnalysisSelection
+    order = draft.ordered_insight_ids
+    reasons = {decision.insight_id: decision.reason for decision in draft.decisions}
     copy_limit=authored_copy_limit(result.profile.report_requirements)
 
     def author(iid):
@@ -249,7 +290,7 @@ def select_owned_source_pages(gateway,result,context,packet,aliases,messages,aut
                                    max_tokens=12000,capacity_tokens=20000)
         except Exception as exc:error=exc
         return iid,page,current.validation_warnings,error
-    with ThreadPoolExecutor(max_workers=min(8,len(order))) as pool:
+    with ThreadPoolExecutor(max_workers=min(8, getattr(gateway, 'discovery_workers', 8), len(order))) as pool:
         pending=[pool.submit(author,iid) for iid in order]
         completed=[future.result() for future in pending]
     pages={};failure=None

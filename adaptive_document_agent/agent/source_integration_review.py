@@ -94,6 +94,12 @@ def resolved_source_check_ids(result, brief):
         audit = json.loads(latest.message)
         if audit['fingerprint'] != _fingerprint(result, brief):
             return set()
+        from .retained_analysis import selected_record
+        from adaptive_document_agent.services.source_appendix import CONTRACT, verified_appendix
+        if audit.get('contract') == CONTRACT:
+            verified_appendix(result, audit)
+        elif (selected_record(result) or {}).get('chart_interpretation'):
+            return set()
         decisions = audit['draft']['decisions']
         accepted = {v['section_id'] for v in audit['review']['verdicts'] if v['accepted']}
         return {d['section_id'] for d in decisions if d['section_id'] in accepted}
@@ -224,6 +230,10 @@ def review_supplementary_sources(gateway, result, brief, *, progress=None, previ
         if any(not pages.get(p, '').strip() for c in checks.values() for p in c.pages):
             raise ValueError('Complete supplementary source text is unavailable.')
         maximum_additions = min(4, 7 - len(brief.items))
+        from .retained_analysis import selected_record
+        if (selected_record(result) or {}).get('chart_interpretation'):
+            from .source_appendix_review import integrate_source_appendix
+            return integrate_source_appendix(gateway, result, brief, checks, context, audit, progress, previous)
         structured_pages = {page.page_number for page in result.document.pages if page.tables}
         def source_payload(source_pages):
             return json.dumps({**context, 'original_brief_item_count': len(brief.items),
@@ -485,6 +495,12 @@ def review_supplementary_sources(gateway, result, brief, *, progress=None, previ
                         # A still-rejected sibling must not block that chance.
                         # The same final bounded patch covers all current
                         # rejections; passing sections remain immutable.
+                        entry['reopened_sections'] = sorted(rejected)
+                    elif (semantic_corrections == 1 and prior_review is not None and
+                          rejected < {sid for sid, old in prior_review[1].items() if not old.accepted}
+                          and rejected <= set(entry.get('capacity_repair_sections', []))):
+                        # A strict decrease in rejected sections earns one
+                        # targeted final edit. Keep the accepted additions locked.
                         entry['reopened_sections'] = sorted(rejected)
                     elif semantic_corrections == 1 and prior_review is not None and entry.get('capacity_repair_sections'):
                         from .source_integration_append import can_append_after_review

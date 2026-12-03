@@ -35,10 +35,12 @@ def repair_retained_source_copy(gateway, result, previous=None):
         source_context_paragraphs,source_context_scope_prefixes,qualified_source_statement)
     from adaptive_document_agent.services.calendar_claims import bound_period_dates,literal_calendar_dates
     original_parts={}
+    original_drivers={}
     published_descriptions = {}
     for decision in selection.decisions:
         if decision.decision!='include' or decision.page is None:
             continue
+        original_drivers[decision.insight_id]=decision.page.source_context
         ids=linked[decision.insight_id][1] | set(decision.page.companion_ids)
         periods=[o.period for o in result.observations if o.id in ids and o.period]
         dates=set().union(*(literal_calendar_dates(q.text) for q in decision.page.all_context_evidence))
@@ -46,7 +48,7 @@ def repair_retained_source_copy(gateway, result, previous=None):
         original_parts[decision.insight_id]=reported_source_components(
             text,decision.page.all_context_evidence,periods=[*periods,*dates],
             labels=observation_context_labels([o for o in result.observations if o.id in ids]),
-            declared=decision.page.source_context)
+            declared=decision.page.source_context,source_pages=result.document.pages)
         main,parts=original_parts[decision.insight_id]
         scopes=source_context_scope_prefixes(decision.page.source_context,[*periods,*dates])
         rendered = {}
@@ -66,10 +68,14 @@ def repair_retained_source_copy(gateway, result, previous=None):
         # The attempt diagnostic remains in feedback. It is not a new
         # source objection against every page on a resumed writer request.
         previous_contract = 'Original-page review failed'
-    revised = revise_retained_pages(gateway, result, packet, aliases, draft, issues,
-                                   earlier_issues={iid: [previous_contract] for iid in issues}
-                                   if previous_contract else None,
-                                   preserve_numeric_inputs=True, published_descriptions=published_descriptions)
+    if record.get('chart_interpretation'):
+        from .chart_interpretation import revise_chart_pages
+        revised = revise_chart_pages(gateway, result, context, selection, linked, issues)
+    else:
+        revised = revise_retained_pages(gateway, result, packet, aliases, draft, issues,
+                                       earlier_issues={iid: [previous_contract] for iid in issues}
+                                       if previous_contract else None,
+                                       preserve_numeric_inputs=True, published_descriptions=published_descriptions)
     for decision in selection.decisions:
         if decision.insight_id not in revised:
             continue
@@ -88,6 +94,11 @@ def repair_retained_source_copy(gateway, result, previous=None):
     by_id = {o.id: o for o in result.observations}
     from adaptive_document_agent.services.source_citations import evidence_pages
     for slide in result.presentation_plan.slides:
+        if record.get('chart_interpretation') and slide.slide_type == 'analysis':
+            from .chart_publication import reader_balance
+            bound = [by_id[k] for k in slide.observation_ids]
+            slide.message = reader_balance(slide.message, bound, context['source_rows'])
+            slide.bullets = [reader_balance(part, bound, context['source_rows']) for part in slide.bullets]
         if slide.slide_type != 'analysis' or len(slide.insight_ids) != 1 or slide.insight_ids[0] not in revised:
             continue
         iid = slide.insight_ids[0]
@@ -101,9 +112,28 @@ def repair_retained_source_copy(gateway, result, previous=None):
         # evidence bindings must survive an edit of the authored main copy.
         old=original_parts[iid]
         owned_count=1+len(old[1])
-        if not slide.bullets or slide.bullets[:owned_count] != [old[0],*old[1]]:
+        old_bullets=[old[0],*old[1]]
+        acceptable=[old_bullets]
+        if record.get('chart_interpretation'):
+            from .chart_publication import distinct_table_rows, reader_copy
+            original_observations=[by_id[k] for k in slide.observation_ids]
+            prior_main,prior_parts=reader_copy(old[0],old[1],original_drivers[iid],original_observations,context['source_rows'])
+            acceptable.append([prior_main,*prior_parts])
+            copy,reported=reader_copy(copy,reported,page.source_context,[by_id[k] for k in ids],context['source_rows'])
+        if not slide.bullets or slide.bullets[:owned_count] not in acceptable:
             raise ValueError('Local copy correction requires the original authored first bullet.')
+        if record.get('chart_interpretation') and slide.visual_blocks and all(b.role=='table' for b in slide.visual_blocks):
+            table_ids=list(dict.fromkeys(k for b in slide.visual_blocks for k in b.observation_ids))
+            kept=set(distinct_table_rows([by_id[k] for k in table_ids]))
+            for block in slide.visual_blocks:
+                block.observation_ids=[k for k in block.observation_ids if k in kept]
+            slide.visual_blocks=[b for b in slide.visual_blocks if b.observation_ids]
         slide.title, slide.message = title, copy
+        if record.get('chart_interpretation'):
+            from .chart_series_context import selected_rate
+            rate = selected_rate(result, insight, primary)
+            if rate and rate[1] in copy and rate[0] not in slide.calculation_ids:
+                slide.calculation_ids.append(rate[0])
         slide.bullets = [copy,*reported,*slide.bullets[owned_count:]]
         slide.observation_ids = sorted(ids)
         slide.bullet_observation_ids = [sorted(ids),*[[] for _ in reported],

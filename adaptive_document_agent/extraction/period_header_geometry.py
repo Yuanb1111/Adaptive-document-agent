@@ -15,6 +15,31 @@ def month_count(token: str) -> int:
     return int(token) if token.isdigit() else MONTH_COUNTS[token.casefold()]
 
 
+def conflicting_period_header(header_lines, periods):
+    """Identify a superheader that cannot support the stored column labels."""
+    labels = [p for p in periods if p]
+    if not labels or not any(re.fullmatch(r'FY\s*\d{4}', p, re.I) for p in labels):
+        return False
+    # Only the contiguous short heading tiers immediately preceding the years
+    # own these columns. Nearby narrative or a different table is not proof.
+    for i, line in enumerate(header_lines):
+        if not re.fullmatch(r'\s*(?:(?:19|20)\d{2}\s*){2,}', line):
+            continue
+        tiers = []
+        for tier in reversed(header_lines[max(0,i-5):i]):
+            if not tier.strip() or len(tier) > 95 or tier.rstrip().endswith('.') or _YEAR.search(tier):
+                break
+            tiers.insert(0, tier)
+        scope = ' '.join(tiers)
+        if re.search(r'ended\s*/\s*as\s+(?:of|at)\b', scope, re.I):
+            return True
+        declared = {month_count(m[1]) for m in re.finditer(MONTH_DURATION, scope, re.I)}
+        stored = {int(m[1]) for p in labels if (m := re.fullmatch(r'(\d{1,2})M\s*\d{4}', p, re.I))}
+        if declared - stored - {12}:
+            return True
+    return False
+
+
 def geometric_periods(headers: list[SourceLine], year_line: SourceLine, width: int) -> list[str] | None:
     """Assign contiguous year groups only when their centers match source headings.
 
@@ -41,6 +66,17 @@ def geometric_periods(headers: list[SourceLine], year_line: SourceLine, width: i
     descriptors = []
     duration = re.compile(r"\b(year\s*ended|" + MONTH_DURATION + r")\b", re.I)
     date = re.compile(r"\b(" + "|".join(_MONTHS) + r")\s+(\d{1,2})\b", re.I)
+    # A narrow column can put the number and "months ended" on separate
+    # physical lines. Require both literal fragments to share a column.
+    if not snapshot:
+        for upper, lower in zip(tiers, tiers[1:]):
+            count = re.fullmatch(r'\s*(?:for\s+the\s+)?(' + '|'.join(MONTH_COUNTS) + r'|1[0-2]|[1-9])\s*',
+                                 upper.text, re.I)
+            months = re.fullmatch(r'\s*months?(?:\s+ended)?\s*', lower.text, re.I)
+            if count and months:
+                a, b = upper.bounds(*count.span()), lower.bounds(*months.span())
+                if a and b and abs(sum(a)-sum(b))/2 < gap*.35:
+                    descriptors.append(((sum(a)+sum(b))/4, f'{month_count(count[1])}M'))
     for line in tiers:
         for match in (date if snapshot else duration).finditer(line.text):
             bounds = line.bounds(match.start(), match.end())

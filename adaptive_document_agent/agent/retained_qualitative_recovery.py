@@ -3,7 +3,7 @@
 from adaptive_document_agent.services.calendar_claims import literal_calendar_dates
 from .compact_publication_copy import _qualitative_description_valid
 from .reported_source_context import observation_context_labels
-from .retained_description_revision import revise_descriptions
+from .retained_description_revision import DescriptionFitError, revise_descriptions
 from .retained_page_sources import AuthoredPageErrors
 
 
@@ -35,9 +35,13 @@ def revise_rejected_descriptions(gateway, iid, failure, *, original, payload, li
             'Apply the relevant source-verified corrections from the owner review: ' + ' '.join(owner['errors']))
     if not addressed or validate({iid: probe}):
         return None
-    revised = revise_descriptions(gateway, candidate, addressed, source_pages=payload['source_pages'],
-                                  periods=periods, labels=labels, limit=limit, prior_page=original,
-                                  allow_qualitative_copy=True)
+    try:
+        revised = revise_descriptions(gateway, candidate, addressed, source_pages=payload['source_pages'],
+                                      periods=periods, labels=labels, limit=limit, prior_page=original,
+                                      allow_qualitative_copy=True)
+    except DescriptionFitError as exc:
+        raise AuthoredPageErrors({iid: [*reasons, str(exc)]},
+                                 rejected_attempts=failure.rejected_attempts) from exc
     errors = validate({iid: revised})
     if errors:
         raise AuthoredPageErrors(errors, rejected_attempts=failure.rejected_attempts)

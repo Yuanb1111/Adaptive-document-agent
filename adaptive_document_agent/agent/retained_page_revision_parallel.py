@@ -12,10 +12,10 @@ class OwnedPageRevisionErrors(AuthoredPageErrors):
         self.unapproved_pages = unapproved_pages
 
 
-def revise_owned_pages(issues, revise):
+def revise_owned_pages(issues, revise, *, max_workers=4):
     """Return a complete unapproved replacement set, or drain and reject the batch."""
     replacements, failures, rejected_attempts, fatal = {}, {}, {}, None
-    with ThreadPoolExecutor(max_workers=min(4, len(issues))) as pool:
+    with ThreadPoolExecutor(max_workers=min(max_workers, len(issues))) as pool:
         pending = {iid: pool.submit(revise, {iid: reasons}) for iid, reasons in issues.items()}
         for iid, future in pending.items():
             try:
@@ -51,13 +51,17 @@ def complete_owned_copy_revisions(issues, remaining, revise):
         except AuthoredPageErrors as exc:
             siblings = exc.unapproved_pages if isinstance(exc, OwnedPageRevisionErrors) else {}
             failures = exc.by_insight
-            if (not remaining or failures.keys() & siblings.keys()
+            if (failures.keys() & siblings.keys()
                     or (failures.keys() | siblings.keys()) != pending.keys()
                     or exc.rejected_attempts.keys() - failures.keys()):
                 raise
             drafts.update(siblings)
             pending = {iid: list(dict.fromkeys([*pending[iid], *failures[iid]]))
                        for iid in pending if iid in failures}
+            if not remaining:
+                if drafts:
+                    raise OwnedPageRevisionErrors(pending, drafts, rejected_attempts=exc.rejected_attempts) from exc
+                raise
             # Preserve the first complete candidate and the latest distinct candidate for each
             # still-failing owner. Intermediate attempts cannot accumulate across rounds.
             previous = rejected_attempts

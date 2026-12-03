@@ -49,6 +49,7 @@ def retained_brief_reporting(previous, current, gateway, requested_focus=None, s
                     and previous.failure_details.get('component') == 'PresentationBudget')
     from .retained_selection_feedback import can_retry_source_review
     source_copy_retry = previous is not None and can_retry_source_review(previous)
+    final_retry = not source_copy_retry and _final_source_retry(previous)
     if source_copy_retry:
         from .retained_analysis_review import RetainedAnalysisReview, REVIEW_CODE
         review = json.loads(next(w.message for w in reversed(previous.validation_warnings)
@@ -60,7 +61,7 @@ def retained_brief_reporting(previous, current, gateway, requested_focus=None, s
     if (previous is None or previous.pipeline_state != 'partial' or previous.retry_from != 'reporting'
             or ((previous.failed_stage, previous.failure_details.get('component')) not in
                 {('executive_brief', 'ExecutiveBrief'), ('source_integration', 'SourceIntegration')}
-                and not source_copy_retry and not budget_retry and not timed_out and not _final_source_retry(previous))
+                and not source_copy_retry and not budget_retry and not timed_out and not final_retry)
             or previous.presentation_topics is not None or not previous.presentation_plan
             or not previous.report_plan or not previous.charts or not previous.report_markdown
             or not previous.insights or not any(w.code == SELECTION_CODE for w in previous.validation_warnings)
@@ -80,9 +81,9 @@ def retained_brief_reporting(previous, current, gateway, requested_focus=None, s
         'presentation_plan': previous.presentation_plan.model_copy(deep=True),
         'validation_warnings': [*current.validation_warnings,
                                 *(w.model_copy(deep=True) for w in previous.validation_warnings
-                                  if w.code in {'retained_selection_coverage', SELECTION_CODE})],
+                                  if w.code in {'retained_selection_coverage', 'chart_revision_candidate', SELECTION_CODE})],
     })
-    if budget_retry or source_copy_retry:
+    if budget_retry or source_copy_retry or final_retry:
         candidate.validation_warnings.extend(w.model_copy(deep=True) for w in previous.validation_warnings
             if w.code in {'source_integration_review', 'source_integration_unresolved',
                           'executive_brief_review_checkpoint', 'report_audit_scope_review'})
@@ -130,9 +131,9 @@ def retained_brief_reporting(previous, current, gateway, requested_focus=None, s
         charts=candidate.charts)
     candidate.validation_warnings.extend(
         ReportValidator().validate(candidate.report_markdown, candidate.analysis_results).issues)
-    if budget_retry or source_copy_retry:
+    if budget_retry or source_copy_retry or final_retry:
         candidate.executive_brief = checked_published_brief(previous, candidate)
-        if candidate.executive_brief is None:
+        if candidate.executive_brief is None and not final_retry:
             return None
         if source_copy_retry:
             from .retained_source_retry import repair_retained_source_copy
@@ -153,6 +154,10 @@ def retained_brief_reporting(previous, current, gateway, requested_focus=None, s
                 # local edit fails. A partially merged selection is not a new
                 # publication checkpoint and cannot inherit any approval.
                 failed = previous.model_copy(deep=True)
+                draft = next((w for w in reversed(candidate.validation_warnings)
+                              if w.code == 'chart_revision_candidate'), None)
+                if draft is not None and draft not in failed.validation_warnings:
+                    failed.validation_warnings.append(draft)
                 failed.failure_details = {**failed.failure_details,
                     'message': f'Retained publication-copy correction failed: {exc}'}
                 return failed
@@ -185,6 +190,9 @@ def checked_published_brief(previous, current):
         new_order = record['selection']['ordered_insight_ids'] if record else []
         replacement = (record or {}).get('physical_budget', {}).get('omission_replacement')
         same_audience = old_order == new_order
+        from .linked_decision_brief import linked_exhibits_match
+        if not linked_exhibits_match(brief,previous.presentation_plan,current.presentation_plan):
+            return None
         if replacement and replacement['omit_id'] in old_order and replacement['include_id'] not in old_order:
             same_audience |= new_order == [replacement['include_id'] if iid == replacement['omit_id'] else iid
                                            for iid in old_order]

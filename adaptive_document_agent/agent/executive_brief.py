@@ -67,8 +67,9 @@ def _selected_analysis_copy(result):
 
 
 class ExecutiveBriefWriter:
-    def __init__(self, gateway: LLMGateway) -> None:
+    def __init__(self, gateway: LLMGateway, *, linked_seed: ExecutiveBrief | None = None) -> None:
         self.gateway = gateway
+        self.linked_seed = linked_seed
 
     @validation_cache_scope()
     def generate(self, result: PipelineResult, *, cancelled: Event | None = None) -> ExecutiveBrief:
@@ -85,7 +86,13 @@ class ExecutiveBriefWriter:
         if cancelled is not None and cancelled.is_set():
             raise CancelledError('Executive brief was cancelled')
         from .brief_review_resume import resume_brief_review
-        resumed = resume_brief_review(self.gateway, result, cancelled=cancelled)
+        from .retained_analysis import selected_record
+        chart_brief = bool((selected_record(result) or {}).get('chart_interpretation'))
+        # Old numerical briefs can be retried by their original writer. A new
+        # chart-led briefing only resumes a checkpoint for the same contract.
+        from .chart_executive_brief import compatible_chart_brief_checkpoint
+        compatible = not chart_brief or compatible_chart_brief_checkpoint(result)
+        resumed = resume_brief_review(self.gateway, result, cancelled=cancelled) if not chart_brief else None
         if resumed is not None:
             return resumed
         pages = {p.page_number: p.text for p in result.document.pages if p.text.strip()}
@@ -298,10 +305,28 @@ class ExecutiveBriefWriter:
         messages[1:1] = instruction_messages(result.profile, purpose='executive briefing')
         from .brief_meaning_review import meaning_validator
         from .brief_rejected_resume import source_matched_candidate
-        candidate = source_matched_candidate(result, payload, excerpts, included_topics)
+        if chart_brief:
+            from .linked_decision_brief import exhibit_directory, linked_decision_brief
+            exhibits = exhibit_directory(result)
+            if exhibits:
+                brief = linked_decision_brief(self.gateway,result,payload,excerpts,included_topics,
+                                              exhibits,cancelled=cancelled,seed=self.linked_seed)
+                record_uncited_checks(result,brief)
+                return brief
+            if any(s.chart_ids for s in result.presentation_plan.slides if s.slide_type=='analysis'):
+                raise ValueError('The selected native charts are unavailable in the briefing input.')
+            payload['chart_brief_contract'] = 1
+        candidate = source_matched_candidate(result, payload, excerpts, included_topics) if compatible else None
         if candidate is not None:
             from .brief_review_progress import report_brief_progress
             report_brief_progress('rechecking retained candidate against the current source context')
+        if chart_brief:
+            from .chart_executive_brief import reviewed_chart_brief
+            brief = reviewed_chart_brief(self.gateway, result, payload, excerpts, included_topics,
+                meaning_validator(self.gateway,cancelled=cancelled,result=result,source_context=payload),
+                candidate=candidate,cancelled=cancelled)
+            record_uncited_checks(result, brief)
+            return brief
         brief = generate_with_item_repair(self.gateway, messages, result=result, excerpts=excerpts,
                                          topics=included_topics, source_context=payload, evidence_catalog=blocks,
                                          initial_brief=candidate,

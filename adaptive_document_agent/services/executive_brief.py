@@ -272,17 +272,16 @@ def validate_executive_brief(brief: ExecutiveBrief, result: PipelineResult, *,
             for row in item.comparison_table.rows:
                 for cell in row:
                     if not any(normalized(cell) in normalized(q.text) for q in passages):
-                        errors.append(f'{item.label}: comparison table cell lacks literal item-bound evidence.')
-            from .brief_context import _CONDITION, _outcomes
+                        errors.append(f'{item.label}: comparison table cell lacks literal item-bound evidence: {cell!r}.')
+            from .brief_context import _outcomes, table_scenario_outcomes
             shown = _outcomes(brief_claim_text(item))
             for passage in passages:
-                if len(_CONDITION.findall(passage.text)) < 2:
-                    continue
-                if any(not values <= shown.get(unit, set()) for unit, values in _outcomes(passage.text).items()):
+                for outcomes in table_scenario_outcomes(passage.text, item.comparison_table):
                     missing = {unit: sorted(values - shown.get(unit, set()))
-                                   for unit, values in _outcomes(passage.text).items()
+                               for unit, values in outcomes.items()
                                    if values - shown.get(unit, set())}
-                    errors.append(f'{item.label}: comparison table omits a quoted conditional outcome or its unit: {missing}.')
+                    if missing:
+                        errors.append(f'{item.label}: comparison table omits a quoted conditional outcome or its unit: {missing}.')
         allowed = set()
         quantities = set()
         explicit_quantities = set()

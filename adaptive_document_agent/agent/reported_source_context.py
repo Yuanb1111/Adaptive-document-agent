@@ -424,7 +424,7 @@ def observation_context_labels(rows):
     return [label for label in labels if label]
 
 
-def reported_source_components(text,quotes,*,periods=(),labels=(),declared=()):
+def reported_source_components(text,quotes,*,periods=(),labels=(),declared=(),source_pages=()):
     """Separate source-owned qualitative context and exact method parameters.
 
     The caller must first bind every quote to its supplied original page. This
@@ -449,7 +449,7 @@ def reported_source_components(text,quotes,*,periods=(),labels=(),declared=()):
             from adaptive_document_agent.services.source_day_count import (
                 literal_day_count_conventions, mask_day_count_conventions)
             from .source_context_periods import mask_reporting_period_references
-            words=mask_reporting_period_references(words,proof,scope)
+            words=mask_reporting_period_references(words,proof,scope,labels=labels)
             words=mask_scoped_month_days(words,scope,proof)
             words=mask_scoped_year_ranges(words,scope,proof)
             words=_mask_source_standard_identifiers(words,proof)
@@ -475,6 +475,13 @@ def reported_source_components(text,quotes,*,periods=(),labels=(),declared=()):
     def scope_is_literal(scope_text,proof=None):
         if proof is not None:
             from .source_context_periods import mask_source_periods,mask_source_horizons
+            # An independently quoted uppercase identifier can contain digits without
+            # being an amount or period. Preserve the visible name and its literal proof.
+            scope_text = re.sub(r'(?<![\w-])[A-Z]{2,}-\d+(?![\w-])',
+                lambda m: ' ' if not _CURRENCY_IDENTIFIER.match(m[0])
+                and not _PERIOD_IDENTIFIER.fullmatch(m[0].replace('-', ''))
+                and re.search(r'(?<![\w-])' + re.escape(m[0]) + r'(?![\w-])', proof)
+                else m[0], scope_text)
             scope_text=mask_source_horizons(mask_source_periods(
                 scope_text,proof,scope=True,periods=periods),proof)
         scope=bound_period_dates(scope_text,periods,mask=True)
@@ -499,14 +506,18 @@ def reported_source_components(text,quotes,*,periods=(),labels=(),declared=()):
         current,legacy=_source_statement_forms(item)
         statement=bound_period_dates(current,periods)
         from .source_context_periods import mask_source_periods
-        description=bound_period_dates(mask_source_periods(_description_without_owned_page_prefix(item),
+        from .source_table_windows import mask_cited_table_windows
+        description = mask_cited_table_windows(_description_without_owned_page_prefix(item),
+                                               item.proof_quotes, source_pages)
+        description=bound_period_dates(mask_source_periods(description,
             item.proof_text,periods=periods),periods,mask=True)
         if description is not None:
             for period in sorted(set(periods),key=len,reverse=True):
                 description=re.sub(r'(?<!\w)'+re.escape(period)+r'(?!\w)',' ',description,flags=re.I)
         if (statement is None or description is None or not qualitative_quote(description,item.proof_text,scope=item.scope)
                 or not scope_is_literal(re.sub(r'^(?:(?:For|In|During|Within)\s+)+','',
-                                               item.scope.strip(),flags=re.I),item.proof_text)
+                                               mask_cited_table_windows(item.scope.strip(), item.proof_quotes,
+                                                                        source_pages),flags=re.I),item.proof_text)
                 or not all(any(q.page==proof.page and normalize_quote(proof.text)
                            in normalize_quote(q.text) for q in quotes) for proof in item.proof_quotes)):
             continue

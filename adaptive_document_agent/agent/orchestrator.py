@@ -144,6 +144,12 @@ class DocumentOrchestrator:
                     raise ValueError('Retry presentation budget differs from the saved request; start a new analysis.')
             requirements = profile.report_requirements
             analysis_focus = profile.analysis_focus
+            if requested_focus is not None and requirements is not None and presentation_budget is not None:
+                from adaptive_document_agent.services.presentation_requirements import budget_request
+                if requirements.original_request == budget_request(requested_focus, presentation_budget):
+                    # The user entered the identical full brief. Downstream
+                    # checks compare only its previously interpreted analytical focus.
+                    requested_focus = analysis_focus
             from .final_layout_resume import retry_final_layout
             final_display = retry_final_layout(resume, self.gateway, requested_focus=requested_focus,
                                                scope=scope, progress=notify, source_pdf=raw)
@@ -326,6 +332,11 @@ class DocumentOrchestrator:
                 issues.append(audit_checkpoint.model_copy(deep=True))
             from .brief_review_checkpoint import retry_checkpoints
             issues.extend(retry_checkpoints(resume))
+            if resume.failed_stage == 'presentation_selection':
+                from .chart_interpretation import retry_draft_issue
+                draft = retry_draft_issue(resume)
+                if draft is not None:
+                    issues.append(draft.model_copy(deep=True))
             from .brief_retry_feedback import retain_feedback
             if (feedback := retain_feedback(resume)) is not None:
                 issues.append(feedback)
@@ -762,12 +773,14 @@ class DocumentOrchestrator:
             if self.gateway and not deferred_brief and executive_brief is None:
                 notify("Writing the evidence-bound executive briefing")
                 from .prepared_executive_brief import current_executive_brief
+                from .retained_analysis import SELECTION_CODE
                 with record_timing(timings, "executive_brief"):
                     snapshot = PipelineResult(document=document, profile=profile,
-                        observations=index.observations, insights=insights, analysis_results=results,
+                        observations=index.observations, insights=insights, analysis_results=results, charts=charts,
                         presentation_plan=presentation_plan, presentation_topics=topic_selection,
                         validation_warnings=[w for w in issues if w.code in {
-                            'executive_brief_retry_feedback', 'executive_brief_review_checkpoint', 'report_audit_scope_review'}])
+                            'executive_brief_retry_feedback', 'executive_brief_review_checkpoint',
+                            'report_audit_scope_review', SELECTION_CODE}])
                     try:
                         from .brief_review_progress import brief_progress
                         with brief_progress(notify):
@@ -1086,12 +1099,23 @@ class DocumentOrchestrator:
             ))
         notify('Preparing diagnostics for incomplete report selection' if output.failed_stage
                else 'Generating charts from selected presentation questions')
+        from .retained_analysis import selected_record
+        chart_record = selected_record(output) or {}
+        if chart_record.get('chart_interpretation'):
+            from .retained_analysis import findings
+            by_id = {o.id: o for o in index.observations}
+            linked = findings(output, allow_new_copy=True)
+            requested_series = [[by_id[k] for k in sorted(linked[iid][1])]
+                                for iid in chart_record['approved_chart_ids']]
         charts = ChartPlanner().plan(
             plan, results, index, preferred_metrics=profile.metrics, insights=insights,
             report_plan=report_plan, analysis_focus=analysis_focus,
             requested_series=requested_series,
-            only_requested=bool(topic_selection and topic_selection.topics),
+            only_requested=bool(chart_record.get('chart_interpretation') or topic_selection and topic_selection.topics),
         )
+        if chart_record.get('chart_interpretation') and (
+                {chart.id for chart in charts} != set(chart_record['approved_chart_ids'].values())):
+            raise ValueError('Native chart observations changed after the interpretation review.')
         markdown = ReportGenerator().generate(
             profile, report_plan, insights, issues, observations=index.observations, charts=charts,
         )

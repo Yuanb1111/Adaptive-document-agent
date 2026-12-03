@@ -163,7 +163,12 @@ def build_presentation(result: PipelineResult, template_path: str | Path | None 
     require_consistent_language(presentation, result)
     stream = io.BytesIO()
     presentation.save(stream)
-    return stream.getvalue()
+    payload = stream.getvalue()
+    from .presentation_source_appendix import verify_exported_appendix
+    verify_exported_appendix(payload, result)
+    from .presentation_decision_links import verify_decision_links
+    verify_decision_links(payload,result)
+    return payload
 
 
 def presentation_for_copy(result: PipelineResult, *, source_pdf: bytes | None = None):
@@ -271,6 +276,10 @@ def _compose_presentation(result, template_path=None, *, artwork=None, source_pd
 
     from .presentation_sparse_pages import fold_sparse_text_pages
     fold_sparse_text_pages(presentation, result)
+    from .presentation_source_appendix import render_source_appendix
+    render_source_appendix(presentation, result)
+    from .presentation_decision_links import render_decision_links
+    render_decision_links(presentation,result)
     from .requested_tables import render_requested_tables, verify_requested_tables
     if source_tables:
         existing_ids = {s.slide_id for s in presentation.slides}
@@ -1523,7 +1532,8 @@ def _add_document_overview(presentation: Any, result: PipelineResult) -> None:
         render_brief(presentation, title, items, notes=notes, excerpt=not bool(result.profile.overview_points))
 
 
-def _add_text_pages(presentation: Any, title: str, body: str, pages, *, subtitle: str = "") -> None:
+def _add_text_pages(presentation: Any, title: str, body: str, pages, *, subtitle: str = "",
+                    verbatim: bool = False) -> None:
     """Retain complete narrative at readable size, continuing when necessary."""
     from .slide_compositor import _base
     from .text_capacity import wrap_copy
@@ -1545,6 +1555,8 @@ def _add_text_pages(presentation: Any, title: str, body: str, pages, *, subtitle
                 tail = shown[boundary:] + tail
                 shown = shown[:boundary]
         body_shape = _text(slide, shown, .75, top, width, height, size=18, color=FOURIER_DARK)
+        if verbatim:
+            body_shape.text_frame.paragraphs[0].text = shown
         body_shape.name = "narrative:body"
         _text(slide, _source_footer(pages), .55, presentation.slide_height.inches - .82,
               presentation.slide_width.inches - 1.1, .2, size=9, color=FOURIER_MUTED)

@@ -26,6 +26,56 @@ def ready():
     return result,selection,context,packet,aliases,messages
 
 
+def test_missing_pages_are_authored_from_source_with_membership_frozen(monkeypatch):
+    from types import SimpleNamespace
+    from adaptive_document_agent.agent.retained_analysis import SourceAuthoredAnalysisSelection
+    result, _, context, packet, aliases, messages = ready()
+    iid = result.insights[0].id
+    ranking = dict(decisions=[dict(insight_id=iid, decision='include', reason='Source comparison.')],
+                   ordered_insight_ids=[iid], unused=None)
+    calls = []
+
+    def author(gateway, wire, schema, current, attempt, **kwargs):
+        payload = decode_records(json.loads(wire[-1]['content'].split('\n', 1)[1].rsplit('\n', 1)[0]))
+        assert payload['source_pages'] == packet['source_pages'] and payload['owned_insight_id'] == iid
+        calls.append(iid)
+        return schema(title='Source comparison', message='The source reports revenue.')
+
+    monkeypatch.setattr(module, 'selection_request', author)
+    def recover(raw):
+        with pytest.raises(ValidationError) as caught:
+            SourceAuthoredAnalysisSelection.model_validate(raw)
+        failure = SimpleNamespace(__cause__=caught.value, response=SimpleNamespace(
+            text=json.dumps(raw), usage=SimpleNamespace(finish_reason='stop')))
+        return module.author_missing_selection_pages(failure, None, result, context, packet, aliases, messages, '')
+
+    for malformed in (dict(ranking, unused='material text'), dict(ranking, ordered_insight_ids=['foreign'])):
+        assert recover(malformed) is None
+    draft = recover(ranking)
+    assert calls == [iid] and draft.ordered_insight_ids == [iid]
+    assert draft.decisions[0].reason == ranking['decisions'][0]['reason']
+    assert draft.decisions[0].page.title == 'Source comparison' and selected_record(result) is None
+
+
+def test_missing_narrative_order_preserves_decisions_and_requires_exact_permutation():
+    from adaptive_document_agent.agent.retained_selection_order import order_pages, unordered_draft
+    from adaptive_document_agent.agent.retained_analysis import SourceAuthoredAnalysisSelection
+    result, selection, context, *_ = ready()
+    data = selection.model_dump(mode='json') if hasattr(selection, 'model_dump') else deepcopy(selection)
+    data.pop('ordered_insight_ids')
+    encoded = json.dumps(data)
+    draft = unordered_draft(encoded, context)
+    assert isinstance(draft, SourceAuthoredAnalysisSelection)
+    assert unordered_draft(json.dumps(dict(data, extra='discarded content')), context) is None
+    wrong = gateway([dict(ordered_insight_ids=['foreign'])])
+    with pytest.raises(ValueError, match='fixed included'):
+        order_pages(wrong, draft, [])
+    good = gateway([dict(ordered_insight_ids=draft.ordered_insight_ids)])
+    completed = order_pages(good, draft, [])
+    assert completed.decisions == draft.decisions
+    assert len(good.client.calls) == 1 and selected_record(result) is None
+
+
 def test_owned_page_author_can_cite_the_exact_original_list_without_retyping_it():
     from adaptive_document_agent.agent.retained_literal_proof_references import literal_proof_catalog
     source = 'Adjusted for (1) non-cash charges and (2) movements in working capital.'

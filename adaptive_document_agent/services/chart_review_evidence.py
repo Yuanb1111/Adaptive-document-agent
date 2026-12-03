@@ -3,7 +3,7 @@
 
 def chart_scale_evidence(chart, observations):
     from .composition_data import uses_composition_data
-    from .pptx_export import _display_scale, _unit_label
+    from .pptx_export import _display_scale, _unit_label, _series_rows, _presentation_chart_title
 
     values = [o for o in observations if o.id in chart.observation_ids and o.value is not None]
     record = dict(chart_id=chart.id, source_values=[dict(
@@ -17,6 +17,8 @@ def chart_scale_evidence(chart, observations):
     divisor, scale = _display_scale(values, max(abs(float(o.value)) for o in values), prefer_source=True)
     record['native_ppt_scale'] = dict(
         divisor=divisor, visible_unit=_unit_label(values, scale),
+        measure_heading=_presentation_chart_title(chart.title,values),
+        series_names=list(dict.fromkeys(name for _,name,_ in _series_rows(chart,values))),
         values=[dict(observation_id=o.id, value=float(o.value) / divisor) for o in values],
         status='renderer inputs; final exported geometry and labels require export validation',
     )

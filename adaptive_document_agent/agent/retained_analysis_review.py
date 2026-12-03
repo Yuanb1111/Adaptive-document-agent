@@ -258,6 +258,12 @@ def _review_retained_analysis(gateway, result, *, progress=None, rejected_review
     packet = {key: encode_record_runs(value, 'table_id') if key in record_fields else encode_records(value)
               for key, value in context.items() if key != 'slides'}
     wire_instructions = INSTRUCTIONS
+    if context['selection_record'].get('chart_interpretation'):
+        wire_instructions += (' These analysis pages place historical measurements in their native exhibits. '
+            'Audit the chart series, category, units, period labels and cited source as the quantitative display. '
+            'Assess the adjacent judgment and qualification as interpretation. Require evidence for causal and '
+            'historical statements. Flag material risks or counterevidence whose omission changes the decision. '
+            'Repeated transcription of displayed measurements in prose is unnecessary.')
     if any(isinstance(packet.get(key), dict) and RUNS in packet[key] for key in record_fields):
         wire_instructions += RUN_INSTRUCTIONS
     recheck_instructions = ''

@@ -1,0 +1,110 @@
+"""Display eligible same-row interim observations separately from an annual exhibit."""
+from collections import defaultdict
+from decimal import Decimal
+import re
+
+
+def selected_rate(result, insight, primary):
+    """Format the selected task's rate only when the native ledger reproduces it."""
+    from math import isclose, isfinite
+    from adaptive_document_agent.services.presentation_evidence import calculation_catalog
+    tasks = {t.id: t for t in result.analysis_plan}
+    if insight.kind != 'calculated_result' or len(insight.result_ids) != 1:
+        return None
+    task = tasks.get(insight.result_ids[0])
+    if task is None or task.analysis_type not in {'cagr', 'percentage_change'}:
+        return None
+    owners = [a for a in result.analysis_results if a.task_id == task.id]
+    if len(owners) != 1 or set(owners[0].input_observation_ids) != set(primary):
+        return None
+    value = owners[0].result
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not isfinite(value):
+        return None
+    rows = [o for o in result.observations if o.id in primary]
+    matches = [c for c in calculation_catalog(rows).values()
+               if c['kind'] == task.analysis_type and c['unit'] == 'percent'
+               and isclose(c['value'], value, rel_tol=1e-12, abs_tol=1e-12)]
+    if len(matches) != 1:
+        return None
+    calc = matches[0]
+    first, last = calc['periods'][0], calc['periods'][-1]
+    label = 'CAGR' if calc['kind'] == 'cagr' else 'percentage change'
+    return calc['id'], f"Calculated {label}: {calc['display']} from {first} to {last}."
+
+
+def review_companions(result, primary, source_rows, issue, page, displayed):
+    """Offer exact same-table cells named in a review and preserve earlier published selections."""
+    from adaptive_document_agent.services.presentation_labels import qualify_heading
+    tables = {o.table_id for o in result.observations if o.id in primary and o.table_id}
+    eligible = {r['id']: r for r in source_rows if r['table_id'] in tables}
+    mentions = set(re.findall(r'(?<![\w.])\d+(?:\.\d+)?(?!\w|\.\d)', str(issue).replace(',', '')))
+    candidates, published = {}, []
+    for o in result.observations:
+        if o.id not in eligible or o.id in primary or o.id in displayed or not o.period or o.anomaly_notes:
+            continue
+        raw = o.raw_value.strip('()% +-').replace(',', '')
+        if raw not in mentions and o.id not in page.companion_ids:
+            continue
+        value = _source_literal(eligible[o.id], o)
+        if not value:
+            continue
+        label = qualify_heading(o.metric_original, [o])
+        status = f' ({o.audited_status})' if o.audited_status in {'audited', 'unaudited'} else ''
+        wording = f'{label} — {o.period}{status}: {value}.'
+        candidates[o.id] = wording
+        if o.id in page.companion_ids and wording in page.message:
+            published.append(o.id)
+    return candidates, published
+
+
+def _source_literal(row, observation):
+    if row.get('amount_literal'):
+        return row['amount_literal']
+    # Monetary spellings have their own currency/scale guard. A plain
+    # percentage or duration instead has to agree with its raw cell and unit.
+    raw=observation.raw_value.strip()
+    suffix={'percent':'%', 'days':' days'}.get(observation.unit)
+    number=raw.removesuffix('%').strip() if suffix=='%' else raw
+    if (not suffix or observation.currency or observation.unit_scale!=1
+            or not re.fullmatch(r'[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?',number)
+            or observation.value is None or Decimal(number.replace(',',''))!=Decimal(str(observation.value))):
+        return None
+    return number+suffix
+
+
+def interim_comparison(result, primary, source_rows):
+    rows = [o for o in result.observations if o.id in primary]
+    if not rows or any(not re.fullmatch(r'FY\d{4}', o.period or '') for o in rows):
+        return [], ''
+    def address(o):
+        return (o.table_id,o.row_id,o.metric_original,o.entity,o.currency,o.unit,o.unit_scale,
+                o.dimensions.get('column_role'),tuple(sorted(o.category_dimensions.items())))
+    owners = {address(o) for o in rows}
+    if len(owners) != 1 or not rows[0].table_id or rows[0].row_id is None:
+        return [], ''
+    eligible = {r['id']:r for r in source_rows}
+    groups = defaultdict(list)
+    for o in result.observations:
+        m = re.fullmatch(r'(\d{1,2})M(\d{4})',o.period or '')
+        if (m and o.id in eligible and address(o) in owners and not o.anomaly_notes
+                and _source_literal(eligible[o.id],o) is not None):
+            groups[m[1]].append((int(m[2]),o))
+    pairs = []
+    for values in groups.values():
+        values.sort(key=lambda pair:pair[0])
+        latest_annual=max(int(o.period[2:]) for o in rows)
+        if len(values)==1 and values[0][0]>latest_annual:
+            pairs.append([values[0][1]])
+        elif (len(values)>=2 and len({y for y,_ in values})==len(values) and
+                values[-1][0]==values[-2][0]+1 and values[-1][0]>=latest_annual):
+            pairs.append([values[-2][1],values[-1][1]])
+    if len(pairs)!=1:
+        return [], ''
+    pair=pairs[0]
+    amounts=[]
+    for o in pair:
+        status = f' ({o.audited_status})' if o.audited_status in {'unaudited','audited'} else ''
+        amounts.append(f'{o.period}{status}: {_source_literal(eligible[o.id],o)}')
+    from adaptive_document_agent.services.presentation_labels import qualify_heading
+    label=qualify_heading(rows[0].metric_original,rows)
+    return [o.id for o in pair], f'{label} — ' + '; '.join(amounts) + '.'

@@ -428,15 +428,33 @@ def bound_authored_context(result, plan):
         if decision.decision != 'include' or decision.page is None:
             continue
         insight, primary, _ = linked[decision.insight_id]
-        bound[decision.insight_id] = page_bindings(decision.page, insight, primary, context, result,
-                                                 with_source_context=True)
+        original = page_bindings(decision.page, insight, primary, context, result, with_source_context=True)
+        bound[decision.insight_id] = [original]
+        if record.get('chart_interpretation'):
+            from .chart_publication import reader_balance, reader_copy, reader_periods
+            title, message, ids, paragraphs = original
+            rows = [o for o in result.observations if o.id in ids]
+            visible, parts = reader_copy(message, paragraphs, decision.page.source_context,
+                rows, context['source_rows'])
+            bound[decision.insight_id].append((title, visible, ids, parts))
+            # Recognize only the earlier exact rendering of these same bound cells
+            # when reopening an existing plan. New publication uses amount first.
+            previous = reader_balance(reader_periods(message, decision.page.source_context),
+                                      rows, context['source_rows'], legacy_order=True)
+            if previous != visible:
+                bound[decision.insight_id].append((title, previous, ids, parts))
         proofs[decision.insight_id] = [q.text for q in decision.page.context_evidence]
-    return {s.id:BoundAuthoredContext(s.message, bound[s.insight_ids[0]][3], proofs[s.insight_ids[0]]) for s in plan.slides
-            if s.slide_type == 'analysis' and len(s.insight_ids) == 1
-            and s.insight_ids[0] in bound
-            and (s.title, s.message, set(s.observation_ids)) == bound[s.insight_ids[0]][:3]
-            and (not bound[s.insight_ids[0]][3] or
-                 s.bullets[:1+len(bound[s.insight_ids[0]][3])] == [s.message,*bound[s.insight_ids[0]][3]])}
+    output = {}
+    for slide in plan.slides:
+        if slide.slide_type!='analysis' or len(slide.insight_ids)!=1:
+            continue
+        iid=slide.insight_ids[0]
+        for title,message,ids,parts in bound.get(iid,[]):
+            if ((slide.title,slide.message,set(slide.observation_ids))==(title,message,ids)
+                    and (not parts or slide.bullets[:1+len(parts)]==[message,*parts])):
+                output[slide.id]=BoundAuthoredContext(message,parts,proofs[iid])
+                break
+    return output
 
 
 def bound_authored_slide_ids(result,plan):
@@ -580,18 +598,21 @@ def page_bindings(page, insight, primary, context, result, *, _copy_errors=None,
     full_copy=copy
     from .reported_source_context import reported_source_components,observation_context_labels
     copy,reported=reported_source_components(copy,page.all_context_evidence,periods=[*periods,*context_dates],
-        labels=observation_context_labels(obs),declared=page.source_context)
+        labels=observation_context_labels(obs),declared=page.source_context,source_pages=result.document.pages)
+    rejected = []
     for item in page.source_context:
         statement=bound_period_dates(qualified_source_statement(item),[*periods,*context_dates])
         if statement not in reported:
             from .source_context_periods import scope_period_feedback
             scope_hint=scope_period_feedback(item.scope,[*periods,*context_dates])
-            raise ValueError(f'{insight.id}: source_context must be a non-quantitative source '
-                'explanation with its exact bound period labels, original proof and no numerical '
-                'claim or directional scope predicate. For an unbound source-only missing-value '
-                'disclosure, retain the literal named column or discussion scope in words; '
-                'do not introduce an unbound fiscal/interim label or invent a calendar date. '
-                f'Rejected declaration: {item.model_dump(mode="json")}. Scope binding feedback: {scope_hint}')
+            rejected.append(dict(scope=item.scope, description=item.description,
+                pages=sorted({q.page for q in item.proof_quotes}), scope_hint=scope_hint))
+    if rejected:
+        raise ValueError(f'{insight.id}: source_context must be a non-quantitative source '
+            'explanation with its exact bound period labels, original proof and no numerical '
+            'claim or directional scope predicate. Keep measured cutoffs and counts in the proof. '
+            'Use the literal topic in scope if the comparison dates already appear in the description. '
+            f'Scope binding feedback for the rejected declarations: {rejected}')
     for field, text in [('title', title), ('message', copy)]:
         diagnostics = []
         checked = _mask_proved_horizons(text, (q.text for q in page.context_evidence)) if field == 'message' else text

@@ -3,6 +3,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from typing import Literal
 
 BRIEF_EVIDENCE_LIMIT = 6
+BRIEF_LABEL_LIMIT = 60
 
 
 class BriefQuote(BaseModel):
@@ -36,11 +37,12 @@ class BriefComparisonTable(BaseModel):
 
 class ExecutiveBriefItem(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    label: str = Field(min_length=1, max_length=60)
+    label: str = Field(min_length=1, max_length=BRIEF_LABEL_LIMIT)
     text: str = Field(min_length=1, max_length=550)
     evidence: list[BriefQuote] = Field(min_length=1, max_length=BRIEF_EVIDENCE_LIMIT)
     quantity_representations: list[BriefQuantityRepresentation] = Field(default_factory=list, max_length=20)
     comparison_table: BriefComparisonTable | None = None
+    analysis_slide_ids: list[str] = Field(default_factory=list, max_length=2, exclude_if=lambda ids: not ids)
 
 
 def brief_claim_text(item: ExecutiveBriefItem, *, include_label: bool = True,

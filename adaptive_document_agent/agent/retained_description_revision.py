@@ -14,6 +14,10 @@ from .prompting import untrusted_document_message
 from .retained_page_sources import RetainedPage
 
 
+class DescriptionFitError(ValueError):
+    """The supplied wording alternatives all failed the local copy contract."""
+
+
 class DescriptionAlternatives(BaseModel):
     model_config = ConfigDict(extra='forbid')
     # An overlong alternative cannot publish, but its complete sibling can still fit.
@@ -215,7 +219,7 @@ def _repair_length(gateway, page, slots, addressed, values, repair_slots, period
                                                    values, alternatives, length, limit)
         previous = dict(zip(repair_slots, choices, strict=True))
         return select_description_span_page(original, slots, candidates, previous, periods, labels, limit)
-    raise ValueError('No complete length-repair alternative satisfies the source and visible-copy limits.')
+    raise DescriptionFitError('No complete length-repair alternative satisfies the source and visible-copy limits.')
 
 
 def revise_descriptions(gateway, page: RetainedPage, purposes: dict[str, str], *, source_pages,

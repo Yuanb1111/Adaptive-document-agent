@@ -14,6 +14,9 @@ class IntroductionRepairBudget:
         self.rejected_candidates = set()
         self.meaning_origins = {}
         self.audit_cursor = audit_cursor
+        self.last_rejected_origins = set()
+        self.recurrence_repair_used = False
+        self.repair_recurring_meaning = False
 
     def _track_revisions(self, review):
         """Follow validated edit addresses; wording and semantic judgments stay with the model."""
@@ -44,6 +47,7 @@ class IntroductionRepairBudget:
         # the bound assertion text to recognize it across review rounds.
         by_part = {d['part_id']: {m['meaning'] for m in d['required_meanings']} for d in values}
         signatures, novel, finding_origins = [], [], []
+        revised_known_target = False
         for i, finding in enumerate(verdict.findings):
             key = (finding.kind, finding.issue_type, finding.part_id, normalize_quote(finding.source_quote))
             target = finding.current_meaning
@@ -51,6 +55,9 @@ class IntroductionRepairBudget:
             finding_origins.append(sorted(origins))
             siblings = by_part[finding.part_id] - {target}
             prior = self.seen_findings.setdefault(key, [])
+            if len(verdict.findings) == 1 and finding.issue_type != 'unspecified':
+                revised_known_target = (any(origins & old_origins for old_origins, _, _ in prior)
+                                        and all(target != old for _, old, _ in prior))
             # Detect a renumbered assertion by text and an in-place rewrite by
             # address. A reused address can identify a different assertion if
             # both assertions coexisted in one draft.
@@ -65,6 +72,14 @@ class IntroductionRepairBudget:
         state = digest, tuple(sorted(set(signatures)))
         repeated = state in self.rejected_candidates
         self.rejected_candidates.add(state)
+        origins_now = {origin for group in finding_origins for origin in group}
+        # A changed assertion can regress after a different correction. Allow
+        # one owned edit, without rewarding consecutive rejections or cycles.
+        recurrence = (len(verdict.findings) == 1 and verdict.findings[0].kind == 'meaning'
+                      and revised_known_target and not novel and self.last_rejected_origins
+                      and origins_now.isdisjoint(self.last_rejected_origins)
+                      and not self.recurrence_repair_used)
+        self.last_rejected_origins = origins_now
         round_number = attempt + 1
         if round_number >= MAX_SEMANTIC_REVIEWS:
             reason = 'semantic_review_budget_exhausted'
@@ -74,9 +89,13 @@ class IntroductionRepairBudget:
             reason = 'standard_repair_budget'
         elif novel:
             reason = 'new_bound_source_findings'
+        elif recurrence:
+            reason = 'isolated_recurring_meaning'
+            self.recurrence_repair_used = True
         else:
             reason = 'no_new_bound_source_findings'
-        allowed = reason in {'standard_repair_budget', 'new_bound_source_findings'}
+        allowed = reason in {'standard_repair_budget', 'new_bound_source_findings', 'isolated_recurring_meaning'}
+        self.repair_recurring_meaning = reason == 'isolated_recurring_meaning'
         if round_number >= BASE_SEMANTIC_REVIEWS or repeated:
             review.plan_audits.append({'introduction_recovery_budget': dict(
                 review_round=round_number, maximum_semantic_reviews=MAX_SEMANTIC_REVIEWS,
