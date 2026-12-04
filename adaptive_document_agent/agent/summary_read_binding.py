@@ -153,6 +153,10 @@ def reconcile_layout(parts, blocks, record):
             while cursor <= len(lines) and not counts[cursor] and not lines[cursor-1].strip():
                 cursor += 1
             end = cursor-1
+            # A blank inside one unread passage belongs to the same pending
+            # read. Assigning it now would split paragraphs and table headers.
+            if start > 1 and cursor <= len(lines) and not counts[start-1] and not counts[cursor]:
+                continue
             parts.append(SummaryPart(id=stable_id('summary_part', block.id, start, end),
                 block_id=block.id, start_line=start, end_line=end, source_page=block.page,
                 source_text=''.join(lines[start-1:end]), title='Blank layout', role='layout',

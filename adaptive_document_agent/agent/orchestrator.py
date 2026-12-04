@@ -642,6 +642,10 @@ class DocumentOrchestrator:
                             with record_timing(details, "slide_plan"):
                                 presentation_plan = PresentationPlanner(
                                     editorial_gateway, on_topics_ready=topics_ready).plan(planning_result)
+                                # Retained pages can compile an additional native chart from
+                                # source-bound companion cells. Publish the plan and its chart
+                                # inventory together to every subsequent validator and exporter.
+                                charts = planning_result.charts
                         except (LLMResponseError, ValueError) as exc:
                             detail = " ".join(str(exc).split())[:1_400]
                             issues.append(

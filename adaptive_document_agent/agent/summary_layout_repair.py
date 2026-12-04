@@ -204,6 +204,7 @@ def paginate_draft(
             record['compression_round'] = attempt + 1
             record['compression_round_limit'] = repair_limit
             choices, allocations = {}, {}
+            overflowing_group = None
             # Reduced text height (or even fewer pages) is not budget success.
             # Always evaluate measured alternatives before spending the final
             # selected-audience repair on another unrestricted page rewrite.
@@ -220,6 +221,10 @@ def paginate_draft(
                     record['layout_allocation_evaluation'] = dict(
                         candidate_transfers=list(allocations), feasible=bool(allocations),
                         semantic_approval=False)
+                    if not allocations and not initial_coverage_errors:
+                        from .summary_group_compression import single_overflow_group
+                        overflowing_group = single_overflow_group(draft, record['layout_feedback'],
+                                                                  review.max_intro_slides)
             if choices:
                 from .summary_layout_choices import choose_layout
                 revised = choose_layout(gateway, draft, catalog, review, record, choices, schema,
@@ -228,6 +233,10 @@ def paginate_draft(
                 from .summary_layout_allocation import choose_allocation
                 revised = choose_allocation(gateway, draft, catalog, review, record, allocations, schema,
                                             cancelled=cancelled, instruction=instruction)
+            elif overflowing_group is not None:
+                from .summary_group_compression import compress_overflow_group
+                revised = compress_overflow_group(gateway, draft, overflowing_group, catalog, record,
+                                                   cancelled=cancelled)
             elif over_budget and any(getattr(p, 'placement', 'body') == 'appendix' for p in draft.pages):
                 from .summary_body_allocation import reallocate_body
                 revised = reallocate_body(gateway, draft, [], schema, record,

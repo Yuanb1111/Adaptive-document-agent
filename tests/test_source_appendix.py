@@ -151,3 +151,22 @@ def test_checked_appendix_preserves_source_and_native_links_after_serialization(
     audit['appendix']['bindings']['1'] = ['P12.2']
     result.validation_warnings[-1].message = json.dumps(audit)
     assert not resolved_source_check_ids(result, result.executive_brief)
+
+
+def test_rejected_aggregate_is_rewritten_only_against_its_own_evidence():
+    from types import SimpleNamespace
+    from adaptive_document_agent.agent.source_appendix_review import AppendixDisposition
+    from adaptive_document_agent.agent.appendix_conclusion_numbers import repair_conclusion_numbers
+    result, _ = fixture()
+    proof = 'The plan allocates 30% to equipment and 10% to buildings.'
+    result.document.pages[0].text = proof
+    passages = {'p': {'page': 1, 'text': proof}}
+    section = AppendixDisposition(section_id='plan', disposition='include', reason='Assess the uses.',
+        references=['p'], conclusions=[dict(label='Capital expenditure',
+            text='Equipment and buildings represent 40% of the plan.', references=['p'])])
+    def generate(messages, schema, **kwargs):
+        return schema(conclusion_1=['These allocations leave 60% for other uses.', proof])
+    assert repair_conclusion_numbers(SimpleNamespace(generate_structured=generate), result,
+                                     {'plan': section}, passages, {})
+    assert section.conclusions[0].text == proof
+    assert section.conclusions[0].references == ['p']

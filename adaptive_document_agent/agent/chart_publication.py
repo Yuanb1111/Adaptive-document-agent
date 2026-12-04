@@ -33,6 +33,8 @@ def reader_balance(text, observations, source_rows, *, legacy_order=False):
     if not legacy_order and re.search(r' — \d{4}-\d{2}-\d{2}', text):
         from datetime import date as calendar_date
         by_id = {r['id']: r for r in source_rows}
+        stamps = {f'{item.period} ({item.audited_status})' for item in observations
+                  if item.period and item.audited_status in {'audited', 'unaudited'}}
         for obs in observations:
             if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', obs.period or '') or obs.id not in by_id:
                 continue
@@ -44,6 +46,11 @@ def reader_balance(text, observations, source_rows, *, legacy_order=False):
             original = f'{label} — {obs.period}{status}: {value}.'
             when = calendar_date.fromisoformat(obs.period)
             replacement = f'{label} — {value} as of {when:%B} {when.day}, {when.year}{status}.'
+            # An older compiled page can place this balance directly after
+            # another column's assurance. Keep that assurance with its period.
+            for stamp in stamps:
+                boundary = r'(?<![\w.-])' + re.escape(stamp + ' ' + original) + r'(?=\s|$)'
+                text = re.sub(boundary, lambda _: stamp + '. ' + original, text)
             text = re.sub(r'(^|(?<=[.!?])\s+)' + re.escape(original) + r'(?=\s|$)',
                           lambda m: m[1] + replacement, text)
     dates = dict.fromkeys(re.findall(r'\b(\d{4}-\d{2}-\d{2}) \((audited|unaudited)\)', text))
@@ -65,8 +72,10 @@ def reader_balance(text, observations, source_rows, *, legacy_order=False):
     return text
 
 
-def reader_copy(message, paragraphs, drivers, observations, source_rows):
+def reader_copy(message, paragraphs, drivers, observations, source_rows, *, result=None):
+    from adaptive_document_agent.validation.flow_date_notation import expand_bound_flow_captions
     message=reader_balance(reader_periods(message,drivers),observations,source_rows)
+    message=expand_bound_flow_captions(message,observations,result)
     return message,[reader_periods(part,drivers) for part in paragraphs]
 
 

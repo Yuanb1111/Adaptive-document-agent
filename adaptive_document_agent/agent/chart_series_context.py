@@ -28,13 +28,24 @@ def selected_rate(result, insight, primary):
         return None
     calc = matches[0]
     first, last = calc['periods'][0], calc['periods'][-1]
-    label = 'CAGR' if calc['kind'] == 'cagr' else 'percentage change'
-    return calc['id'], f"Calculated {label}: {calc['display']} from {first} to {last}."
+    if calc['kind'] == 'cagr':
+        return calc['id'], f"Calculated CAGR: {calc['display']} from {first} to {last}."
+    amounts = {o.id: o.value for o in rows}
+    change = amounts[calc['observation_ids'][-1]] - amounts[calc['observation_ids'][0]]
+    label, display = 'percentage change', calc['display']
+    # Ratios calculated on a negative base can have the opposite sign from
+    # the movement of the plotted values. Keep those explicitly signed.
+    if value * change > 0:
+        label = 'increase' if change > 0 else 'decrease'
+        display = display.removeprefix('-')
+    from adaptive_document_agent.services.presentation_labels import table_row_heading
+    metric = table_row_heading(calc['metric'], rows, result.observations, separator=') (')
+    return calc['id'], f"Calculated {label} in {metric} was {display} from {first} to {last}."
 
 
 def review_companions(result, primary, source_rows, issue, page, displayed):
     """Offer exact same-table cells named in a review and preserve earlier published selections."""
-    from adaptive_document_agent.services.presentation_labels import qualify_heading
+    from adaptive_document_agent.services.presentation_labels import table_row_heading
     tables = {o.table_id for o in result.observations if o.id in primary and o.table_id}
     eligible = {r['id']: r for r in source_rows if r['table_id'] in tables}
     mentions = set(re.findall(r'(?<![\w.])\d+(?:\.\d+)?(?!\w|\.\d)', str(issue).replace(',', '')))
@@ -51,7 +62,7 @@ def review_companions(result, primary, source_rows, issue, page, displayed):
         value = _source_literal(eligible[o.id], o)
         if not value:
             continue
-        label = qualify_heading(o.metric_original, [o])
+        label = table_row_heading(o.metric_original, [o], result.observations)
         status = f' ({o.audited_status})' if o.audited_status in {'audited', 'unaudited'} else ''
         wording = f'{label} — {o.period}{status}: {value}.'
         candidates[o.id] = wording
@@ -108,6 +119,6 @@ def interim_comparison(result, primary, source_rows):
     for o in pair:
         status = f' ({o.audited_status})' if o.audited_status in {'unaudited','audited'} else ''
         amounts.append(f'{o.period}{status}: {_source_literal(eligible[o.id],o)}')
-    from adaptive_document_agent.services.presentation_labels import qualify_heading
-    label=qualify_heading(rows[0].metric_original,rows)
+    from adaptive_document_agent.services.presentation_labels import table_row_heading
+    label=table_row_heading(rows[0].metric_original, rows, result.observations)
     return [o.id for o in pair], f'{label} — ' + '; '.join(amounts) + '.'

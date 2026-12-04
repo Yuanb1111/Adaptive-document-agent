@@ -94,6 +94,10 @@ def retained_brief_reporting(previous, current, gateway, requested_focus=None, s
             return None
         selection = RetainedAnalysisSelection.model_validate(record['selection'])
         _validate_selection(selection, context)
+        if record.get('chart_interpretation'):
+            from .reported_period_exhibit import needs_period_exhibit_refresh
+            if needs_period_exhibit_refresh(candidate, selection, context['source_rows']):
+                return None  # Recompile the native exhibit and review its new evidence fingerprint.
         slides = [slide for slide in candidate.presentation_plan.slides if slide.slide_type == 'analysis']
         if [slide.insight_ids for slide in slides] != [[key] for key in selection.ordered_insight_ids]:
             return None

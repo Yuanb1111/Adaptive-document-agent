@@ -8,7 +8,7 @@ from adaptive_document_agent.document_model import DocumentIndex
 from adaptive_document_agent.models import ValidationIssue
 from adaptive_document_agent.services.llm.exceptions import LLMStructuredOutputError
 from .chart_planner import ChartPlanner
-from .chart_decision_context import SourceDriver, bind_source_drivers
+from .chart_decision_context import ChartDrivers, SourceDriver, bind_source_drivers
 from .prompting import untrusted_document_message
 from .retained_literal_proof_references import literal_proof_catalog
 
@@ -65,7 +65,7 @@ class ExhibitCopy(BaseModel):
     judgment: str = Field(min_length=10, max_length=600)
     qualification: str = Field(min_length=10, max_length=870)
     passages: list[str] = Field(min_length=1, max_length=MAX_EXHIBIT_PASSAGES)
-    drivers: list[SourceDriver] = Field(default_factory=list, max_length=4,
+    drivers: ChartDrivers = Field(default_factory=list, max_length=4,
         description='Concise source-attributed explanations with their original scope and passage IDs.')
 
     @model_validator(mode='before')
@@ -108,19 +108,26 @@ class ExhibitPageCorrections(BaseModel):
 def write_selected_exhibits(gateway, messages, order, omissions):
     # The property names bind copy to a frozen selection; the model never
     # has to reconstruct membership, order or a complementary omission list.
-    schema = create_model('SelectedExhibitCopy', __config__=ConfigDict(extra='forbid'),
-                          **{ref: (ExhibitCopy, ...) for ref in order})
-    from .presentation_budget_output import complete_budget_output
-    try:
-        response = complete_budget_output(gateway, messages, schema, {}, audit_key='output_attempts',
-                                          token_limits=(14000,22000), stage='presentation')
-    except LLMStructuredOutputError as exc:
-        from .chart_exhibit_copy_repair import repair_driver_descriptions
-        response = repair_driver_descriptions(exc, schema, gateway, messages)
-        if response is None:
-            raise
-    return InterpretedExhibits(pages=[ChartInterpretation(finding=ref, **getattr(response, ref).model_dump())
-                                      for ref in order], omissions=omissions)
+    from .chart_exhibit_copy_repair import complete_exhibit_copy
+    def write_group(refs):
+        schema = create_model('SelectedExhibitCopy', __config__=ConfigDict(extra='forbid'),
+                              **{ref: (ExhibitCopy, ...) for ref in refs})
+        prompt = messages if refs == order else [*messages, dict(role='user', content=
+            'Write only these selected finding IDs in this response: '+', '.join(refs)+
+            '. The complete selection and original passages remain available for context.')]
+        response = complete_exhibit_copy(gateway, prompt, schema, (14000,22000))
+        return [ChartInterpretation(finding=ref, **getattr(response, ref).model_dump()) for ref in refs]
+
+    if len(order) >= 4 and getattr(gateway, 'discovery_workers', 1) > 1:
+        from concurrent.futures import ThreadPoolExecutor
+        from contextvars import copy_context
+        midpoint = (len(order)+1)//2
+        with ThreadPoolExecutor(max_workers=2, thread_name_prefix='exhibit-copy') as pool:
+            jobs = [pool.submit(copy_context().run,write_group,refs) for refs in (order[:midpoint],order[midpoint:])]
+            pages = [page for job in jobs for page in job.result()]
+    else:
+        pages = write_group(order)
+    return InterpretedExhibits(pages=pages, omissions=omissions)
 
 
 def repair_interpretations(gateway, authored, problems, catalog, source, requirements, rules):
@@ -138,11 +145,19 @@ def repair_interpretations(gateway, authored, problems, catalog, source, require
     # The complete independent review still reads every original packet page.
     # An explicitly cited remote passage remains available during correction.
     packet = dict(owners=owners, original_passages={k: q.text for k, q in source.items() if q.page in pages})
-    response = gateway.generate_structured([dict(role='system', content=rules +
+    messages = [dict(role='system', content=rules +
         ' This is a page correction. Return only the supplied owners. Their identities and numerical exhibits '
         'are fixed. Address the named source objection using the supplied original passages.'),
-        *requirements, untrusted_document_message(json.dumps(packet, ensure_ascii=False, separators=(',', ':')))],
-        ExhibitPageCorrections, stage='presentation', allow_repair=False, max_tokens=6500)
+        *requirements, untrusted_document_message(json.dumps(packet, ensure_ascii=False, separators=(',', ':')))]
+    try:
+        response = gateway.generate_structured(messages, ExhibitPageCorrections, stage='presentation',
+                                               allow_repair=False, max_tokens=6500)
+    except LLMStructuredOutputError as exc:
+        if not exc.response.usage or exc.response.usage.finish_reason != 'stop':
+            raise
+        # A complete but malformed correction carries no usable exhibit.
+        # Re-author from the original packet with one required field per owner.
+        response = write_selected_exhibits(gateway, messages, list(owners), {})
     revised = {p.finding: p for p in response.pages}
     if len(response.pages) != len(problems) or revised.keys() != problems.keys():
         raise ValueError('Corrections must preserve the complete requested finding set.')
@@ -318,10 +333,10 @@ def revise_chart_pages(gateway, result, context, selection, linked, issues):
             prior_messages[iid] = ' '.join([original.message, *(fact for fact in facts if fact not in original.message)])
             if drivers and not message.endswith(('.', '!', '?')):
                 message += '.'
-            from adaptive_document_agent.services.presentation_labels import qualify_heading
+            from adaptive_document_agent.services.presentation_labels import table_row_heading
             heading = scoped[ref].heading if ref in scoped else None
-            title=qualify_heading(heading or original.title,
-                [o for o in result.observations if o.id in linked[iid][1]])
+            title=table_row_heading(heading or original.title,
+                [o for o in result.observations if o.id in linked[iid][1]], result.observations)
             revised[iid] = RetainedPage(title=title,message=message,
                 companion_ids=list(dict.fromkeys([*original.companion_ids,*extra,*numeric_rows])),
                 context_evidence=proofs, source_context=drivers)
@@ -451,6 +466,7 @@ def chart_interpretation_selection(gateway, result, context, exhibits):
     signature = fingerprint(dict(contract=1, packet=packet, rules=rules, requirements=requirements,
         document=result.document.sha256, charts={iid: c.id for iid, c in exhibits.items()}))
     last_error = ''
+    tried_driver_bindings = False
     authored = saved_draft(result, signature)
     order = [p.finding for p in authored.pages] if authored else []
     if authored:
@@ -517,9 +533,9 @@ def chart_interpretation_selection(gateway, result, context, exhibits):
                     decisions.append(dict(insight_id=iid, decision='omit', reason=authored.omissions[ref]))
                     continue
                 item = selected[ref]
-                from adaptive_document_agent.services.presentation_labels import qualify_heading
-                title = qualify_heading(catalog[ref]['rows'][0]['metric'],
-                    [o for o in result.observations if o.id in f['observation_ids']])
+                from adaptive_document_agent.services.presentation_labels import table_row_heading
+                title = table_row_heading(catalog[ref]['rows'][0]['metric'],
+                    [o for o in result.observations if o.id in f['observation_ids']], result.observations)
                 message = ' '.join(part for part in (item.judgment, item.qualification,
                                                       catalog[ref]['displayed_assurance']) if part)
                 from .chart_series_context import interim_comparison, selected_rate
@@ -542,6 +558,18 @@ def chart_interpretation_selection(gateway, result, context, exhibits):
             except AuthoredPageErrors as exc:
                 if attempt == 3:
                     raise
+                if (not tried_driver_bindings and exc.source_context_errors
+                        and exc.source_context_errors.keys() == exc.by_insight.keys()):
+                    from .chart_driver_binding_repair import repair_driver_bindings
+                    tried_driver_bindings = True
+                    try:
+                        revised = repair_driver_bindings(gateway, authored, selection, exc.source_context_errors,
+                            dict(zip(refs,ids,strict=True)),context,source,result,requirements)
+                    except LLMStructuredOutputError:
+                        revised = None
+                    if revised is not None:
+                        authored = revised
+                        continue
                 problems = {ref: ' '.join(exc.by_insight[iid][:2]) +
                     ' Recast this as a prospective decision condition. Remove the entire unbound historical '
                     'comparison, including synonymous changes of direction. Keep the specific exposure '

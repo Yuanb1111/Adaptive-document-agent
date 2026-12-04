@@ -1,6 +1,7 @@
 """Dynamic report outline based on available validated findings."""
 
 from collections import defaultdict
+import json
 
 from adaptive_document_agent.models import DocumentProfile, Insight, ReportPlan, ReportSection
 from adaptive_document_agent.services.llm import LLMGateway
@@ -15,18 +16,28 @@ class DynamicReportPlanner:
     def plan(self, profile: DocumentProfile, insights: list[Insight]) -> ReportPlan:
         if self.gateway and insights:
             from .report_requirements import instruction_messages
+            valid_ids = {item.id for item in insights}
+            wire_ids = {item.id: f'f{i}' for i, item in enumerate(insights, 1)}
+            if set(wire_ids.values()) & valid_ids:
+                wire_ids = {item.id: item.id for item in insights}
+            aliases = {short: original for original, short in wire_ids.items()}
+            rows = [dict(item.model_dump(mode="json", exclude={"evidence","id"}), id=wire_ids[item.id])
+                    for item in insights]
             proposed = self.gateway.generate_structured(
                 [
-                    {"role": "system", "content": load_prompt("report_planning.txt")},
+                    {"role": "system", "content": load_prompt("report_planning.txt") +
+                     f' Write one sentence of purpose per section. List each selected finding ID '
+                     f'once per section, using only the {len(aliases)} supplied IDs.'},
                     *instruction_messages(profile, purpose='report outline'),
-                    untrusted_document_message(str({"profile": profile.model_dump(mode="json"), "insights": [item.model_dump(mode="json", exclude={"evidence"}) for item in insights]})),
+                    untrusted_document_message(json.dumps({"profile": profile.model_dump(mode="json"),
+                        "insights": rows}, ensure_ascii=False, separators=(',', ':'))),
                 ],
                 ReportPlan,
                 stage="report",
             )
-            valid_ids = {item.id for item in insights}
             for section in proposed.sections:
-                section.insight_ids = [identifier for identifier in section.insight_ids if identifier in valid_ids]
+                decoded = (aliases.get(ref, ref) for ref in section.insight_ids)
+                section.insight_ids = list(dict.fromkeys(ref for ref in decoded if ref in valid_ids))
             proposed.sections = [section for section in proposed.sections if section.insight_ids or section.title == "Data Quality and Limitations"]
             if proposed.sections:
                 return proposed

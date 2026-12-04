@@ -141,6 +141,18 @@ def test_missing_introduction_stops_after_semantic_selection_without_purchasing_
     topic_directory, topic_lookup = series_directory(baseline)
     topic_series_id = topic_directory[0]["id"]
     topic_chart_id = stable_id("chart", "topic_series", *(item.id for item in topic_lookup[topic_series_id]))
+    plan_presentation = PresentationPlanner.plan
+
+    def plan_with_display_chart(planner, snapshot):
+        plan = plan_presentation(planner, snapshot)
+        base = next(chart for chart in snapshot.charts if chart.id == topic_chart_id)
+        display = base.model_copy(update={'id': 'display_chart', 'chart_type': 'bar'})
+        snapshot.charts.append(display)
+        for slide in plan.slides:
+            slide.chart_ids = [display.id if cid == base.id else cid for cid in slide.chart_ids]
+        return plan
+
+    monkeypatch.setattr(PresentationPlanner, 'plan', plan_with_display_chart)
     responses = [
         {"summary": "Three-year revenue series", "metrics": ["Revenue"], "time_periods": ["2023", "2024", "2025"]},
         {
@@ -193,6 +205,8 @@ def test_missing_introduction_stops_after_semantic_selection_without_purchasing_
         (o.id, o.raw_value, o.value, o.period, o.evidence) for o in baseline.observations]
     assert result.analysis_results and all(item.result is not None for item in result.analysis_results)
     assert result.presentation_plan.planning_origin == "topic_compilation"
+    assert 'display_chart' in {chart.id for chart in result.charts}
+    assert any('display_chart' in slide.chart_ids for slide in result.presentation_plan.slides)
     assert result.pipeline_total_ms >= max(result.timings_ms.values())
     assert {"insights", "report_outline", "topic_selection", "slide_plan"} <= result.stage_details_ms.keys()
 

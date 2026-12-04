@@ -217,13 +217,12 @@ class PresentationPlanValidator:
                 *slide.observation_ids,
                 *(identifier for block in slide.visual_blocks for identifier in block.observation_ids),
             }
-            from .presentation_metric_binding import mask_metric_labels, source_label_forms
+            from .presentation_metric_binding import has_incomplete_net_movement, source_label_forms
             labels = {oid: list(source_label_forms(observation_by_id[oid].metric_original))
                       for oid in observation_ids if oid in observation_by_id
                       and len(re.findall(r'\w+', observation_by_id[oid].metric_original)) > 1}
             for text in (slide.title, slide.message, *slide.bullets):
-                predicate_text = mask_metric_labels(text, labels)
-                if re.search(r"(?i)\bnet\s+(?:declined|decreased|increased|rose|fell|grew|widened|narrowed)\b", predicate_text):
+                if has_incomplete_net_movement(text, labels):
                     errors.append(f"slide {slide.id} contains an incomplete net movement claim")
             insight_ids = {
                 *slide.insight_ids,

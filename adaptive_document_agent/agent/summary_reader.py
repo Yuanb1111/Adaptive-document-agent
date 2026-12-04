@@ -206,6 +206,19 @@ def _read_batch_impl(gateway, result, blocks, cancelled: Event) -> ReadOutcome:
                                           messages[:2], cancelled, audit)
                     return ReadOutcome(parts, audit)
                 from .summary_read_repair import repair_rejected_parts
+                source_ids = {block.id for block in blocks}
+                if any(part.block_id not in source_ids for part in response.parts):
+                    # A full reread can introduce a fabricated block ID. Discard
+                    # that proposal; never guess its owner from spelling or order.
+                    first = audit['attempts'][0]
+                    if 'response' in first:
+                        earlier = SummaryReadBatch.model_validate(first['response'])
+                        if all(part.block_id in source_ids for part in earlier.parts):
+                            original, binding_errors = bind_reading(earlier, blocks, result, {})
+                            if not binding_errors:
+                                parts = reconcile_layout(original, blocks, {})
+                                response = earlier
+                                record['repair_source_attempt'] = 1
                 repaired = repair_rejected_parts(gateway, result, blocks, parts, response,
                     record, messages[:2], cancelled, audit)
                 if repaired is not None:
@@ -272,6 +285,10 @@ def _read_missing(gateway, result, blocks, parts, ranges, source_messages, cance
         # still required. The scope check above keeps accepted lines immutable.
         additions, errors = bind_reading(response, blocks, result, record, literal_fallback=True)
         combined = parts + additions
+        coverage = line_coverage(combined, blocks)
+        if any(row['missing_lines'] for row in coverage) and not any(
+                row['overlap_lines'] or row['outside_lines'] for row in coverage):
+            combined = reconcile_layout(combined, blocks, record)
         probe = SummaryReview(document_id=result.document.document_id, document_sha256=result.document.sha256,
             source_pages=sorted({b.page for b in blocks}), source_blocks=blocks, parts=combined)
         errors += reading_errors(probe, result, complete_scope=False)

@@ -82,14 +82,107 @@ def test_selected_calculation_requires_the_original_task_complete_input_series_a
     calc = next(c for c in catalog.values() if c['kind']=='percentage_change')
     case.analysis_results[0].result = calc['value']
     assert selected_rate(case, insight, primary) == (calc['id'],
-        f"Calculated percentage change: {calc['display']} from {calc['periods'][0]} to {calc['periods'][-1]}.")
+        f"Calculated increase in Revenue was {calc['display']} from {calc['periods'][0]} to {calc['periods'][-1]}.")
     assert selected_rate(case, insight, set()) is None
     assert selected_rate(case, insight.model_copy(update={'kind':'reported_fact'}), primary) is None
     case.analysis_results[0].result += .01
     assert selected_rate(case, insight, primary) is None
 
 
-def test_correction_preserves_other_exhibits_and_the_complete_literal_proof():
+def test_parallel_exhibit_groups_keep_fixed_order_and_reject_incomplete_siblings():
+    from threading import Barrier
+    refs = ['f1', 'f2', 'f3', 'f4', 'f5']
+    page = dict(judgment='Monitor demand.',qualification='Timing varies.',passages=['p1'])
+    for reject in (False,True):
+        barrier = Barrier(2,timeout=8)
+        def answer(messages,schema,**kwargs):
+            fields = list(schema.model_fields)
+            assert ', '.join(fields) in messages[-1]['content']
+            barrier.wait()
+            if reject and 'f4' in fields:
+                raise ValueError('Source unavailable')
+            return schema(**{key:page for key in fields})
+        gateway = SimpleNamespace(generate_structured=answer,discovery_workers=2)
+        if reject:
+            with pytest.raises(ValueError,match='Source unavailable'):
+                write_selected_exhibits(gateway,[],refs,{'f6':'Redundant.'})
+        else:
+            complete = write_selected_exhibits(gateway,[],refs,{'f6':'Redundant.'})
+            assert [p.finding for p in complete.pages] == refs and complete.omissions == {'f6':'Redundant.'}
+
+
+def test_long_chart_driver_keeps_qualifications_and_original_citations():
+    first = 'Reports ' + 'source-supported details ' * 16 + 'for the period.'
+    second = 'Explains ' + 'the conditions for recognition ' * 7 + 'in the period. They apply throughout.'
+    driver = dict(scope='Period', passages=['p3.5', 'p3.7'], description=first + ' ' + second)
+    page = dict(judgment='Monitor liquidity.', qualification='Seasonality limits interpretation.',
+                passages=['p3.5'], drivers=[driver])
+    parts = ExhibitCopy.model_validate(page).drivers
+    assert [part.model_dump() for part in parts] == [{**driver, 'description': s} for s in (first, second)]
+    with pytest.raises(ValidationError):
+        ExhibitCopy.model_validate({**page, 'drivers': [driver] * 4})
+
+
+@pytest.mark.parametrize('valid',[True,False])
+def test_driver_binding_alternatives_keep_original_proof_and_reject_an_invented_flow_window(valid):
+    from adaptive_document_agent.agent.chart_driver_binding_repair import repair_driver_bindings
+    from adaptive_document_agent.agent.chart_decision_context import bind_source_drivers
+    from adaptive_document_agent.models import DocumentPage
+    quote = BriefQuote(page=1,text='As of June 30, 2024 management attributed inventory to overseas expansion.')
+    source = {'p1.1':quote}
+    bad = 'Reports that overseas expansion affected inventory for the six months ended June 30, 2024.'
+    good = 'Reports that overseas expansion affected the inventory balance as of June 30, 2024.'
+    draft = InterpretedExhibits(pages=[ChartInterpretation(finding='f1',judgment='Monitor stock.',
+        qualification='Demand is uncertain.',passages=['p1.1'],
+        drivers=[dict(scope='Inventory',description=bad,passages=['p1.1'])])],omissions={})
+    bound = bind_source_drivers(draft.pages[0].drivers,source,pages={1:quote.text})
+    page = SimpleNamespace(title='Inventory',source_context=bound,companion_ids=[])
+    selection = SimpleNamespace(decisions=[SimpleNamespace(insight_id='iid',page=page)])
+    result = SimpleNamespace(observations=[],document=SimpleNamespace(pages=[DocumentPage(page_number=1,text=quote.text)]))
+    context = dict(findings=[dict(insight=dict(id='iid'),observation_ids=[])],
+                   source_pages=[dict(page=1,text=quote.text)])
+    def reply(messages,schema,**kwargs):
+        return schema(edit_1=[dict(scope='Inventory',description=text) for text in (bad,good if valid else bad)])
+    repaired=repair_driver_bindings(SimpleNamespace(generate_structured=reply),draft,selection,
+        {'iid':[dict(index=0)]},{'f1':'iid'},context,source,result,[])
+    assert draft.pages[0].drivers[0].description==bad
+    if valid:
+        assert repaired.pages[0].drivers[0].description==good
+        assert repaired.pages[0].drivers[0].passages==['p1.1']
+    else:
+        assert repaired is None
+
+
+def test_native_duration_exhibit_keeps_authorized_interim_cell_and_annual_calculation_separate():
+    from adaptive_document_agent.agent.reported_period_exhibit import reported_period_exhibit
+    from adaptive_document_agent.models import ChartPlan
+    from tests.test_scoped_presentation_recovery import _linked_result
+
+    case = _linked_result()
+    template = case.observations[0]
+    case.observations = [template.model_copy(update=dict(
+        id=period, period=period, value=value, raw_value=str(value), unit='days', unit_scale=1,
+        currency=None, metric_original='Collection period', table_id='table', row_id=0))
+        for period, value in [('FY2023', 61), ('FY2024', 52), ('4M2025', 78)]]
+    rows = [dict(id=o.id) for o in case.observations]
+    annual = ChartPlan(id='annual', chart_type='line', title='Collection period',
+                       question='What was reported?', observation_ids=['FY2023', 'FY2024'])
+    result = reported_period_exhibit(case, annual, ['4M2025'], rows)
+    assert result.id != annual.id and result.chart_type == 'bar'
+    assert result.observation_ids == ['FY2023', 'FY2024', '4M2025']
+    assert annual.observation_ids == ['FY2023', 'FY2024']
+    assert reported_period_exhibit(case, result, ['4M2025'], rows) == result
+    assert reported_period_exhibit(case, annual, [], rows) == annual
+    case.observations[-1].row_id = 1
+    assert reported_period_exhibit(case, annual, ['4M2025'], rows) == annual
+    case.observations[-1].row_id = 0
+    for o in case.observations:
+        o.unit, o.currency = 'currency', 'RMB'
+    assert reported_period_exhibit(case, annual, ['4M2025'], rows) == annual
+
+
+@pytest.mark.parametrize('invalid_format', [False, True])
+def test_correction_preserves_other_exhibits_and_the_complete_literal_proof(invalid_format):
     def page(ref, proof):
         return ChartInterpretation(finding=ref, judgment='Cash conversion matters for funding.',
                                    qualification='Seasonality limits the comparison.', passages=[proof])
@@ -107,6 +200,13 @@ def test_correction_preserves_other_exhibits_and_the_complete_literal_proof():
         packet = json.loads(messages[-1]['content'].split('\n', 1)[1].rsplit('\n', 1)[0])
         assert set(packet['owners']) == {'f2'}
         assert packet['original_passages'] == {key: proofs[key].text for key in ('b', 'c', 'remote')}
+        if invalid_format:
+            if schema.__name__ == 'ExhibitPageCorrections':
+                from adaptive_document_agent.services.llm.exceptions import LLMStructuredOutputError
+                raise LLMStructuredOutputError('Schema validation failed', response=SimpleNamespace(
+                    text='{"pages":[]}', usage=SimpleNamespace(finish_reason='stop')))
+            assert list(schema.model_fields) == ['f2']
+            return schema(f2=corrected.model_dump(exclude={'finding'}))
         return schema(pages=[corrected])
 
     args = (original, {'f2': 'Explain working capital.'}, catalog, proofs, [], 'Use the verified exhibit.')
@@ -172,3 +272,16 @@ def test_conditional_direction_is_distinct_from_historical_fact(clause,term,expe
     from adaptive_document_agent.validation.direction_scope import nonhistorical_direction
     i=clause.index(term)
     assert nonhistorical_direction(clause,i,i+len(term)) is expected
+
+
+def test_same_named_rows_in_different_table_sections_keep_their_own_label():
+    from adaptive_document_agent.services.presentation_labels import table_row_heading
+    from tests.test_scoped_presentation_recovery import _linked_result
+    row = _linked_result().observations[0]
+    def section(name, row_id):
+        return row.model_copy(update={'table_id': 't', 'row_id': row_id,
+            'metric_original': 'Borrowings', 'dimensions': {'section': name}})
+    current, later = section('Current', 1), section('Non-current', 4)
+    assert table_row_heading('Borrowings', [current], [current, later]) == 'Borrowings (Current)'
+    assert table_row_heading('Borrowings', [later], [current, later]) == 'Borrowings (Non-current)'
+    assert table_row_heading('Borrowings', [later], [later]) == 'Borrowings'

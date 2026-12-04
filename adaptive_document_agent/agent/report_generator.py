@@ -65,7 +65,7 @@ class ReportGenerator:
                     lines.append(f"- [{warning.severity.upper()}] {warning.message}")
                 lines.append("")
                 continue
-            for identifier in section.insight_ids:
+            for identifier in dict.fromkeys(section.insight_ids):
                 insight = by_id.get(identifier)
                 if not insight:
                     continue

@@ -1968,7 +1968,11 @@ class ClaimValidator:
                     category_series = [s for s in series_list if s["first"].category_dimensions]
                     if len(category_series) == len(series_list) and len(series_list) > 1:
                         qualified = [s for s in series_list if _series_category_in_text(s, scope_text)]
-                        if len(qualified) != 1:
+                        # Fiscal and interim series can share the exact same
+                        # category. Resolve the category here, then let the
+                        # existing unit and period checks resolve the series.
+                        categories = {tuple(sorted(s["first"].category_dimensions.items())) for s in qualified}
+                        if len(categories) != 1:
                             issues.append(DirectionalClaimIssue(
                                 code="direction_scope_ambiguous", severity="error", stage="presentation",
                                 message=f"Slide {slide.id} {comp_type}: '{m_name}' needs one explicit source category. Offending clause: {clause!r}",

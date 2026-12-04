@@ -9,8 +9,11 @@ from adaptive_document_agent.agent.reported_source_context import QualifiedSourc
 from adaptive_document_agent.models.executive_brief import BriefQuote
 
 
-@pytest.mark.parametrize('final_objection', ['', 'The revised chart still omits a central measure.'])
-def test_late_first_review_can_request_another_chart(monkeypatch, final_objection):
+@pytest.mark.parametrize(('final_objection', 'new_point'), [
+    ('', False), ('The revised chart still omits a central measure.', False),
+    ('State the condition for verifying the orders.', True),
+])
+def test_late_first_review_can_request_another_chart(monkeypatch, final_objection, new_point):
     exhibits = {name: dict(title=name, pdf_pages=[i]) for i, name in enumerate(['sales', 'orders', 'cash'], 1)}
     blocks = {f'p{i}_b1': dict(page=i, text=f'Original disclosure for {name}.')
               for i, name in enumerate(exhibits, 1)}
@@ -31,8 +34,17 @@ def test_late_first_review_can_request_another_chart(monkeypatch, final_objectio
             if schema is decisions.DecisionDraft:
                 return schema(title='Assessment', points=points)
             if schema is decisions.DecisionReview:
-                issue = 'Link cash to show the central measure.' if calls.count(schema.__name__) == 1 else final_objection
-                return schema(verdicts=[dict(point=0, issue=issue), dict(point=1, issue='')])
+                issues = ['', '']
+                count = calls.count(schema.__name__)
+                if count == 1:
+                    issues[0] = 'Link cash to show the central measure.'
+                elif count == 2:
+                    issues[int(new_point)] = final_objection
+                return schema(verdicts=[dict(point=i, issue=issue) for i, issue in enumerate(issues)])
+            if 'point_1' in packet['findings']:
+                edit = packet['findings']['point_1']['original']
+                edit['judgment'] = 'Confirm the orders against the next original disclosure.'
+                return schema(point_1=edit)
             edit = packet['findings']['point_0']['original']
             if 'DecisionReview' in calls:
                 assert 'p3_b1' in packet['original_blocks'] and 'cash' in packet['exhibits']
@@ -46,13 +58,13 @@ def test_late_first_review_can_request_another_chart(monkeypatch, final_objectio
         return decisions.linked_decision_brief(Gateway(), result, dict(user_focus='Assess trends',
             output_limits=dict(maximum_findings=3), evidence_blocks=blocks), {}, [], exhibits)
 
-    if final_objection:
+    if final_objection and not new_point:
         with pytest.raises(ValueError, match=final_objection):
             run()
     else:
         assert run().items[0].analysis_slide_ids == ['cash']
     assert calls[-3:] == ['DecisionReview', 'DecisionRevisions', 'DecisionReview']
-    assert len(calls) == 7
+    assert len(calls) == (9 if new_point else 7)
 
 
 @pytest.mark.parametrize('code', ['non_monotonic_claim', 'direction_scope_ambiguous'])

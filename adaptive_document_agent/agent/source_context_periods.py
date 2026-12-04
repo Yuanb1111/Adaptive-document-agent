@@ -13,6 +13,9 @@ _REFERENCE=re.compile(rf'\b(?:in|during|for|from|to|since|until|through|between|
 _YEAR_COMPARISON=re.compile(rf'(?<![\w-]){_YEAR}\s+compared\s+with\s+{_YEAR}'
     r'(?=\s*(?:[,.;:]|$|\b(?:as|when|because|which|while|was|were)\b))',re.I)
 _PROVED_YEAR_COMPARISON=re.compile(r'\b(?:in|during|for)\s+(?P<pair>'+_YEAR_COMPARISON.pattern+r')',re.I)
+_COMPARED_YEARS = re.compile(rf'\bcompared (?:to|with) (?P<years>{_YEAR}(?: and {_YEAR})+)'
+                             r'(?=\s*[,.;:]|\s*$)', re.I)
+_DISCUSSION_YEAR = re.compile(rf'^(?P<year>{_YEAR}) (?=[A-Za-z][\w -]*\bdiscussion$)', re.I)
 _CAUSAL_PREDICATE=r'(?:contributed|contributes|affected|affects|supported|supports|led|leads)'
 _SOURCE_SINCE_YEAR=re.compile(rf'\bsince\s+(?P<year>{_YEAR})'
     rf'(?=\s*(?:[,.;:]|$|\b{_CAUSAL_PREDICATE}\b)|\s+(?:we|they|it|the)\b)',re.I)
@@ -187,8 +190,8 @@ def mask_source_periods(text,proof,*,scope=False,periods=()):
     years={year for match in source_references
            for year in re.findall(_YEAR,match['years'])}
     years.update(value[:4] for value in dates)
+    source_windows = _opening_windows(source)
     if scope:
-        source_windows=_opening_windows(source)
         annual_years={p[-4:] for p in periods if re.fullmatch(rf'(?:FY)?{_YEAR}',p,re.I)}
         def annual_to_ended(match):
             for passage in source.split('[Separate literal source passage]'):
@@ -205,8 +208,8 @@ def mask_source_periods(text,proof,*,scope=False,periods=()):
             window=(cardinal_claim_text(match['count'].lower()),match['year'])
             return ' ' if sequence<=years & annual_years and window in source_windows else match[0]
         words=_ANNUAL_AND_OPENING.sub(annual_and_opening,words)
-        words=_OPENING_WINDOW.sub(lambda m:' ' if
-            (cardinal_claim_text(m['count'].lower()),m['year']) in source_windows else m[0],words)
+    words = _OPENING_WINDOW.sub(lambda m: ' ' if
+        (cardinal_claim_text(m['count'].lower()), m['year']) in source_windows else m[0], words)
     def year_ref(match):
         if not set(re.findall(_YEAR,match['years']))<=years:return match[0]
         start,end=match.span('years')
@@ -215,11 +218,19 @@ def mask_source_periods(text,proof,*,scope=False,periods=()):
     # Two unrelated year tokens or counts resembling years supply no pair.
     compared={match['pair'].casefold() for match in _PROVED_YEAR_COMPARISON.finditer(source)}
     words=_YEAR_COMPARISON.sub(lambda match:' ' if match[0].casefold() in compared else match[0],words)
+    comparisons = set()
+    for match in _COMPARED_YEARS.finditer(source):
+        preceding = re.split(r'[.!?;]\s+', source[:match.start()])[-1]
+        if _ENDED.search(preceding) or _OPENING_WINDOW.search(preceding) or _REFERENCE.search(preceding):
+            comparisons.add(listed_years(match))
+    words = _COMPARED_YEARS.sub(lambda m: ' ' if listed_years(m) in comparisons else m[0], words)
     since_years={match['year'] for match in _SOURCE_SINCE_YEAR.finditer(source)}
     words=_SOURCE_SINCE_YEAR.sub(lambda match:'since ' if match['year'] in since_years else match[0],words)
     proved_in_year={match['years'] for match in source_references
                     if match[0].casefold().startswith('in ') and re.fullmatch(_YEAR,match['years'])}
     proved_in_year.update(match['year'] for match in _SOURCE_IN_YEAR_BEFORE_PREDICATE.finditer(source))
+    if scope:
+        words = _DISCUSSION_YEAR.sub(lambda m: '' if m['year'] in proved_in_year else m[0], words)
     words=_SOURCE_IN_YEAR_BEFORE_PREDICATE.sub(lambda match:'in ' if
         match['year'] in proved_in_year else match[0],words)
     # Mask the complete leading range before the general reference rule can

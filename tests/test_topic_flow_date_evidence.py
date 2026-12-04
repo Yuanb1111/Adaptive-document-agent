@@ -6,6 +6,16 @@ from adaptive_document_agent.models import Observation, PresentationTopic, Prese
 from tests.test_brief_targeted_contract_v147 import geometry_alias_case
 
 
+def test_caption_expansion_uses_only_the_source_cells_verified_closing():
+    from adaptive_document_agent.validation.flow_date_notation import expand_bound_flow_captions
+    result, rows, _ = case()
+    literal = 'Fees — 9M2023 (unaudited): example; 9M2024: example.'
+    actual = expand_bound_flow_captions(literal, rows, result)
+    assert actual == 'Fees — nine months ended November 15, 2023 (unaudited): example; nine months ended November 15, 2024: example.'
+    rows[0].evidence[0].table_id = 'unrelated'
+    assert expand_bound_flow_captions(literal, rows, result).startswith('Fees — 9M2023 (unaudited):')
+
+
 def case():
     result, _ = geometry_alias_case()
     table = result.document.pages[0].tables[0]

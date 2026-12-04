@@ -111,6 +111,30 @@ def split_source_description(description, *, assessment_prose=False):
     return groups if all(len(group)<=700 for group in groups) else None
 
 
+def split_chart_driver_sentences(text, limit):
+    """Partition literal copy at attributed sentence starts, keeping dependent prose with its owner."""
+    if _AMBIGUOUS_QUOTING.search(text) or _AMBIGUOUS_ABBREVIATION.search(text):
+        return None
+    sentences = _SOURCE_SENTENCE_BOUNDARY.split(text)
+    if not _SOURCE_SENTENCE_START.match(sentences[0]):
+        return None
+    units = [sentences[0]]
+    for sentence in sentences[1:]:
+        if _SOURCE_SENTENCE_START.match(sentence):
+            units.append(sentence)
+        else:
+            units[-1] += ' ' + sentence
+    if any(len(unit) > limit or len(unit) < 10 for unit in units):
+        return None
+    chunks = [units[0]]
+    for unit in units[1:]:
+        if len(chunks[-1]) + len(unit) + 1 <= limit:
+            chunks[-1] += ' ' + unit
+        else:
+            chunks.append(unit)
+    return chunks if ' '.join(chunks) == text else None
+
+
 def split_overlong_source_descriptions(items):
     """Keep each source scope and proof on every resulting description."""
     if not isinstance(items,list):
@@ -425,7 +449,8 @@ def observation_context_labels(rows):
     return [label for label in labels if label]
 
 
-def reported_source_components(text,quotes,*,periods=(),labels=(),declared=(),source_pages=()):
+def reported_source_components(text,quotes,*,periods=(),labels=(),declared=(),source_pages=(),
+                               binding_feedback=None):
     """Separate source-owned qualitative context and exact method parameters.
 
     The caller must first bind every quote to its supplied original page. This
@@ -434,7 +459,12 @@ def reported_source_components(text,quotes,*,periods=(),labels=(),declared=(),so
     """
     periods=tuple(p for p in periods if p)
     sources=[normalize_quote(q.text) for q in quotes]
-    def qualitative_quote(words,proof=None,*,scope=''):
+    def remaining_quantity(words):
+        match = _QUANTITY.search(words)
+        if match:
+            return words[max(0, match.start()-24):match.end()+32].strip()
+
+    def unbound_quantity(words,proof=None,*,scope=''):
         # Literal source conditions are not measured levels. Product/category
         # compounds must also occur in a bound row label; never infer a new
         # category. Standalone worded counts/rates retain the quantity guard.
@@ -458,8 +488,8 @@ def reported_source_components(text,quotes,*,periods=(),labels=(),declared=(),so
         # The words "as a percentage of" introduce a denominator, without
         # stating any magnitude. Check the entire remaining claim as usual.
         words = _RATIO_DENOMINATOR.sub('as a share of', words)
-        if _QUANTITY.search(words):
-            return False
+        if residual := remaining_quantity(words):
+            return residual
         from adaptive_document_agent.services.source_duration_conditions import mask_worded_duration_conditions
         words=mask_worded_duration_conditions(words,source)
         labels_text=' '.join(labels).casefold()
@@ -474,7 +504,7 @@ def reported_source_components(text,quotes,*,periods=(),labels=(),declared=(),so
         # count claim. Keep explicit following counts (e.g. “one of two”) intact.
         cardinal_text=re.sub(r'\bone\s+of(?=\s+(?:the|these|those)\b)',
                              'a member of',words,flags=re.I)
-        return not _QUANTITY.search(cardinal_claim_text(cardinal_text))
+        return remaining_quantity(cardinal_claim_text(cardinal_text))
     from adaptive_document_agent.validation.claim_validator import _ALL_DIRECTIONAL_WORDS
     def scope_is_literal(scope_text,proof=None):
         if proof is not None:
@@ -501,9 +531,20 @@ def reported_source_components(text,quotes,*,periods=(),labels=(),declared=(),so
             known={year for period in periods for year in re.findall(r'(?:19|20)\d{2}',period)}
             return set(re.findall(r'(?:19|20)\d{2}',literal_scope))<=known
         scope = _RATIO_DENOMINATOR.sub('as a share of', scope)
+        # A source can name the measure as "growth of our revenue" while its
+        # scope label reads "Revenue growth". Bind that noun phrase only. A
+        # new direction, period, or magnitude cannot use this equivalence.
+        if proof:
+            noun = re.fullmatch(r'([a-z]+(?:[ -][a-z]+){0,3}) (growth|change)', scope.strip(), re.I)
+            if noun and not _QUANTITY.search(cardinal_claim_text(noun[1])) and not any(
+                    w in _ALL_DIRECTIONAL_WORDS for w in noun[1].lower().split()):
+                subject, measure = map(re.escape, noun.groups())
+                if re.search(rf'\b(?:{subject} {measure}|{measure} (?:of|in) (?:our |the )?{subject})\b',
+                             normalize_quote(proof), re.I):
+                    return True
         return not _QUANTITY.search(scope) and not any(re.search(
             r'\b'+re.escape(word)+r'\b',scope,re.I) for word in _ALL_DIRECTIONAL_WORDS)
-    matches=[m for m in _CLAUSE.finditer(text) if qualitative_quote(m['quote'])
+    matches=[m for m in _CLAUSE.finditer(text) if unbound_quantity(m['quote']) is None
              and scope_is_literal(m['scope'])
              and any(normalize_quote(m['quote']) in source for source in sources)]
     spans=[(m.start('clause'),m.end('clause'),m['clause']) for m in matches]
@@ -519,16 +560,27 @@ def reported_source_components(text,quotes,*,periods=(),labels=(),declared=(),so
         if description is not None:
             for period in sorted(set(periods),key=len,reverse=True):
                 description=re.sub(r'(?<!\w)'+re.escape(period)+r'(?!\w)',' ',description,flags=re.I)
-        if (statement is None or description is None or not qualitative_quote(description,item.proof_text,scope=item.scope)
-                or not scope_is_literal(re.sub(r'^(?:(?:For|In|During|Within)\s+)+','',
-                                               mask_cited_table_windows(item.scope.strip(), item.proof_quotes,
-                                                                        source_pages),flags=re.I),item.proof_text)
-                or not all(any(q.page==proof.page and normalize_quote(proof.text)
-                           in normalize_quote(q.text) for q in quotes) for proof in item.proof_quotes)):
+        residual = unbound_quantity(description,item.proof_text,scope=item.scope) if description is not None else None
+        scope_ok = scope_is_literal(re.sub(r'^(?:(?:For|In|During|Within)\s+)+','',
+            mask_cited_table_windows(item.scope.strip(),item.proof_quotes,source_pages), flags=re.I), item.proof_text)
+        proofs_ok = all(any(q.page == proof.page and normalize_quote(proof.text) in normalize_quote(q.text)
+                            for q in quotes) for proof in item.proof_quotes)
+        if statement is None or description is None or residual or not scope_ok or not proofs_ok:
+            if binding_feedback is not None:
+                problems = {}
+                if description is None or statement is None:
+                    problems['calendar_binding'] = 'Use the exact source-owned date or reporting label.'
+                if residual:
+                    problems['unbound_quantity_in_description'] = residual
+                if not scope_ok:
+                    problems['invalid_scope'] = 'Use a neutral topic or exact bound period labels.'
+                if not proofs_ok:
+                    problems['unbound_proof'] = 'Select complete literal passages from the cited page.'
+                binding_feedback[statement] = problems
             continue
         variants=[statement, bound_period_dates(legacy,periods)] if legacy else [statement]
         for variant in variants:
-            pattern=r'(?:^|(?<=[.!?])\s+)(?P<clause>'+re.escape(variant)+r')(?=\s|$)'
+            pattern=r'(?:^|(?<=\n)|(?<=[.!?])\s+)(?P<clause>'+re.escape(variant)+r')(?=\s|$)'
             spans.extend((m.start('clause'),m.end('clause'),statement) for m in re.finditer(pattern,text))
     spans=sorted(set(spans))
     if not spans:

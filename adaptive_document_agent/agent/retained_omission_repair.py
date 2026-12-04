@@ -113,6 +113,7 @@ def repair_retained_omission(gateway, result, review):
                                   'omission_replacement': proposal.model_dump(mode='json')}
     warning.message = json.dumps(updated, ensure_ascii=False)
     result.presentation_plan = candidate.presentation_plan
+    result.charts = candidate.charts
     result.executive_brief = candidate.executive_brief
     result.validation_warnings = candidate.validation_warnings
     result.presentation_export_trace = candidate.presentation_export_trace

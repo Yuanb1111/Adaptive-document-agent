@@ -21,7 +21,7 @@ def scope_dimensions(observation: Observation) -> dict[str, str]:
             if k not in _METADATA and str(v).strip()}
 
 
-def qualify_heading(title: str, observations: list[Observation]) -> str:
+def qualify_heading(title: str, observations: list[Observation], *, separator: str = ', ') -> str:
     """Append only qualifiers explicitly shared by every displayed observation."""
     if not observations:
         return title
@@ -31,11 +31,26 @@ def qualify_heading(title: str, observations: list[Observation]) -> str:
         common = {k: v for k, v in common.items()
                   if dimensions.get(k, "").casefold() == v.casefold()}
     missing = list(dict.fromkeys(v for v in common.values() if not _contains(title, v)))
-    return f"{title} ({', '.join(missing)})" if missing else title
+    return f"{title} ({separator.join(missing)})" if missing else title
 
 
 def qualified_metric_name(observation: Observation) -> str:
     return qualify_heading(display_metric_name(observation), [observation])
+
+
+def table_row_heading(title, rows, source_rows, *, separator=', '):
+    """Keep a physical section when duplicate metric rows in one table need it."""
+    heading = qualify_heading(title, rows, separator=separator)
+    owners = {(o.table_id, o.metric_original, o.dimensions.get('section')) for o in rows}
+    if len(owners) != 1:
+        return heading
+    table, metric, section = owners.pop()
+    if not table or not section or _contains(heading, section):
+        return heading
+    if any(o.table_id == table and o.metric_original == metric and
+           o.dimensions.get('section') not in (None, '', section) for o in source_rows):
+        return f'{heading} ({section})'
+    return heading
 
 
 def source_share_heading(title, observations, denominators):

@@ -14,6 +14,38 @@ from adaptive_document_agent.agent.summary_layout_repair import paginate_draft
 from tests.test_summary_compression_v145 import compression_fixture, DraftClient
 
 
+@pytest.mark.parametrize('omit_binding',[False,True])
+def test_targeted_group_rewrite_preserves_its_own_evidence_and_other_groups(omit_binding):
+    from types import SimpleNamespace
+    from adaptive_document_agent.agent.compact_summary import SummarySynthesisDraft
+    from adaptive_document_agent.agent.summary_group_compression import single_overflow_group, compress_overflow_group
+    from adaptive_document_agent.agent.summary_layout_feedback import layout_feedback
+    from adaptive_document_agent.agent.summary_theme_layout import pack_theme_pages
+    from adaptive_document_agent.agent.summary_writer_copy import address_only_copy
+    review, catalog, original = fixture()
+    draft = SummarySynthesisDraft.model_validate(original.model_dump(mode='json'))
+    pages = pack_theme_pages(expand_compact(draft,catalog,review))
+    feedback = layout_feedback(draft,pages,review,catalog)
+    i = single_overflow_group(draft,feedback,len(draft.pages))
+    assert i is not None and single_overflow_group(draft,feedback,len(draft.pages)+1) is None
+    items = address_only_copy(draft.pages[i].model_dump(mode='json')['items'])
+    for item in items:
+        item['display'] = dict(layout='paragraphs',break_after=[])
+    if omit_binding:
+        for item in items:
+            item['meaning_refs'] = []
+    def answer(messages,schema,**kwargs):
+        return schema(items=items)
+    arguments = SimpleNamespace(generate_structured=answer),draft,i,catalog,dict(layout_feedback=feedback)
+    if omit_binding:
+        with pytest.raises(SummaryDraftProtocolError,match='owning facts or selected meaning'):
+            compress_overflow_group(*arguments)
+    else:
+        updated = compress_overflow_group(*arguments)
+        assert updated.pages[:i]+updated.pages[i+1:] == draft.pages[:i]+draft.pages[i+1:]
+        assert not compression_binding_errors(updated,draft,catalog)
+
+
 def fixture():
     result, review, catalog, _, draft = compression_fixture()
     review.max_intro_slides = 2

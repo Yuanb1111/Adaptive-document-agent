@@ -43,3 +43,22 @@ def test_boundary_mask_does_not_authorize_a_measured_duration_or_numeric_copy():
     proof='Cases with an age of more than 2 years were assessed.'
     for text in ['The duration increased by two years.','The boundary is more than 2 years.']:
         assert mask_worded_duration_conditions(text,proof)==text
+
+
+def test_temporal_bands_and_opening_windows_keep_their_own_source():
+    from adaptive_document_agent.agent.source_context_periods import mask_source_periods
+    proof = 'Applications aged between one to two years were assessed in the first five months of 2025.'
+    label = 'Applications aged one to two years'
+    assert 'two' not in mask_worded_duration_conditions(label, proof)
+    wrong = 'Applications aged one to three years'
+    assert mask_worded_duration_conditions(wrong, proof) == wrong
+    assert 'five' not in mask_source_periods('during the first five months of 2025', proof)
+    assert 'five' in mask_source_periods('during the first five months of 2024', proof)
+
+
+def test_attributive_age_band_requires_same_source_population_boundaries_and_unit():
+    proof = 'We assessed applications aged between one and two years.'
+    assert mask_worded_duration_conditions('one-to-two-year applications', proof) == 'applications'
+    for phrase in ('one-to-two-year loans', 'one-to-two-month applications', 'two-to-one-year applications',
+                   'one-to-three-year applications', '1-to-2-year applications'):
+        assert mask_worded_duration_conditions(phrase, proof) == phrase

@@ -15,6 +15,31 @@ from tests.test_retained_analysis_v216 import gateway,verdict
 QUOTE='The decrease in deposits partially offset the increase in net current assets.'
 
 
+def test_driver_rejection_points_to_unsupported_quantity_in_the_specific_field():
+    from adaptive_document_agent.agent.reported_source_context import QualifiedSourceCopy, qualified_source_statement
+    item = QualifiedSourceCopy(scope='collection policy', description='Reports that three payments were received.',
+        quote=BriefQuote(page=2,text='The source discusses the timing of payments received.'))
+    statement = qualified_source_statement(item)
+    feedback = {}
+    text = 'Evaluate settlement timing. ' + statement
+    assert reported_source_components(text,[item.quote],declared=[item],binding_feedback=feedback) == (text, [])
+    assert set(feedback[statement]) == {'unbound_quantity_in_description'}
+    assert '3 payments' in feedback[statement]['unbound_quantity_in_description']
+
+
+def test_evidenced_driver_follows_an_unpunctuated_assurance_label():
+    from adaptive_document_agent.agent.reported_source_context import QualifiedSourceCopy, qualified_source_statement
+    from adaptive_document_agent.agent.retained_page_sources import RetainedPage, authored_message
+    proof = BriefQuote(page=2, text='The decrease reflected seasonal purchases.')
+    driver = QualifiedSourceCopy(scope='Inventories', description='Reported a seasonal purchasing effect.', quote=proof)
+    main = 'Assess inventory turnover. FY2024 (unaudited)'
+    page = RetainedPage(title='Inventories', message=main, source_context=[driver])
+    wire = authored_message(page, ['FY2024'])
+    assert reported_source_components(wire, [proof], periods=['FY2024'], declared=[driver]) == (
+        main, [qualified_source_statement(driver)])
+    assert not reported_source_components(wire, [], periods=['FY2024'], declared=[driver])[1]
+
+
 @pytest.mark.parametrize('description,expected', [
     ('The research team saw no significant sampling issue.', 'the research team saw no significant sampling issue.'),
     ('An assessor found a potential bias.', 'an assessor found a potential bias.'),
@@ -670,3 +695,12 @@ def test_ratio_denominator_label_does_not_authorize_a_numeric_claim(magnitude):
     statement = qualified_source_statement(item)
     _, accepted = reported_source_components('Assess demand. ' + statement, [quote], declared=[item])
     assert (statement in accepted) == (not magnitude)
+def test_owned_discussion_year_and_compared_year_list_preserve_number_guards():
+    from adaptive_document_agent.agent.source_context_periods import mask_source_periods
+    scope = '2022 service delivery discussion'
+    assert '2022' not in mask_source_periods(scope, 'Delivery costs rose in 2022, mainly due to freight.', scope=True)
+    assert '2022' in mask_source_periods(scope, 'We made 2022 deliveries.', scope=True)
+    wording = 'Demand slowed compared with 2021 and 2022, as capacity grew.'
+    proof = 'The change slowed in the nine months ended September 30, 2023, as compared to 2021 and 2022, primarily due to capacity.'
+    assert '2021' not in mask_source_periods(wording, proof)
+    assert '2021' in mask_source_periods(wording, 'Capacity was 2021 and 2022 units.')

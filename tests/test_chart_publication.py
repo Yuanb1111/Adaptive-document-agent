@@ -53,3 +53,15 @@ def test_reader_balance_binds_only_one_dated_amount_and_its_actual_assurance():
     exact = 'Check collections. Trade receivables — 2024-06-30: USD 90 thousand.'
     assert reader_balance(exact,[o],source) == 'Check collections. Trade receivables — USD 90 thousand as of June 30, 2024.'
     assert reader_balance(exact.replace('90', '91'),[o],source) == exact.replace('90', '91')
+
+
+def test_balance_after_another_columns_assurance_preserves_both_dates():
+    earlier = observation('A','2023-12-31','90')
+    latest = observation('B','2024-10-31','30')
+    latest.audited_status = 'unaudited'
+    earlier.audited_status = 'unknown'
+    source = [dict(id=earlier.id,amount_literal='USD 90 thousand')]
+    text = 'Monitor collections. 2024-10-31 (unaudited) Trade receivables — 2023-12-31: USD 90 thousand.'
+    expected = 'Monitor collections. 2024-10-31 (unaudited). Trade receivables — USD 90 thousand as of December 31, 2023.'
+    assert reader_balance(text,[earlier,latest],source) == expected
+    assert reader_balance(text,[earlier],source) == text

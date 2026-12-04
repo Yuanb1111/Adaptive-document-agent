@@ -58,6 +58,30 @@ def test_correction_retains_only_edits_grounded_in_their_own_packet():
     assert list(edits) == ['one']
 
 
+def test_context_correction_recovers_only_the_overlong_description():
+    import json
+    from types import SimpleNamespace
+    from adaptive_document_agent.agent.chart_decision_context import edit_chart_context
+    from adaptive_document_agent.services.llm.exceptions import LLMStructuredOutputError
+    source = {'p': BriefQuote(page=2,text='Management reports slower collection and qualifies its assessment.')}
+    original = dict(heading='Collection', decision='Monitor collections and allowances.',
+        drivers=[dict(scope='Collection',description='Management reports ' + 'slower collection ' * 40,
+                      passages=['p'])])
+    def generate(messages,schema,**kwargs):
+        if schema.__name__ == 'ChartDecisionContextEdits':
+            usage = SimpleNamespace(finish_reason='stop',model_dump=lambda **kwargs:{})
+            response = SimpleNamespace(text=json.dumps(dict(f=original)),usage=usage,attempts=[])
+            raise LLMStructuredOutputError('Bounded response failed schema validation', response=response)
+        assert schema.__name__ == 'ExhibitDriverDescriptions' and list(schema.model_fields) == ['edit_1']
+        return schema(edit_1='Reports slower collection and qualifies the assessment.')
+    edits = edit_chart_context(SimpleNamespace(generate_structured=generate),{'f':'Preserve qualifications.'},
+        {'f':dict(chart=[],displayed_interim='',source_pages=[2],issue='Check the explanation.')},
+        {'f':dict(passages=['p'])},{},source,[])
+    assert edits['f'].heading == original['heading'] and edits['f'].decision == original['decision']
+    assert edits['f'].drivers[0].passages == ['p']
+    assert edits['f'].drivers[0].description == 'Reports slower collection and qualifies the assessment.'
+
+
 def test_second_window_requires_an_original_cross_reference_and_its_own_full_literal():
     from adaptive_document_agent.agent.chart_decision_context import bind_comparison_scope
     from adaptive_document_agent.agent.reported_source_context import QualifiedSourceCopy

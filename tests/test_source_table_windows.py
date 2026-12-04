@@ -29,6 +29,11 @@ def test_adjacent_physical_headers_bind_the_exact_column_window_only():
     page = SimpleNamespace(page_number=1, text=header + '\n\n' + years, tables=[table])
     quotes = [BriefQuote(page=1, text=t.strip()) for t in [header, years]]
     valid = 'from the year ended December 31, 2024 to the five months ended May 31, 2025'
+    compact = 'from FY2022 to FY2024 and 5M2025'
+    assert not any(c.isdigit() for c in mask_cited_table_windows(compact, quotes, [page]))
+    for unsupported in ('FY2025', '6M2025', '5M2022', 'FY2024E', 'FY2021'):
+        assert mask_cited_table_windows(unsupported, quotes, [page]) == unsupported
+    assert mask_cited_table_windows(compact, quotes[1:], [page]) == compact
     assert not any(c.isdigit() for c in mask_cited_table_windows(valid, quotes, [page]))
     combined = BriefQuote(page=1, text=header.strip() + '\n\n' + years + '\n(unaudited)')
     assert not any(c.isdigit() for c in mask_cited_table_windows(valid, [combined], [page]))

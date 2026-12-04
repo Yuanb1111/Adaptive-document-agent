@@ -407,6 +407,9 @@ def linked_decision_brief(gateway,result,payload,excerpts,topics,exhibits,*,canc
             if len(feedback) != 1:
                 break
             history = review_history[next(iter(feedback))]
-            if len(history) < 3 or history[-1] in history[:-1]:
+            # A complete recheck can reject a different, previously accepted
+            # finding for the first time. It has had no targeted correction
+            # for that objection. The overall six-attempt cap still applies.
+            if len(history) == 2 or history[-1] in history[:-1]:
                 break
     raise ValueError('Linked investment conclusions did not pass source and decision review: '+str(feedback))

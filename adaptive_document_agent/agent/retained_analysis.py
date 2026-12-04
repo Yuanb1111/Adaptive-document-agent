@@ -580,12 +580,21 @@ def compile_retained_analysis(result):
         observations = [o for o in result.observations if o.id in ids]
         if record.get('chart_interpretation') and decision.page:
             from .chart_publication import reader_copy
-            copy,reported=reader_copy(copy,reported,decision.page.source_context,observations,context['source_rows'])
+            copy,reported=reader_copy(copy,reported,decision.page.source_context,observations,
+                                      context['source_rows'],result=result)
         reason = copy if decision.page else decision.reason
         # Exact provenance only. Prefer one complete existing visual; otherwise
         # native observation rendering retains all inputs on the same page.
         charts = [c for c in result.charts
                   if set([*c.observation_ids, *c.total_observation_ids]) == primary]
+        if charts and decision.page and record.get('chart_interpretation'):
+            from .reported_period_exhibit import reported_period_exhibit
+            display = reported_period_exhibit(result, charts[0], decision.page.companion_ids,
+                                               context['source_rows'])
+            if display.id != charts[0].id:
+                if not any(c.id == display.id for c in result.charts):
+                    result.charts.append(display)
+                charts = [display]
         chart_ids = [charts[0].id] if charts else []
         from adaptive_document_agent.services.source_citations import evidence_pages
         pages = evidence_pages(insight, observations, document=result.document)

@@ -138,6 +138,16 @@ def repair_rejected_parts(gateway, result, blocks, parts, response, previous,
             if not errors:
                 order = {b.id: i for i, b in enumerate(blocks)}
                 return sorted(combined, key=lambda p: (order[p.block_id], p.start_line))
+            gaps = missing_ranges(current['line_coverage'])
+            if not targeted_attempt and gaps and set(errors) <= _COVERAGE:
+                # The replacement provided valid evidence but left some of the
+                # requested lines unread. Use the remaining targeted read for
+                # just those lines and keep every validated span immutable.
+                retained = combined
+                ranges = gaps
+                current = {'ranges': gaps, 'previous_errors': list(errors)}
+                record['coverage_retry'] = current
+                continue
             feedback = _layout_feedback(additions, result)
             if (targeted_attempt or not set(errors) <= _LAYOUT_ERRORS or not feedback
                     or any(len(' '.join(p.source_text.split())) > 180 for p in additions

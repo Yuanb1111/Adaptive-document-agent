@@ -116,6 +116,7 @@ def refine_retained_budget(gateway, result, *, progress=None):
         requirements=result.profile.report_requirements.model_dump(mode='json'),
         native_chart_slide_numbers_outside_candidates=sorted(chart_numbers - candidate_numbers),
         candidates=[dict(insight_id=s.insight_ids[0], title=s.title, message=s.message,
+            qualifications=[bullet for bullet in s.bullets if bullet != s.message],
             physical_slides=len(trace[s.id]), physical_slide_numbers=sorted(trace[s.id]),
             native_chart_pages=len(chart_numbers & trace[s.id]),
             native_chart_slide_numbers=sorted(chart_numbers & trace[s.id]), source_pages=s.source_pages,
@@ -151,6 +152,9 @@ def refine_retained_budget(gateway, result, *, progress=None):
         'well-supported topics can fit. Use measured_chart_options to see which combinations fit at '
         'the highest chart count before judging their incremental value against the original sources. '
         'Retain at least minimum_feasible_chart_pages across the complete deck. '
+        'Read the candidates’ actual qualifications. Check whether dropping the sole material '
+        'counterexample would make a retained decision one-sided. When several exhibits address the '
+        'same decision, explain what each adds relative to that counterevidence. '
         'A brief mention is not equivalent to showing a complete dated series. A physically possible '
         'combination is not necessarily editorially appropriate. Respect every hard slide cap and its stated '
         'scope. Count distinct physical slide numbers; a continuation may have no chart and a page '

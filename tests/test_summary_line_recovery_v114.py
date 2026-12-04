@@ -51,6 +51,23 @@ def assert_complete(result, blocks, outcome):
     return review
 
 
+@pytest.mark.parametrize('split_at_blank', [False, True])
+def test_missing_read_can_keep_a_blank_inside_an_unassigned_passage(split_at_blank):
+    result, blocks, _, part = fixture()
+    lines = blocks[0].text.splitlines()
+    accepted = [part(1, 1, 'heading'), part(7, 7, 'layout')]
+    additions = [part(3, 3, 'content', lines[2], 3), part(5, 5, 'content', lines[4], 5)]
+    if not split_at_blank:
+        additions[0]['end_line'] = 5
+        additions[0]['facts'].extend(additions[1]['facts'])
+        additions = additions[:1]
+    outcome = _read_batch(Responses([accepted, accepted, additions]), result, blocks, Event())
+    assert_complete(result, blocks, outcome)
+    assert outcome.audit['missing_range_read']['missing_ranges'] == [
+        dict(block_id=blocks[0].id, start_line=3, end_line=5)]
+    assert ''.join(p.source_text for p in sorted(outcome.parts, key=lambda p: p.start_line)) == blocks[0].text
+
+
 def test_blank_gaps_and_duplicate_layout_need_no_model_retry():
     result, blocks, rows, _ = fixture()
     before = deepcopy(rows)

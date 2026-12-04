@@ -13,6 +13,7 @@ _END = r'(?:[A-Za-z]+ \d{1,2}|\d{1,2} [A-Za-z]+)'
 _HEADING = rf'(?:(?P<duration>{_DURATION}) ended|as (?:at|of)) (?P<end>{_END})'
 _YEAR_LIST = rf'(?P<more>(?:\s*(?:,\s*(?:and\s+)?|\band\s+){_YEAR}\b)+)(?=\s*(?:[;:.)]|$))'
 _WINDOW = re.compile(rf'\b{_HEADING},? (?P<year>{_YEAR})\b(?:{_YEAR_LIST})?', re.I)
+_COMPACT_WINDOW = re.compile(rf'\b(?P<kind>FY|(?:1[0-2]|[1-9])M)(?P<year>{_YEAR})\b', re.I)
 _DATE = rf'(?:{_END},? {_YEAR}|{_YEAR}-\d{{2}}-\d{{2}})'
 _DATED_COMPARISON = re.compile(rf'\bfrom (?P<start>{_DATE}) to (?P<end>{_DATE})(?![\w-])', re.I)
 
@@ -94,7 +95,7 @@ def _separate_annual_header(header, year_line, following, raw, periods):
 
 def mask_cited_table_windows(text, quotes, pages):
     """Mask only complete periods for which the driver cites both adjacent header tiers."""
-    if not pages or not (_WINDOW.search(text) or _DATED_COMPARISON.search(text)):
+    if not pages or not (_WINDOW.search(text) or _DATED_COMPARISON.search(text) or _COMPACT_WINDOW.search(text)):
         return text
     windows = set()
     for number in {q.page for q in quotes}:
@@ -144,4 +145,10 @@ def mask_cited_table_windows(text, quotes, pages):
             if len(dates) != 1 or ('as_of', dates.pop()) not in windows:
                 return match[0]
         return ' '
-    return _DATED_COMPARISON.sub(mask_balance_comparison, _WINDOW.sub(mask, text))
+    def mask_compact_window(match):
+        ends = {date for kind, date in windows
+                if kind == match['kind'].upper() and date[:4] == match['year']}
+        return ' ' if len(ends) == 1 else match[0]
+
+    return _COMPACT_WINDOW.sub(mask_compact_window,
+        _DATED_COMPARISON.sub(mask_balance_comparison, _WINDOW.sub(mask, text)))

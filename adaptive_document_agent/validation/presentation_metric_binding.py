@@ -19,6 +19,18 @@ def mask_metric_labels(text: str, aliases: dict[str, list[str]]) -> str:
     return ''.join(masked)
 
 
+_INCOMPLETE_NET = re.compile(r'\bnet\s+(?:declined|decreased|increased|rose|fell|grew|widened|narrowed)\b', re.I)
+
+
+def has_incomplete_net_movement(text, aliases):
+    """Only an originally adjacent predicate outside a bound label is incomplete."""
+    matches = list(_INCOMPLETE_NET.finditer(text))
+    if not matches:
+        return False
+    masked = mask_metric_labels(text, aliases)
+    return any(masked[m.start():m.end()] == m[0] for m in matches)
+
+
 def qualified_source_aliases(observations) -> set[str]:
     """Join retained heading/row text without inventing a semantic name."""
     labels = set()

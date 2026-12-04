@@ -85,3 +85,27 @@ def test_disjoint_excerpt_requests_preserve_original_line_numbers_and_all_select
     assert payload[0]['lines'] == [[2, '\n'], [5, '– 1 –']]
     assert payload[0]['allowed_ranges'] == [dict(start_line=n, end_line=n) for n in (2, 5)]
     assert 'Old full source' not in str(messages)
+
+
+def test_unknown_id_in_full_reread_does_not_replace_an_earlier_owned_source():
+    result, blocks, rows, _, corrected = scope_fixture()
+    unbound = deepcopy(rows)
+    unbound[0]['block_id'] = 'unverified-identifier'
+    client = Responses([rows, unbound, corrected])
+    outcome = _read_batch(client, result, blocks, Event())
+    assert_complete(result, blocks, outcome)
+    assert len(client.calls) == 3
+    assert outcome.audit['attempts'][1]['repair_source_attempt'] == 1
+    assert outcome.parts[-2].facts[0].text == rows[1]['facts'][0]['text']
+    assert all(p.block_id == blocks[0].id for p in outcome.parts)
+
+
+def test_partial_targeted_read_uses_last_attempt_only_for_unread_lines():
+    result, blocks, rows, _, corrected = scope_fixture()
+    client = Responses([rows, rows, corrected[:1], corrected[2:]])
+    outcome = _read_batch(client, result, blocks, Event())
+    assert_complete(result, blocks, outcome)
+    assert len(client.calls) == 4
+    retry = outcome.audit['rejected_part_read']['coverage_retry']
+    assert retry['ranges'] == [dict(block_id=blocks[0].id, start_line=3, end_line=3)]
+    assert outcome.parts[-2].facts[0].text == rows[1]['facts'][0]['text']

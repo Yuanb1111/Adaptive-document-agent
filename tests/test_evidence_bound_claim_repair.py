@@ -79,6 +79,15 @@ def test_repeated_metric_word_is_cleaned_only_for_display():
     assert item.metric_original == 'Gross profit margin margin'
 
 
+def test_net_predicate_must_be_adjacent_in_original_copy_and_outside_the_label():
+    from adaptive_document_agent.validation.presentation_metric_binding import has_incomplete_net_movement
+    labels = {'cash':['Cash used in operations'], 'debt':['Debt, net']}
+    full = 'Net cash used in operations decreased.'
+    assert not has_incomplete_net_movement(full, labels)
+    assert not has_incomplete_net_movement('Debt, net increased.', labels)
+    assert has_incomplete_net_movement(full + ' Net fell.', labels)
+
+
 def test_reported_period_loss_binds_net_loss_direction_separately_from_margin():
     assert 'net loss' in extract_metric_aliases('Loss for the year/period')
     groups = [observations('Gross profit', [88.08, 98.22, 124.84], 'currency'),

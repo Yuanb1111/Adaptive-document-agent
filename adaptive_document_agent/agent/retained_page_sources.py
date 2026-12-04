@@ -437,6 +437,10 @@ def bound_authored_context(result, plan):
             visible, parts = reader_copy(message, paragraphs, decision.page.source_context,
                 rows, context['source_rows'])
             bound[decision.insight_id].append((title, visible, ids, parts))
+            from adaptive_document_agent.validation.flow_date_notation import expand_bound_flow_captions
+            expanded = expand_bound_flow_captions(visible, rows, result)
+            if expanded != visible:
+                bound[decision.insight_id].append((title, expanded, ids, parts))
             # Recognize only the earlier exact rendering of these same bound cells
             # when reopening an existing plan. New publication uses amount first.
             previous = reader_balance(reader_periods(message, decision.page.source_context),
@@ -551,7 +555,10 @@ def authored_message(page,periods):
     for item in page.source_context:
         statement=bound_period_dates(qualified_source_statement(item),periods)
         if statement not in copy:
-            copy+=' '+statement
+            # A label can end in a unit or assurance marker. Keep its original
+            # text and start the separately evidenced statement on its own line.
+            separator = ' ' if copy.endswith(('.', '!', '?')) else '\n'
+            copy += separator + statement
     return copy
 
 
@@ -564,6 +571,12 @@ def authored_visible_copy(page,periods):
     scopes=source_context_scope_prefixes(page.source_context,periods)
     statements=[statement for statement in scopes if statement not in message]
     return ' '.join([message,*source_context_paragraphs(statements,scope_prefixes=scopes)])
+
+
+class SourceContextBindingError(ValueError):
+    def __init__(self, message, declarations):
+        super().__init__(message)
+        self.declarations = declarations
 
 
 def page_bindings(page, insight, primary, context, result, *, _copy_errors=None,
@@ -597,23 +610,26 @@ def page_bindings(page, insight, primary, context, result, *, _copy_errors=None,
         raise ValueError(f'{insight.id}: complete authored copy exceeds the {limit}-character page limit')
     full_copy=copy
     from .reported_source_context import reported_source_components,observation_context_labels
+    feedback = {}
     copy,reported=reported_source_components(copy,page.all_context_evidence,periods=[*periods,*context_dates],
-        labels=observation_context_labels(obs),declared=page.source_context,source_pages=result.document.pages)
+        labels=observation_context_labels(obs),declared=page.source_context,source_pages=result.document.pages,
+        binding_feedback=feedback)
     rejected = []
-    for item in page.source_context:
+    for index, item in enumerate(page.source_context):
         statement=bound_period_dates(qualified_source_statement(item),[*periods,*context_dates])
         if statement not in reported:
             from .source_context_periods import scope_period_feedback, source_date_feedback
             scope_hint=scope_period_feedback(item.scope,[*periods,*context_dates])
-            rejected.append(dict(scope=item.scope, description=item.description,
+            rejected.append(dict(index=index, scope=item.scope, description=item.description,
                 pages=sorted({q.page for q in item.proof_quotes}), scope_hint=scope_hint,
-                date_hint=source_date_feedback(item.scope, item.description, [*periods, *context_dates])))
+                date_hint=source_date_feedback(item.scope, item.description, [*periods, *context_dates]),
+                **feedback.get(statement, {})))
     if rejected:
-        raise ValueError(f'{insight.id}: source_context must be a non-quantitative source '
+        raise SourceContextBindingError(f'{insight.id}: source_context must be a non-quantitative source '
             'explanation with its exact bound period labels, original proof and no numerical '
             'claim or directional scope predicate. Keep measured cutoffs and counts in the proof. '
             'Use the literal topic in scope if the comparison dates already appear in the description. '
-            f'Scope binding feedback for the rejected declarations: {rejected}')
+            f'Scope binding feedback for the rejected declarations: {rejected}', rejected)
     for field, text in [('title', title), ('message', copy)]:
         diagnostics = []
         checked = _mask_proved_horizons(text, (q.text for q in page.context_evidence)) if field == 'message' else text
@@ -667,8 +683,10 @@ class RejectedPageAttempt(BaseModel):
 
 class AuthoredPageErrors(ValueError):
     def __init__(self, by_insight: dict[str, list[str]], *,
-                 rejected_attempts: dict[str, list[RejectedPageAttempt]] | None = None):
+                 rejected_attempts: dict[str, list[RejectedPageAttempt]] | None = None,
+                 source_context_errors=None):
         self.by_insight = by_insight
+        self.source_context_errors = source_context_errors or {}
         self.rejected_attempts = rejected_attempts or {}
         super().__init__('\n'.join(f'{iid}: {issue}' for iid, issues in by_insight.items() for issue in issues))
 
@@ -679,6 +697,7 @@ def validate_authored_pages(selection, context, result, *, direction_spans=None)
     from .retained_analysis import findings
     linked = findings(result, allow_new_copy=True)
     failures = {}
+    source_context_errors = {}
     for decision in selection.decisions:
         if decision.decision != 'include':
             continue
@@ -689,6 +708,8 @@ def validate_authored_pages(selection, context, result, *, direction_spans=None)
                 _copy_errors=copy_errors,with_source_context=True)
         except ValueError as exc:
             failures[insight.id] = [str(exc).removeprefix(f'{insight.id}: ')]
+            if isinstance(exc, SourceContextBindingError):
+                source_context_errors[insight.id] = exc.declarations
             continue
         probe = PresentationSlide(id=insight.id, slide_type='analysis', title=title, message=copy,
                                   observation_ids=sorted(ids),
@@ -734,7 +755,7 @@ def validate_authored_pages(selection, context, result, *, direction_spans=None)
                             'comparison endpoints in the title itself. Dates in the message do not '
                             'supply a missing title endpoint.')
     if failures:
-        raise AuthoredPageErrors(failures)
+        raise AuthoredPageErrors(failures, source_context_errors=source_context_errors)
 
 
 def writer_context(context):

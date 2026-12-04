@@ -6,6 +6,21 @@ from adaptive_document_agent.models import AnalysisResult, AnalysisTask, Documen
 from adaptive_document_agent.ui.charts import chart_rows, render_chart
 
 
+def test_report_outline_restores_compact_ids_and_renders_each_section_finding_once():
+    from types import SimpleNamespace
+    profile = DocumentProfile(document_type='Review', document_purpose='Review results')
+    findings = [Insight(id='source_'+name, title=name, narrative='Observed '+name, kind='reported_fact')
+                for name in ('first','second')]
+    def reply(messages,schema,**kwargs):
+        assert '"id":"f1"' in messages[-1]['content'] and '"id":"f2"' in messages[-1]['content']
+        return schema(sections=[dict(title='Findings',purpose='Compare results.',
+            insight_ids=['f2','f1','source_second','unknown','f1'])])
+    plan = DynamicReportPlanner(SimpleNamespace(generate_structured=reply)).plan(profile,findings)
+    assert plan.sections[0].insight_ids == ['source_second','source_first']
+    plan.sections[0].insight_ids.append('source_second')  # Previously saved outline.
+    assert ReportGenerator().generate(profile,plan,findings,[]).count('Observed second') == 1
+
+
 def test_dynamic_report_preserves_fact_type_and_pages() -> None:
     evidence = [SourceEvidence(page=3, text="120", extraction_method="digital_table", confidence=0.9)]
     insight = Insight(id="i", title="Revenue Growth", narrative="Revenue increased by 20%.", kind="calculated_result", evidence=evidence, confidence=0.9)
