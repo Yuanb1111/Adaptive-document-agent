@@ -139,3 +139,29 @@ def test_one_rewritten_claim_can_be_repaired_after_an_intervening_different_find
     assert reading.plan_audits[-1]['introduction_recovery_budget']['reason'] == 'isolated_recurring_meaning'
     assert not rejected(3, 0, 'Still unsupported')
     assert not reading.audience_selection
+
+
+def test_last_unsupported_claim_can_get_one_targeted_edit_after_another_claim_is_fixed():
+    from adaptive_document_agent.agent.introduction_recovery import IntroductionRepairBudget
+    from adaptive_document_agent.agent.introduction_audience_review import IntroductionAudienceReview
+    _, reading, _ = fixture(3)
+    budget = IntroductionRepairBudget()
+
+    def rejected(attempt, claim, other_defect):
+        values = [dict(part_id=part.id, required_meanings=[dict(meaning=text)])
+                  for part, text in zip(reading.parts, (claim, 'Two independent disclosures.'))]
+        findings = [dict(kind='meaning', issue_type=issue, part_id=row['part_id'],
+                         meaning_id=row['part_id'] + ':meaning-1',
+                         current_meaning=row['required_meanings'][0]['meaning'],
+                         source_quote=part.source_text, reason='Correct this assertion.')
+                    for row, part, issue in zip(values, reading.parts, ('unsupported_assertion', 'atomicity'))]
+        verdict = IntroductionAudienceReview(accepted=False, reason='The quantity needs a narrower scope.',
+                                             findings=findings if other_defect else findings[:1])
+        return budget.allow_repair(values, verdict, reading, attempt=attempt)
+
+    assert rejected(0, 'Both actions have the reported amount.', False)
+    assert rejected(1, 'The actions share the quantity.', True)
+    assert rejected(2, 'The revised actions still share a figure.', False)
+    assert budget.repair_recurring_meaning
+    assert not rejected(3, 'A further inaccurate reading.', False)
+    assert not reading.audience_selection

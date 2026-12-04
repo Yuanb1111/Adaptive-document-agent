@@ -2,12 +2,73 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from pydantic import ValidationError
 
 from adaptive_document_agent.agent.chart_interpretation import (
-    ChartInterpretation, DRAFT_CODE, InterpretedExhibits, exhibit_assurance, proof_aliases,
-    repair_interpretations, saved_draft,
+    ChartInterpretation, DRAFT_CODE, ExhibitCopy, InterpretedExhibits, exhibit_assurance, proof_aliases,
+    repair_interpretations, saved_draft, write_selected_exhibits,
 )
 from adaptive_document_agent.models.executive_brief import BriefQuote
+
+
+def test_source_date_feedback_distinguishes_fiscal_years_from_exact_cited_dates():
+    from adaptive_document_agent.agent.source_context_periods import source_date_feedback
+    text = 'Reports a change from June 30, 2024 to June 30, 2025.'
+    periods = ['FY2024', 'FY2025', '2024-06-30']
+    assert source_date_feedback('Reported trend', text, periods)['unbound_calendar_dates'] == ['2025-06-30']
+    assert source_date_feedback('Reported trend', text, [*periods, '2025-06-30']) is None
+
+
+def test_exhibit_overflow_preserves_all_standalone_and_driver_proof():
+    refs = [f'p{i}.1' for i in range(10)]
+    driver = dict(scope='Sales', description='Demand affected sales.', passages=refs[-2:])
+    values = dict(judgment='Review demand.', qualification='Timing can vary.', passages=refs, drivers=[driver])
+    exhibit = ExhibitCopy.model_validate(values)
+    assert exhibit.passages == refs[:8]
+    assert exhibit.drivers[0].passages == refs[-2:]
+    assert values['passages'] == refs
+    assert ExhibitCopy.model_validate({**values, 'passages': refs[-2:]}).passages == refs[-2:]
+    all_nested = ExhibitCopy.model_validate({**values, 'drivers': [{**driver, 'passages': refs}]})
+    assert all_nested.passages == refs[:1]
+    assert all_nested.drivers[0].passages == refs
+    with pytest.raises(ValidationError, match='passages'):
+        ExhibitCopy.model_validate({**values, 'drivers': [{**driver, 'passages': refs[-1:]}]})
+    with pytest.raises(ValidationError, match='description'):
+        ExhibitCopy.model_validate({**values, 'drivers': [{**driver, 'description': ''}]})
+
+
+@pytest.mark.parametrize('invalid_source', [False, True])
+def test_overlong_driver_repair_changes_only_its_description(invalid_source):
+    from adaptive_document_agent.services.llm.exceptions import LLMStructuredOutputError
+    driver = dict(scope='Prior year', description='Original complete source explanation. ' * 20,
+                  passages=[] if invalid_source else ['p2.1'])
+    page = dict(judgment='Review cash demand.', qualification='The timing varies.', passages=['p1.1'])
+    raw = dict(f2={**page, 'drivers': [driver]}, f1=page)
+    operations = []
+
+    def generate(messages, schema, **kwargs):
+        operations.append(schema.__name__)
+        if schema.__name__ == 'SelectedExhibitCopy':
+            usage = SimpleNamespace(finish_reason='stop', model_dump=lambda **kw: {})
+            response = SimpleNamespace(text=json.dumps(raw), usage=usage, attempts=[])
+            raise LLMStructuredOutputError('Schema validation failed', response=response)
+        assert list(schema.model_fields) == ['edit_1']
+        assert messages[0]['content'] == 'Complete original source packet'
+        assert 'p2.1' in messages[-1]['content']
+        return schema(edit_1='Reported seasonal cash needs.')
+
+    args = (SimpleNamespace(generate_structured=generate), [dict(role='user', content='Complete original source packet')],
+            ['f1', 'f2'], {'f3': 'Covered elsewhere.'})
+    if invalid_source:
+        with pytest.raises(LLMStructuredOutputError):
+            write_selected_exhibits(*args)
+        assert operations == ['SelectedExhibitCopy']
+    else:
+        authored = write_selected_exhibits(*args)
+        assert operations == ['SelectedExhibitCopy', 'ExhibitDriverDescriptions']
+        assert [p.finding for p in authored.pages] == ['f1', 'f2']
+        assert authored.pages[0].model_dump(exclude={'finding', 'drivers'}) == page
+        assert authored.pages[1].drivers[0].model_dump() == {**driver, 'description': 'Reported seasonal cash needs.'}
 
 
 def test_selected_calculation_requires_the_original_task_complete_input_series_and_recomputed_value():
@@ -33,16 +94,19 @@ def test_correction_preserves_other_exhibits_and_the_complete_literal_proof():
         return ChartInterpretation(finding=ref, judgment='Cash conversion matters for funding.',
                                    qualification='Seasonality limits the comparison.', passages=[proof])
 
-    original = InterpretedExhibits(pages=[page('f1', 'a'), page('f2', 'b')], omissions={'f3': 'Redundant.'})
+    second = page('f2', 'b').model_dump()
+    second['drivers'] = [dict(scope='Collections', description='The source attributes the change to timing.',
+                              passages=['remote'])]
+    original = InterpretedExhibits(pages=[page('f1', 'a'), second], omissions={'f3': 'Redundant.'})
     proofs = {key: BriefQuote(page=n, text=text) for key, n, text in
               [('a', 1, 'Original first disclosure.'), ('b', 10, 'Original second disclosure.'),
-               ('c', 12, 'Supporting remote disclosure.')]}
+               ('c', 12, 'Supporting nearby disclosure.'), ('remote', 250, 'Original driver disclosure.')]}
     catalog = {'f1': {'source_pages': [1]}, 'f2': {'source_pages': [11]}}
     corrected = page('f2', 'c').model_copy(update={'judgment': 'Funding depends on collections.'})
     def author(messages, schema, **kwargs):
         packet = json.loads(messages[-1]['content'].split('\n', 1)[1].rsplit('\n', 1)[0])
         assert set(packet['owners']) == {'f2'}
-        assert packet['original_passages'] == {'b': proofs['b'].text, 'c': proofs['c'].text}
+        assert packet['original_passages'] == {key: proofs[key].text for key in ('b', 'c', 'remote')}
         return schema(pages=[corrected])
 
     args = (original, {'f2': 'Explain working capital.'}, catalog, proofs, [], 'Use the verified exhibit.')

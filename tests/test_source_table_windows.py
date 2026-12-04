@@ -4,6 +4,22 @@ from adaptive_document_agent.agent.source_table_windows import mask_cited_table_
 from adaptive_document_agent.models.executive_brief import BriefQuote
 
 
+def test_as_of_comparison_uses_both_cited_headings_and_correct_month_in_each_column():
+    header = '          As of December 31,                As of\n                                            February 28,'
+    years = '      2023        2024        2025              2026'
+    table = SimpleNamespace(raw_header_lines=[*header.splitlines(), years],
+                            column_periods=[None, '2023-12-31', '2024-12-31', '2025-12-31', '2026-02-28'])
+    page = SimpleNamespace(page_number=1, text=header+'\n'+years, tables=[table])
+    proof = [BriefQuote(page=1, text=page.text)]
+    valid = 'The balance changed from December 31, 2025 to February 28, 2026.'
+    assert mask_cited_table_windows(valid, proof, [page]) == 'The balance changed  .'
+    wrong = valid.replace('February 28', 'December 31')
+    assert mask_cited_table_windows(wrong, proof, [page]) == wrong
+    assert mask_cited_table_windows(valid, [BriefQuote(page=1, text=years)], [page]) == valid
+    table.column_periods[-1] = '2026-01-28'
+    assert mask_cited_table_windows(valid, proof, [page]) == valid
+
+
 def test_adjacent_physical_headers_bind_the_exact_column_window_only():
     header = '                                               Five months\n' \
              '         Year ended December 31,               ended May 31,'

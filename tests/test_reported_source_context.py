@@ -657,3 +657,16 @@ def test_only_a_redundant_exact_proof_page_can_leave_visible_source_copy(prefix,
     assert item.description.startswith(prefix) and item.quote==proof
     if accepted:
         assert statement=='For the source discussion, the source reports that management considered the provision adequate.'
+
+
+@pytest.mark.parametrize('magnitude', ['', ' by 12%', ' by three percentage points'])
+def test_ratio_denominator_label_does_not_authorize_a_numeric_claim(magnitude):
+    from adaptive_document_agent.agent.reported_source_context import QualifiedSourceCopy, qualified_source_statement
+    from adaptive_document_agent.models.executive_brief import BriefQuote
+    quote = BriefQuote(page=1, text='The expense as a percentage of sales decreased.')
+    item = QualifiedSourceCopy(scope='Expenses as a percentage of sales',
+                               description='Reports expenses as a percentage of sales decreased' + magnitude + '.',
+                               quote=quote)
+    statement = qualified_source_statement(item)
+    _, accepted = reported_source_components('Assess demand. ' + statement, [quote], declared=[item])
+    assert (statement in accepted) == (not magnitude)

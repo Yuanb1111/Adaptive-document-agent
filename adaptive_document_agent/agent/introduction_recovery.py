@@ -14,7 +14,7 @@ class IntroductionRepairBudget:
         self.rejected_candidates = set()
         self.meaning_origins = {}
         self.audit_cursor = audit_cursor
-        self.last_rejected_origins = set()
+        self.last_finding_origins = []
         self.recurrence_repair_used = False
         self.repair_recurring_meaning = False
 
@@ -73,13 +73,17 @@ class IntroductionRepairBudget:
         repeated = state in self.rejected_candidates
         self.rejected_candidates.add(state)
         origins_now = {origin for group in finding_origins for origin in group}
-        # A changed assertion can regress after a different correction. Allow
-        # one owned edit, without rewarding consecutive rejections or cycles.
+        # A changed assertion can regress after a different correction, or be
+        # the last remaining unsupported claim after another finding is fixed.
+        previous = self.last_finding_origins
+        intervening = bool(previous) and all(origins_now.isdisjoint(group) for group in previous)
+        narrowed = (len(verdict.findings) == 1 and verdict.findings[0].issue_type == 'unsupported_assertion'
+                    and any(origins_now == group for group in previous)
+                    and any(group - {''} and origins_now.isdisjoint(group) for group in previous))
         recurrence = (len(verdict.findings) == 1 and verdict.findings[0].kind == 'meaning'
-                      and revised_known_target and not novel and self.last_rejected_origins
-                      and origins_now.isdisjoint(self.last_rejected_origins)
+                      and revised_known_target and not novel and (intervening or narrowed)
                       and not self.recurrence_repair_used)
-        self.last_rejected_origins = origins_now
+        self.last_finding_origins = [set(group) for group in finding_origins]
         round_number = attempt + 1
         if round_number >= MAX_SEMANTIC_REVIEWS:
             reason = 'semantic_review_budget_exhausted'

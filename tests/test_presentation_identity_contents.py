@@ -35,8 +35,10 @@ def _text(slide):
     return "\n".join(shape.text for shape in slide.shapes if shape.has_text_frame)
 
 
-def test_legacy_overview_title_uses_legal_name_printed_on_both_title_pages():
+@pytest.mark.parametrize('new_plan', [False, True])
+def test_overview_title_uses_legal_name_printed_on_both_title_pages(new_plan):
     from adaptive_document_agent.services.company_evidence import recover_cover_identity
+    from adaptive_document_agent.services.company_extractor import extract_structured_company_fields
     alias = "An overview of the sensor and automation company"
     result = _resolved_result(alias)
     result.profile.overview_title = alias
@@ -44,8 +46,11 @@ def test_legacy_overview_title_uses_legal_name_printed_on_both_title_pages():
     result.document.pages[0].text = "N O R T H S T A R LTD.(A company incorporated under local law)"
     result.document.pages.insert(1, DocumentPage(page_number=2, text=(
         "IMPORTANT\nNORTHSTAR LTD.\n(A company incorporated under local law)\nSponsors\nAnother Bank Limited")))
-    recover_cover_identity(result)
-    company = result.presentation_plan.company
+    if new_plan:
+        company = extract_structured_company_fields(result.presentation_plan.company, result)
+    else:
+        recover_cover_identity(result)
+        company = result.presentation_plan.company
     assert company.name == "NORTHSTAR LTD."
     assert company.field_source_pages['name'] == [1, 2]
     assert result.profile.overview_title == alias

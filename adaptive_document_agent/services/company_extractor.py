@@ -100,6 +100,13 @@ _VALID_STOCK_EXCHANGES = [
 ]
 
 
+def claims_company_identity_absent(text: str) -> bool:
+    return bool(re.search(
+        r"\b(?:unnamed\s+(?:[\w-]+\s+){0,3}(?:issuer|company|prospectus)"
+        r"|(?:issuer|company)(?:\s+legal)?\s+name\s+(?:is\s+)?(?:not\s+(?:stated|provided|disclosed)|unavailable))\b",
+        text, re.I))
+
+
 def is_generic_name(name: str) -> bool:
     """Check whether a candidate company name is a placeholder or generic label."""
     cleaned = (name or "").strip().casefold()
@@ -444,10 +451,14 @@ def extract_structured_company_fields(
     # -------------------------------------------------------------------------
     # 1. Company / Issuer Legal Name
     # -------------------------------------------------------------------------
-    from .company_evidence import cover_name, issuer_windows, supported_field
-    cover = cover_name(discovered_sources)
-    name = validate_company_name(cover[0]) if cover else validate_company_name(company.name)
-    if cover and name:
+    from .company_evidence import corroborated_cover_name, cover_name, issuer_windows, supported_field
+    cover = cover_name([(p.page_number, p.text) for p in doc.pages[:1]]) if doc and doc.pages else None
+    cover = cover or cover_name(profile_page_texts)
+    corroborated = corroborated_cover_name(doc.pages) if not cover and doc else None
+    name = validate_company_name(cover[0] if cover else corroborated or company.name)
+    if corroborated and name:
+        field_source_pages["name"] = [1, 2]
+    elif cover and name:
         field_source_pages["name"] = [cover[1]]
     if not name and profile:
         # Check profile overview title

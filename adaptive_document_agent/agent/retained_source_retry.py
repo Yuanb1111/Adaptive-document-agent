@@ -97,6 +97,7 @@ def repair_retained_source_copy(gateway, result, previous=None, *, driver_wordin
     by_id = {o.id: o for o in result.observations}
     from adaptive_document_agent.services.source_citations import evidence_pages
     for slide in result.presentation_plan.slides:
+        previous_message = slide.message
         if record.get('chart_interpretation') and slide.slide_type == 'analysis':
             from .chart_publication import reader_balance
             bound = [by_id[k] for k in slide.observation_ids]
@@ -146,6 +147,8 @@ def repair_retained_source_copy(gateway, result, previous=None, *, driver_wordin
                                     | context_evidence_pages(page, context, result))
         for theme in result.presentation_plan.themes:
             if theme.id == slide.theme_id:
+                if theme.insight_ids == slide.insight_ids and theme.rationale == previous_message:
+                    theme.rationale = copy
                 theme.title = theme.question = title
                 theme.observation_ids = sorted(ids)
                 theme.source_pages = list(slide.source_pages)

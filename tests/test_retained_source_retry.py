@@ -58,6 +58,7 @@ def test_direct_source_fix_freezes_good_pages_data_and_selection_without_final_a
     assert accepted(current) == accepted(before)
     fixed = next(s for s in current.presentation_plan.slides if s.insight_ids == [iid])
     assert fixed.message == 'The source reports revenue with its period labels.'
+    assert next(t.rationale for t in current.presentation_plan.themes if t.id == fixed.theme_id) == fixed.message
     assert fixed.bullets[1:] == target.bullets[1:]
     assert fixed.bullet_observation_ids == target.bullet_observation_ids
     assert [row['operation'] for row in mock.usage] == ['RetainedPageRevisions']

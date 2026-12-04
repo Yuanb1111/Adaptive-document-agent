@@ -14,6 +14,7 @@ _CLAUSE=re.compile(r'(?:^|(?<=[.!?])\s+|(?<=[.!?]["”])\s+)'
 _QUANTITY=re.compile(r'\d|[%％$€£¥]|人民币|美元|港元|欧元|百分之|百分点|基点|'
     r'\b(?:percent|percentage|USD|RMB|CNY|HKD|EUR|GBP|thousands?|millions?|billions?|'
     r'trillions?|basis\s+points?)\b',re.I)
+_RATIO_DENOMINATOR = re.compile(r'\bas a percentage of\b', re.I)
 _YEAR_SCOPE=re.compile(r'(?:19|20)\d{2}(?:\s*(?:to|and|,|;|[–-])\s*(?:19|20)\d{2})*',re.I)
 _CARDINAL_WORDS=('zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|'
                  'thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|'
@@ -454,6 +455,9 @@ def reported_source_components(text,quotes,*,periods=(),labels=(),declared=(),so
             words=mask_scoped_year_ranges(words,scope,proof)
             words=_mask_source_standard_identifiers(words,proof)
             words=mask_day_count_conventions(words,literal_day_count_conventions(proof))
+        # The words "as a percentage of" introduce a denominator, without
+        # stating any magnitude. Check the entire remaining claim as usual.
+        words = _RATIO_DENOMINATOR.sub('as a share of', words)
         if _QUANTITY.search(words):
             return False
         from adaptive_document_agent.services.source_duration_conditions import mask_worded_duration_conditions
@@ -496,6 +500,7 @@ def reported_source_components(text,quotes,*,periods=(),labels=(),declared=(),so
             # or a counted noun. Never accept "2024 devices" through this path.
             known={year for period in periods for year in re.findall(r'(?:19|20)\d{2}',period)}
             return set(re.findall(r'(?:19|20)\d{2}',literal_scope))<=known
+        scope = _RATIO_DENOMINATOR.sub('as a share of', scope)
         return not _QUANTITY.search(scope) and not any(re.search(
             r'\b'+re.escape(word)+r'\b',scope,re.I) for word in _ALL_DIRECTIONAL_WORDS)
     matches=[m for m in _CLAUSE.finditer(text) if qualitative_quote(m['quote'])

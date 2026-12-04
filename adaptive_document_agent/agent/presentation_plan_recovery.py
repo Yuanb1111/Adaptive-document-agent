@@ -390,7 +390,8 @@ class PresentationPlanRecovery:
         if not charts:
             charts = usable[:10]
 
-        from adaptive_document_agent.services.company_extractor import extract_structured_company_fields, is_company_identity_resolved
+        from adaptive_document_agent.services.company_extractor import (
+            claims_company_identity_absent, extract_structured_company_fields, is_company_identity_resolved)
 
         description, description_pages = self._summary_description(result)
         initial_company = CompanyProfile(
@@ -402,15 +403,12 @@ class PresentationPlanRecovery:
         )
         company_profile = extract_structured_company_fields(initial_company, result)
         has_identity = is_company_identity_resolved(company_profile)
-        if has_identity and re.search(
-            r"(?i)\b(?:unnamed\s+(?:issuer|company)|(?:issuer|company)\s+name\s+(?:is\s+)?(?:not\s+(?:stated|provided|disclosed)|unavailable))\b",
-            company_profile.one_line_description,
-        ):
+        if has_identity and claims_company_identity_absent(company_profile.one_line_description):
             # A scoped discovery summary cannot contradict a sourced identity.
             company_profile.one_line_description = ""
             company_profile.field_source_pages.pop("one_line_description", None)
         cover_title = result.report_plan.title
-        if has_identity and re.search(r"(?i)\bunnamed\s+(?:\w+\s+){0,3}(?:issuer|company|prospectus)\b", cover_title):
+        if has_identity and claims_company_identity_absent(cover_title):
             cover_title = f"{company_profile.name}: {result.profile.document_type}"
 
         summary_slide = self._summary_slide(result)

@@ -603,10 +603,11 @@ def page_bindings(page, insight, primary, context, result, *, _copy_errors=None,
     for item in page.source_context:
         statement=bound_period_dates(qualified_source_statement(item),[*periods,*context_dates])
         if statement not in reported:
-            from .source_context_periods import scope_period_feedback
+            from .source_context_periods import scope_period_feedback, source_date_feedback
             scope_hint=scope_period_feedback(item.scope,[*periods,*context_dates])
             rejected.append(dict(scope=item.scope, description=item.description,
-                pages=sorted({q.page for q in item.proof_quotes}), scope_hint=scope_hint))
+                pages=sorted({q.page for q in item.proof_quotes}), scope_hint=scope_hint,
+                date_hint=source_date_feedback(item.scope, item.description, [*periods, *context_dates])))
     if rejected:
         raise ValueError(f'{insight.id}: source_context must be a non-quantitative source '
             'explanation with its exact bound period labels, original proof and no numerical '

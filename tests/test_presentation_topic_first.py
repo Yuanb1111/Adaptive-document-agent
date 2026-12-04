@@ -298,6 +298,25 @@ def test_sourced_company_identity_cannot_be_called_unnamed() -> None:
         PresentationPlanValidator().validate(plan, result)
 
 
+def test_fallback_reconciles_scoped_identity_claim_with_sourced_name(monkeypatch):
+    from adaptive_document_agent.services import company_extractor
+    result = _result()
+    result.profile.document_summary = "The report describes an unnamed advanced manufacturing company."
+    result.profile.document_summary_pages = [1]
+    result.report_plan.title = "Company legal name not disclosed"
+
+    def sourced_name(company, result):
+        return company.model_copy(update=dict(name="Example Industries", source_pages=[1], identity_state='RESOLVED'))
+
+    monkeypatch.setattr(company_extractor, 'extract_structured_company_fields', sourced_name)
+    plan = PresentationPlanRecovery().fallback(result)
+    assert plan.company.name == "Example Industries"
+    assert not plan.company.one_line_description
+    assert 'one_line_description' not in plan.company.field_source_pages
+    assert "Example Industries" in next(s.title for s in plan.slides if s.slide_type == 'cover')
+    assert "unnamed" in result.profile.document_summary
+
+
 def test_recovery_removes_source_footnote_marker_from_audience_label() -> None:
     result = _result()
     for item in result.observations:

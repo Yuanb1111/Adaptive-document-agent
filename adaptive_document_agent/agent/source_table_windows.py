@@ -13,6 +13,8 @@ _END = r'(?:[A-Za-z]+ \d{1,2}|\d{1,2} [A-Za-z]+)'
 _HEADING = rf'(?:(?P<duration>{_DURATION}) ended|as (?:at|of)) (?P<end>{_END})'
 _YEAR_LIST = rf'(?P<more>(?:\s*(?:,\s*(?:and\s+)?|\band\s+){_YEAR}\b)+)(?=\s*(?:[;:.)]|$))'
 _WINDOW = re.compile(rf'\b{_HEADING},? (?P<year>{_YEAR})\b(?:{_YEAR_LIST})?', re.I)
+_DATE = rf'(?:{_END},? {_YEAR}|{_YEAR}-\d{{2}}-\d{{2}})'
+_DATED_COMPARISON = re.compile(rf'\bfrom (?P<start>{_DATE}) to (?P<end>{_DATE})(?![\w-])', re.I)
 
 
 def _period_kind(heading):
@@ -38,8 +40,11 @@ def _header_windows(header, year_line, periods):
             kind = 'as_of'
         else:
             return set()
-        if not groups or groups[-1][0] != kind:
-            groups.append((kind, [], []))
+        # Consecutive as-of columns can have different month/day headings.
+        # The printed geometry must independently agree with every stored date.
+        key = kind, next(iter(dates))[5:] if kind == 'as_of' else None
+        if not groups or groups[-1][0] != key:
+            groups.append((key, [], []))
         groups[-1][1].append(index)
     centers = [(years[cols[0]].start() + years[cols[-1]].end()) / 2 for _, cols, _ in groups]
     for line in header:
@@ -52,7 +57,7 @@ def _header_windows(header, year_line, periods):
                 return set()
             groups[distances.index(min(distances))][2].append(span[0])
     windows = set()
-    for label, cols, fragments in groups:
+    for (label, _), cols, fragments in groups:
         heading = re.fullmatch(r'(?:for (?:the )?)?' + _HEADING + ',?', ' '.join(fragments), re.I)
         if not heading:
             return set()
@@ -89,7 +94,7 @@ def _separate_annual_header(header, year_line, following, raw, periods):
 
 def mask_cited_table_windows(text, quotes, pages):
     """Mask only complete periods for which the driver cites both adjacent header tiers."""
-    if not pages or not _WINDOW.search(text):
+    if not pages or not (_WINDOW.search(text) or _DATED_COMPARISON.search(text)):
         return text
     windows = set()
     for number in {q.page for q in quotes}:
@@ -133,4 +138,10 @@ def mask_cited_table_windows(text, quotes, pages):
             if not any((prefix, date) in windows for date in dates):
                 return match[0]
         return ' '
-    return _WINDOW.sub(mask, text)
+    def mask_balance_comparison(match):
+        for endpoint in ('start', 'end'):
+            dates = literal_calendar_dates(match[endpoint])
+            if len(dates) != 1 or ('as_of', dates.pop()) not in windows:
+                return match[0]
+        return ' '
+    return _DATED_COMPARISON.sub(mask_balance_comparison, _WINDOW.sub(mask, text))

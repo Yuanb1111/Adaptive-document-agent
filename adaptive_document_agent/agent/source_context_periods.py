@@ -60,6 +60,19 @@ def _opening_windows(text):
     return {(cardinal_claim_text(m['count'].lower()),m['year']) for m in _OPENING_WINDOW.finditer(text)}
 
 
+def source_date_feedback(scope, description, periods):
+    """Identify calendar endpoints the page cannot bind without guessing a reporting date."""
+    from adaptive_document_agent.services.calendar_claims import bound_period_dates, literal_calendar_dates
+    dates = literal_calendar_dates(scope) | literal_calendar_dates(description)
+    missing = sorted(day for day in dates if bound_period_dates(day, periods, mask=True) is None)
+    if missing:
+        return dict(unbound_calendar_dates=missing, bound_periods=sorted({p for p in periods if p}),
+                    correction_rule='Use the exact bound period label for this measure or the annual '
+                    'comparison actually printed in its cited passages. A fiscal year alone does not '
+                    'establish a month and day. Cite the exact '
+                    'date-bearing passage when the original comparison requires that date.')
+
+
 def scope_period_feedback(scope,periods):
     """Explain an unbound label without guessing a fiscal/calendar conversion."""
     from adaptive_document_agent.services.calendar_claims import period_identity
