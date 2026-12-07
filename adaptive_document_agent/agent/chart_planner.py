@@ -27,6 +27,12 @@ from adaptive_document_agent.utils.ids import stable_id
 from adaptive_document_agent.utils.period_axis import has_complete_period_cadence
 
 
+def _period_label(series: list[Observation]) -> str:
+    """Keep shared source categories on both the chart title and value axis."""
+    from adaptive_document_agent.services.presentation_labels import qualify_heading
+    return qualify_heading(display_metric_name(series[0]), series)
+
+
 _NUMERIC_CATEGORY_PATTERN = re.compile(r"^\s*[-+]?(?:\d{1,3}(?:,\d{3})*|\d+)(?:\.\d+)?\s*$")
 
 
@@ -162,7 +168,7 @@ class ChartPlanner:
             series_key = tuple(sorted(identifiers))
             if series_key in seen_series:
                 continue
-            label = display_metric_name(series[0])
+            label = _period_label(series)
             metric = metric_key(series[0])
             chart_type = self._select_period_chart_type(series, chart_type_counts)
             available_types: list[ChartType] = ["line", "bar", "table"]
@@ -422,7 +428,7 @@ class ChartPlanner:
         for _, metric, series in sorted(candidates, key=lambda item: item[0], reverse=True)[:maximum]:
             identifiers = [item.id for item in series]
             pages = sorted({source.page for item in series for source in item.evidence})
-            label = display_metric_name(series[0])
+            label = _period_label(series)
             title = label
             default_type = self._select_period_chart_type(series, chart_type_counts)
             chart_type_counts[default_type] += 1
@@ -626,6 +632,24 @@ class ChartPlanner:
         if observations:
             return (observations[0].metric_original or observations[0].canonical_name or "Value").replace("_", " ").title()
         return "Value"
+
+    @classmethod
+    def refresh_period_labels(cls, chart: ChartPlan, by_id: dict[str, Observation]) -> ChartPlan:
+        """Upgrade only matching generated labels on an older reporting checkpoint."""
+        ids = chart.observation_ids
+        if (len(ids) < 2 or chart.analysis_task_id or chart.total_observation_ids
+                or chart.x_dimension or chart.series_dimension or not all(k in by_id for k in ids)):
+            return chart
+        rows = [by_id[k] for k in ids]
+        old = display_metric_name(rows[0])
+        if (chart.title != f"{old} — Reported Values" or chart.y_axis_title != cls._metric_title(old, rows)
+                or any(display_metric_name(row) != old for row in rows)):
+            return chart
+        label = _period_label(rows)
+        if label == old:
+            return chart
+        return chart.model_copy(update=dict(title=f"{label} — Reported Values",
+                                            y_axis_title=cls._metric_title(label, rows)))
 
     @staticmethod
     def _metric_title(metric: str | None, observations: list[Observation]) -> str:

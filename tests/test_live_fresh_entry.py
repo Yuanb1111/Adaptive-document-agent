@@ -9,6 +9,90 @@ from adaptive_document_agent.services.llm import LLMSettings,ProviderName,MockLL
 from scripts import run_live_checkpoint as live
 
 
+def test_strict_cold_requires_fresh_and_forbids_checkpoint():
+    for fresh, checkpoint in [(True, Path('forbidden')), (False, None)]:
+        with pytest.raises(ValueError, match='--fresh'):
+            live.run(SimpleNamespace(strict_cold=True, fresh=fresh, checkpoint=checkpoint, provider='openai'))
+
+
+def test_cold_rejected_request_stops_without_retry_or_cache_suggestion(tmp_path, monkeypatch):
+    from adaptive_document_agent.services.llm.exceptions import LLMTransportError
+    pdf = tmp_path / 'source.pdf'
+    pdf.write_bytes(b'%PDF synthetic')
+    args = SimpleNamespace(strict_cold=True, fresh=True, checkpoint=None, pdf=pdf, env=Path('unused'),
+        provider='openai', model='gpt-6-luna', output=tmp_path/'run', analysis_timeout_seconds=900,
+        skip_probe=False, export_pptx=False)
+    settings = LLMSettings(provider=ProviderName.OPENAI, model=args.model, api_key='test-only')
+    monkeypatch.setattr(live, 'settings_for', lambda *a: settings)
+    client = MockLLMClient()
+    calls = []
+
+    def reject(*args, **kwargs):
+        calls.append(1)
+        raise LLMTransportError('Request rejected', attempts=[dict(http_status=400, status='failed')])
+
+    monkeypatch.setattr(client, 'generate_text', reject)
+    monkeypatch.setattr(live, 'create_llm_client', lambda *a, **kw: client)
+    outcome = live.run(args)
+    assert calls == [1] and outcome['status'] == 'failed' and not outcome['complete']
+    assert outcome['failed_http_status'] == 400 and outcome['failed_stage'] == 'diagnostic'
+    assert outcome['failed_operation'] == 'text' and outcome['missing_cache_metrics'] == 1
+    assert 'HTTP 400' in outcome['error'] and 'cached work' not in outcome['error']
+
+
+@pytest.mark.parametrize('cached,retry', [(None, False), (1024, False), (0, False), (0, True)])
+def test_strict_cold_isolates_each_request_and_checks_reported_usage(tmp_path, monkeypatch, cached, retry):
+    import sys
+    from contextlib import nullcontext
+    from adaptive_document_agent.agent.orchestrator import DocumentOrchestrator
+    from adaptive_document_agent.services.llm.litellm_provider import LiteLLMProvider
+    pdf = tmp_path / 'source.pdf'
+    pdf.write_bytes(b'%PDF synthetic')
+    args = SimpleNamespace(strict_cold=True, fresh=True, checkpoint=None, pdf=pdf, env=Path('unused'),
+        provider='openai', model='gpt-6-luna', output=tmp_path/'run', analysis_timeout_seconds=900,
+        skip_probe=False, export_pptx=False)
+    settings = LLMSettings(provider=ProviderName.OPENAI, model=args.model, api_key='test-only')
+    monkeypatch.setattr(live, 'settings_for', lambda *a: settings)
+    requests = []
+    if retry:
+        args.request_timeout_seconds = 240
+
+    class Timeout(Exception):
+        status_code = 408
+
+    def completion(**kwargs):
+        requests.append(kwargs)
+        if retry and len(requests) == 1:
+            raise Timeout('Simulated network timeout')
+        return SimpleNamespace(model=args.model, usage=dict(prompt_tokens=2048, completion_tokens=1,
+            prompt_tokens_details=dict(cached_tokens=cached)),
+            choices=[SimpleNamespace(message=SimpleNamespace(content='OK'), finish_reason='stop')])
+
+    monkeypatch.setitem(sys.modules, 'litellm', SimpleNamespace(completion=completion))
+    monkeypatch.setattr(LiteLLMProvider, '_request_client', lambda self: nullcontext({}))
+
+    def analyse(self, raw, *, resume, progress):
+        assert resume is None and not self.gateway.cache_enabled and raw == pdf.read_bytes()
+        self.gateway.generate_text([dict(role='user', content='Reply OK only.')], stage='diagnostic', max_tokens=64)
+        return PipelineResult(document=ParsedDocument(document_id='test', sha256='hash',
+            safe_filename='test.pdf', page_count=1), profile=DocumentProfile())
+
+    monkeypatch.setattr(DocumentOrchestrator, 'analyse_pdf', analyse)
+    monkeypatch.setattr(live, 'is_complete', lambda result: True)
+    outcome = live.run(args)
+    assert outcome['complete'] is (cached == 0)
+    assert outcome['provider_cached_input_tokens'] == (cached or 0)
+    assert outcome['missing_cache_metrics'] == int(cached is None)
+    assert len(requests) == (2 if cached == 0 else 1) + int(retry)
+    assert outcome['request_timeout_seconds'] == (240 if retry else settings.timeout_seconds)
+    assert all(r['timeout'] == outcome['request_timeout_seconds'] for r in requests)
+    assert len({r['extra_body']['prompt_cache_key'] for r in requests}) == len(requests)
+    assert all(r['messages'] == requests[0]['messages'] for r in requests)
+    live.LLMGateway(live.create_llm_client(settings), settings, cache_enabled=False).generate_text(
+        [dict(role='user', content='Reply OK only.')], stage='diagnostic', max_tokens=64)
+    assert 'prompt_cache_key' not in requests[-1].get('extra_body', {})
+
+
 def test_live_driver_reads_openai_fast_mode_from_its_env_file(tmp_path, monkeypatch):
     monkeypatch.delenv("OPENAI_FAST_MODE", raising=False)
     config = tmp_path / ".env"

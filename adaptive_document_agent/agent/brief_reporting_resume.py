@@ -123,6 +123,14 @@ def retained_brief_reporting(previous, current, gateway, requested_focus=None, s
                 return candidate
         except ValueError:
             return None
+    if timed_out and record.get('chart_interpretation'):
+        from .chart_publication import reader_driver_windows
+        pages = {d.insight_id: d.page for d in selection.decisions if d.page}
+        for slide in slides:
+            page = pages.get(slide.insight_ids[0])
+            if page and slide.bullets:
+                rows = [o for o in candidate.observations if o.id in slide.observation_ids]
+                slide.bullets[1:] = reader_driver_windows(slide.bullets[1:], page.source_context, rows, candidate)
     try:
         PresentationPlanValidator().validate(candidate.presentation_plan, candidate)
     except (ValueError, TypeError, KeyError, AttributeError):
@@ -137,9 +145,21 @@ def retained_brief_reporting(previous, current, gateway, requested_focus=None, s
         ReportValidator().validate(candidate.report_markdown, candidate.analysis_results).issues)
     if budget_retry or source_copy_retry or final_retry:
         candidate.executive_brief = checked_published_brief(previous, candidate)
+        if budget_retry and candidate.executive_brief is None:
+            # A deferred brief can encounter overflow before integration. Only
+            # its exact pre-integration checkpoint is eligible for that stage.
+            candidate.executive_brief = checked_integration_input(previous, candidate)
         if candidate.executive_brief is None and not final_retry:
-            return None
+            if not (budget_retry and _unchanged_brief_draft(previous)):
+                return None
+            # Native preparation may have changed the review environment.
+            # Reuse the validated plan only and generate a fresh briefing.
         if source_copy_retry:
+            # The saved objection belongs to the original review. Rebuild the
+            # labels on the candidate only, before measuring and reviewing it.
+            from .chart_planner import ChartPlanner
+            by_id = {o.id: o for o in candidate.observations}
+            candidate.charts = [ChartPlanner.refresh_period_labels(c, by_id) for c in candidate.charts]
             from .retained_source_retry import repair_retained_source_copy
             from adaptive_document_agent.services.llm.exceptions import LLMResponseError
             try:
@@ -150,7 +170,8 @@ def retained_brief_reporting(previous, current, gateway, requested_focus=None, s
                     measure(candidate)
                     from .retained_analysis_review import REVIEW_CODE, can_focus_chart_wording
                     if (sum(w.code == REVIEW_CODE for w in previous.validation_warnings) > 1
-                            and previous.failure_details.get('message', '').startswith('Retained-analysis evidence review rejected')
+                            and (previous.failure_details.get('error_type') == 'AuthoredPageErrors'
+                                 or previous.failure_details.get('message', '').startswith('Retained-analysis evidence review rejected'))
                             and can_focus_chart_wording(candidate, verdict)):
                         focused = candidate.model_copy(deep=True)
                         try:
@@ -180,6 +201,18 @@ def retained_brief_reporting(previous, current, gateway, requested_focus=None, s
     elif previous.failed_stage == 'source_integration' or timed_out:
         candidate.executive_brief = checked_integration_input(previous, candidate)
     return candidate
+
+
+def _unchanged_brief_draft(previous):
+    """Identify the last saved draft without granting it any review status."""
+    last = next((w for w in reversed(previous.validation_warnings)
+                 if w.code == 'executive_brief_review_checkpoint'), None)
+    if last is None or previous.executive_brief is None:
+        return False
+    try:
+        return json.loads(last.message)['candidate'] == previous.executive_brief.model_dump(mode='json')
+    except (ValueError, KeyError, TypeError):
+        return False
 
 
 def checked_published_brief(previous, current):

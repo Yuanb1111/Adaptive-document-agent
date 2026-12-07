@@ -14,6 +14,38 @@ from tests.test_complete_summary_reading import source
 from tests.test_summary_line_recovery_v114 import Responses
 
 
+@pytest.mark.parametrize('quote', ['North', '南区', '7'])
+@pytest.mark.parametrize('has_fact', [False, True])
+def test_short_content_passage_is_internal_literal_evidence_only(quote, has_fact):
+    from adaptive_document_agent.agent.summary_read_binding import bind_reading
+    from adaptive_document_agent.agent.summary_reader import SummaryReadBatch
+    from adaptive_document_agent.models.summary import SummaryFact, SummarySlideItem, SummarySourceBlock
+    from adaptive_document_agent.services.summary_validation import fact_errors
+    result = source(1)
+    text = '  ' + quote + '\nOther substantive content.'
+    block = SummarySourceBlock(id='b', page=1, char_start=0, char_end=len(text), text=text)
+    claim = dict(label='Unsafe claim', text='Invented expansion.', quote_start_line=1, quote_end_line=1)
+    response = SummaryReadBatch(parts=[dict(block_id='b', start_line=1, end_line=1, title='Label',
+        role='content', reading_note='Standalone source label.', facts=[claim] if has_fact else [])])
+    parts, errors = bind_reading(response, [block], result, {}, literal_fallback=True)
+    assert not errors and parts[0].source_text == '  ' + quote + '\n'
+    if not has_fact:
+        # Empty annotations on a short range must still trigger targeted reading.
+        assert not parts[0].facts
+        return
+    item, = parts[0].facts
+    assert item.evidence_only and item.text == item.source_quote == quote
+    assert not fact_errors(item, result, parts[0].source_text, 1, literal_reading=True)
+    assert fact_errors(item, result, text, 1, literal_reading=True)
+    assert fact_errors(item, result, parts[0].source_text, 2, literal_reading=True)
+    with pytest.raises(ValueError):
+        SummaryFact.model_validate({**item.model_dump(), 'text': claim['text']})
+    with pytest.raises(ValueError):
+        SummaryFact.model_validate({**item.model_dump(), 'evidence_only': False})
+    with pytest.raises(ValueError):
+        SummarySlideItem(**item.model_dump(), part_ids=['b'])
+
+
 def _geometry(text, top, bottom=None):
     return {'text': text, 'bbox': [40, top, 400, bottom or top + 12]}
 

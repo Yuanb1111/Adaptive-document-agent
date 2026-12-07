@@ -160,6 +160,42 @@ def test_related_discussion_outside_the_table_window_reaches_only_its_page_write
                                    related_reading_pages={iid:[-1]}))
 
 
+@pytest.mark.parametrize('other', ['unassigned', 'selected', 'reading', 'incomplete'])
+def test_foreign_reason_is_quarantined_only_outside_a_complete_selection(monkeypatch, other):
+    result, _, _, packet, _, messages = ready()
+    schema = module.source_priority_schema(packet)
+    refs = [item['insight']['id'] for item in packet['findings']]
+    original = dict(ordered_insight_ids=refs[:1], related_reading_pages={refs[0]: [1]},
+                    reasons={**{ref:'Source-backed choice.' for ref in refs}, 'outside':'Unassigned note.'})
+    if other == 'selected':
+        original['ordered_insight_ids'] = ['outside']
+    if other == 'reading':
+        original['related_reading_pages']['outside'] = [2]
+    if other == 'incomplete':
+        original['reasons'].pop(refs[0])
+    llm = gateway([original])
+    generate = llm.client.generate_text
+
+    def completed(*args, **kwargs):
+        reply = generate(*args, **kwargs)
+        reply.usage.finish_reason = 'stop'
+        return reply
+
+    monkeypatch.setattr(llm.client, 'generate_text', completed)
+    if other != 'unassigned':
+        with pytest.raises(LLMResponseError) as failure:
+            llm.generate_structured(messages, schema, stage='presentation', allow_repair=False)
+        assert module.unassigned_priority_reasons(schema, failure.value) is None
+        return
+    selection = module.selection_request(llm, messages, schema, result, 0)
+    assert len(llm.client.calls) == 1
+    assert selection.ordered_insight_ids == original['ordered_insight_ids']
+    assert selection.related_reading_pages == original['related_reading_pages']
+    audit = json.loads(result.validation_warnings[-1].message)
+    assert {**selection.reasons.model_dump(by_alias=True), **audit['unassigned_reasons']} == original['reasons']
+    assert not audit['final_presentation_approval']
+
+
 @pytest.mark.parametrize('case',['missing','changes_order','missing_again','foreign_id','duplicate_key'])
 def test_priority_missing_reason_uses_one_owned_repair_without_changing_existing_decisions(monkeypatch,case):
     result,_,_,packet,_,messages=ready()

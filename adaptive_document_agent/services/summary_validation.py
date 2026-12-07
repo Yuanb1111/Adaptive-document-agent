@@ -35,6 +35,9 @@ def fact_errors(fact, result: PipelineResult, source_text: str, page: int, *, li
         errors.append('Each reading fact needs its exact source page')
     if normalize_quote(fact.source_quote) not in normalize_quote(source_text):
         errors.append('Quote is absent from the assigned source part')
+    if len(fact.source_quote.strip()) < 8 and not (
+            literal_reading and fact.evidence_only and fact.text == fact.source_quote == source_text.strip()):
+        errors.append('Short evidence must be the complete literal reading part and cannot support slide copy')
     # A literal internal reading extract makes no new numerical assertion.
     # The editorial stage still validates its independently authored slide copy.
     if literal_reading and fact.text == fact.source_quote:

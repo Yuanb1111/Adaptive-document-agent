@@ -33,6 +33,25 @@ def test_fitting_an_overlong_field_preserves_other_fields_and_never_slices_autho
     assert other == original.sections[0].conclusions[1]
 
 
+@pytest.mark.parametrize('change,eligible', [
+    ('new_feedback_and_body',True), ('same_body',False), ('other_section',False), ('same_feedback',False)])
+def test_final_appendix_correction_requires_new_objection_and_progress_in_its_own_body(change,eligible):
+    from adaptive_document_agent.agent.source_appendix_review import _new_section_objection
+    def entry(version, text):
+        return dict(review={'verdicts':[dict(section_id='a', accepted=False, reason='Check '+version)]},
+            draft=dict(decisions=[dict(section_id='a',brief_item_indexes=[0,2]),
+                                  dict(section_id='b',brief_item_indexes=[3])],
+                       additions=[dict(text=text),dict(text='Other section '+version)]))
+    previous = [entry('1','Prior wording'),entry('2','Revised wording')]
+    current = entry('3','Final wording')
+    if change == 'same_body':
+        current = entry('2','Revised wording')
+    if change == 'other_section':
+        current = entry('3','Prior wording')
+    feedback = {'a':'Check 2' if change == 'same_feedback' else 'Check 3'}
+    assert _new_section_objection([*previous,current], feedback, 2) is eligible
+
+
 def test_remaining_appendix_slots_and_objections_survive_invalid_scoped_patch():
     result, condition = fixture()
     result.validation_warnings.append(ValidationIssue(code=SELECTION_CODE, severity='info', stage='report',
@@ -61,6 +80,7 @@ def test_remaining_appendix_slots_and_objections_survive_invalid_scoped_patch():
                     row['conclusions'][0]['text'] = 'Cancellation rights limit the certainty of future demand.'
                 return schema(sections=[row])
             reviews.append(packet)
+            assert packet['visible_appendix_passages'] == list(packet['context']['source_pages'])
             return schema(verdicts=[dict(section_id=row['section_id'],
                 accepted=row['section_id']=='contracts' or len(reviews)>1, reason='Assess the effect on demand.')
                 for row in packet['decisions']])
@@ -169,4 +189,25 @@ def test_rejected_aggregate_is_rewritten_only_against_its_own_evidence():
     assert repair_conclusion_numbers(SimpleNamespace(generate_structured=generate), result,
                                      {'plan': section}, passages, {})
     assert section.conclusions[0].text == proof
+    assert section.conclusions[0].references == ['p']
+
+
+@pytest.mark.parametrize('alternative', ['The plan concerns equipment.', 'The plan costs HK$43.7 million.'])
+def test_disputed_currency_requires_valid_rewrite_on_fixed_evidence(alternative):
+    from types import SimpleNamespace
+    from adaptive_document_agent.agent.source_appendix_review import AppendixDisposition
+    from adaptive_document_agent.agent.appendix_conclusion_numbers import repair_conclusion_numbers
+    result, _ = fixture()
+    proof = 'The plan concerns equipment. Estimated development costs (HK$ in million) Equipment 43.7'
+    result.document.pages[0].text = proof
+    bad = 'Equipment costs HK$43.7 million.'
+    section = AppendixDisposition(section_id='plan', disposition='include', reason='Assess the uses.',
+        references=['p'], conclusions=[dict(label='Plan', text=bad, references=['p'])])
+    def generate(messages, schema, **kwargs):
+        assert 'currency or magnitude' in str(messages)
+        return schema(conclusion_1=[bad, alternative])
+    ok = repair_conclusion_numbers(SimpleNamespace(generate_structured=generate), result,
+        {'plan': section}, {'p': {'page': 1, 'text': proof}}, {})
+    assert ok == ('HK$' not in alternative)
+    assert section.conclusions[0].text == (alternative if ok else bad)
     assert section.conclusions[0].references == ['p']

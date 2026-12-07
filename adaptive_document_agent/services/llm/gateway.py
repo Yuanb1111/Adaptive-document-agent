@@ -316,10 +316,13 @@ class LLMGateway:
                                "model": self.settings.model_for(stage), "status": "request_failed",
                                "attempts": exc.attempts})
 
-    @staticmethod
-    def _located_failure(exc: LLMTransportError, stage: str, operation: str) -> LLMTransportError:
+    def _located_failure(self, exc: LLMTransportError, stage: str, operation: str) -> LLMTransportError:
+        status = exc.attempts[-1].get('http_status') if exc.attempts else None
+        detail = f' HTTP {status}.' if isinstance(status, int) else ''
+        if self.cache_enabled and status not in {400, 401, 403, 404, 422}:
+            detail += ' Retry to reuse successful cached work.'
         return LLMTransportError(f'{exc} (stage {stage!r}, operation {operation!r}, '
-                                 f'attempts: {len(exc.attempts)}). Retry to reuse successful cached work.',
+                                 f'attempts: {len(exc.attempts)}).{detail}',
                                  attempts=exc.attempts)
 
     def record_cache_hit(self, *, stage: str, operation: str,

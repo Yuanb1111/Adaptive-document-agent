@@ -352,7 +352,11 @@ def resolve_meaning_findings(gateway, source, selection, values, verdict, review
         rules += (' This previously revised assertion has been rejected again. Return reader-facing '
                   'copy grounded in the owning passage. For an unsupported inference, use the narrower '
                   'source statement with its own date, subject, attribution and qualifications. Put '
-                  'editorial commentary in the disposition reason. Preserve actual source limitations.')
+                  'editorial commentary in the disposition reason. For an editorial aside, correct '
+                  'the unsupported wording on that exact assertion. Write for the reader directly, '
+                  'preserving necessary attribution and source limitations. '
+                  'For a missing qualification, retain previously restored conditions and check all '
+                  'parallel clauses in the same passage for other material limits on this assertion.')
     try:
         def validate(response):
             bound_response = _bind_disposition_evidence(selection, response, findings, source)

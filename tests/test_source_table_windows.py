@@ -4,6 +4,35 @@ from adaptive_document_agent.agent.source_table_windows import mask_cited_table_
 from adaptive_document_agent.models.executive_brief import BriefQuote
 
 
+def test_reader_window_requires_one_owner_both_header_tiers_and_selected_columns():
+    from adaptive_document_agent.agent.chart_publication import reader_driver_windows
+    from adaptive_document_agent.agent.reported_source_context import QualifiedSourceCopy, qualified_source_statement
+    for header, periods, scope, description, expected in [
+        ('Nine months ended September 30,', ['9M2023', '9M2024'], 'cash receipts',
+         'describes growth from 9M2023 to 9M2024',
+         'from the nine months ended September 30, 2023 to the nine months ended September 30, 2024'),
+        ('As of December 31,', ['2023-12-31', '2024-12-31'], 'As of 2023-12-31 through 2024-12-31',
+         'reports the closing balances', 'From December 31, 2023 through December 31, 2024,'),
+    ]:
+        years = '   2023              2024'
+        table = SimpleNamespace(raw_header_lines=[header, years], column_periods=[None, *periods])
+        page = SimpleNamespace(page_number=1, text=header+'\n'+years, tables=[table])
+        result = SimpleNamespace(document=SimpleNamespace(pages=[page]))
+        rows = [SimpleNamespace(period=p) for p in periods]
+        driver = QualifiedSourceCopy(scope=scope, description=description, quote=BriefQuote(page=1, text=header),
+                                     continuation_quotes=[BriefQuote(page=1, text=years)])
+        raw = [qualified_source_statement(driver)]
+        display = reader_driver_windows(raw, [driver], rows, result)
+        assert expected in display[0]
+        assert reader_driver_windows(display, [driver], rows, result) == display
+        assert reader_driver_windows(raw, [driver, driver], rows, result) == raw
+        assert reader_driver_windows(raw, [driver], rows[:1], result) == raw
+        other = ['Unrelated. ' + raw[0]]
+        assert reader_driver_windows(other, [driver], rows, result) == other
+        driver.continuation_quotes.clear()
+        assert reader_driver_windows(raw, [driver], rows, result) == raw
+
+
 def test_as_of_comparison_uses_both_cited_headings_and_correct_month_in_each_column():
     header = '          As of December 31,                As of\n                                            February 28,'
     years = '      2023        2024        2025              2026'
@@ -29,6 +58,12 @@ def test_adjacent_physical_headers_bind_the_exact_column_window_only():
     page = SimpleNamespace(page_number=1, text=header + '\n\n' + years, tables=[table])
     quotes = [BriefQuote(page=1, text=t.strip()) for t in [header, years]]
     valid = 'from the year ended December 31, 2024 to the five months ended May 31, 2025'
+    from adaptive_document_agent.agent.source_context_periods import source_date_feedback
+    def hints(text, refs):
+        return source_date_feedback('Cash flows', text, table.column_periods[1:], quotes=refs, source_pages=[page])
+    assert hints(valid, quotes) is None
+    assert hints(valid.replace('May 31', 'May 30'), quotes)['unbound_calendar_dates'] == ['2025-05-30']
+    assert len(hints(valid, quotes[:1])['unbound_calendar_dates']) == 2
     compact = 'from FY2022 to FY2024 and 5M2025'
     assert not any(c.isdigit() for c in mask_cited_table_windows(compact, quotes, [page]))
     for unsupported in ('FY2025', '6M2025', '5M2022', 'FY2024E', 'FY2021'):

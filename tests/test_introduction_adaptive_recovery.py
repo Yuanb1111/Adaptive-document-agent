@@ -124,6 +124,30 @@ def assert_source_preserved(reading, original_parts, decisions):
             assert meaning['source_quote'] == sources[decision['part_id']]
 
 
+@pytest.mark.parametrize('phrase,allowed', [('The source describes', True), ('The source', False),
+                                             ('An unrelated excerpt', False)])
+def test_quoted_wording_on_an_edited_meaning_permits_one_bounded_review(phrase, allowed):
+    from adaptive_document_agent.agent.introduction_audience_review import IntroductionAudienceReview, current_meanings
+    from adaptive_document_agent.agent.introduction_recovery import IntroductionRepairBudget
+    _, reading = adaptive_recovery_fixture()
+    budget = IntroductionRepairBudget()
+    values = [dict(part_id=p.id, include=True, reason='Service scope.', required_meanings=[
+        dict(meaning=p.source_text,source_quote=p.source_text)]) for p in reading.parts[:2]]
+    def reject(index, attempt, issue):
+        row = current_meanings(values)[index]
+        verdict = IntroductionAudienceReview(accepted=False, reason='Edit this sentence.', repair_scope='meanings',
+            findings=[dict(kind='meaning', issue_type=issue, part_id=row['part_id'],
+                meaning_id=row['meaning_id'], current_meaning=row['meaning'],
+                source_quote=row['source_quote'], reason=f'Please address “{phrase}” in the current wording.')])
+        return budget.allow_repair(values,verdict,reading,attempt=attempt)
+    assert reject(0,0,'atomicity')
+    values[0]['required_meanings'][0]['meaning'] = 'The source describes a platform for staff coordination.'
+    assert reject(1,1,'missing_qualification')
+    assert reject(0,2,'unspecified') is allowed
+    assert not reject(0,3,'unspecified')
+    assert not reading.audience_selection
+
+
 def test_late_qualification_on_another_meaning_with_the_same_source_gets_one_repair():
     from adaptive_document_agent.agent.introduction_audience_review import IntroductionAudienceReview, current_meanings
     from adaptive_document_agent.agent.introduction_recovery import IntroductionRepairBudget

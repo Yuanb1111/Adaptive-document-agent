@@ -36,6 +36,29 @@ def source():
     return SimpleNamespace(pages=[page]), observations
 
 
+def test_chart_repair_names_reported_cell_and_keeps_calculation_separate(source):
+    from adaptive_document_agent.agent.chart_series_context import review_companions
+    document, raw = source
+    bound = [o for o in chart_growth_observations(document, raw) if o.period.isdigit() or o.period == '2019–2023']
+    for row in bound:
+        row.table_id = 'source'
+    primary = {o.id for o in bound if o.period.isdigit()}
+    reported, = [o for o in bound if o.id not in primary]
+    other = reported.model_copy(update=dict(id='other', dimensions={'chart_reported_cagr': 'Other'}))
+    rows = [*bound, other]
+    cells = [dict(id=o.id, table_id=o.table_id) for o in rows]
+    options, prior = review_companions(SimpleNamespace(observations=rows), primary, cells,
+        'Compare the reported 29.1% rate.', SimpleNamespace(companion_ids=[], message=''), [])
+    assert not prior and set(options) == {reported.id}
+    caption = options[reported.id]
+    calculation = 'Calculated CAGR: 29.2% from 2019 to 2023.'
+    assert caption.startswith('Reported ') and reported.raw_value in caption
+    assert _numeric_support(caption + ' ' + calculation, bound)
+    assert not _numeric_support(caption.replace('29.1%', '29.2%'), bound)
+    assert not _numeric_support(calculation.replace('29.2%', '29.1%'), bound)
+    assert not _numeric_support(caption, [o for o in bound if o.id in primary])
+
+
 def test_binds_the_chart_unit_reported_rate_and_recalculation_separately(source):
     document, raw = source
     bound = chart_growth_observations(document, raw)

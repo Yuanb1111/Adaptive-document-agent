@@ -20,6 +20,14 @@ def selection_request(gateway, messages, schema, result, attempt, *, max_tokens=
             if exc.response.usage and exc.response.usage.finish_reason == 'length':
                 diagnostic['status'] = 'truncated'
                 raise
+            if schema.__name__ == 'SourcePrioritySelection':
+                from .retained_source_authoring_parallel import unassigned_priority_reasons
+                separated = unassigned_priority_reasons(schema, exc)
+                if separated:
+                    value, unassigned = separated
+                    diagnostic.update(status='repaired', repair_kind='unassigned_priority_reasons',
+                                      unassigned_reasons=unassigned, final_presentation_approval=False)
+                    return value
             value = repair_missing(exc) if repair_missing is not None else None
             if value is None:
                 value = gateway.repair_structured_output(exc, schema, stage='presentation',

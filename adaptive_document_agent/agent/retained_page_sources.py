@@ -441,6 +441,10 @@ def bound_authored_context(result, plan):
             expanded = expand_bound_flow_captions(visible, rows, result)
             if expanded != visible:
                 bound[decision.insight_id].append((title, expanded, ids, parts))
+            from .chart_publication import reader_driver_windows
+            displayed = reader_driver_windows(parts, decision.page.source_context, rows, result)
+            if displayed != parts:
+                bound[decision.insight_id].append((title, expanded, ids, displayed))
             # Recognize only the earlier exact rendering of these same bound cells
             # when reopening an existing plan. New publication uses amount first.
             previous = reader_balance(reader_periods(message, decision.page.source_context),
@@ -622,7 +626,8 @@ def page_bindings(page, insight, primary, context, result, *, _copy_errors=None,
             scope_hint=scope_period_feedback(item.scope,[*periods,*context_dates])
             rejected.append(dict(index=index, scope=item.scope, description=item.description,
                 pages=sorted({q.page for q in item.proof_quotes}), scope_hint=scope_hint,
-                date_hint=source_date_feedback(item.scope, item.description, [*periods, *context_dates]),
+                date_hint=source_date_feedback(item.scope, item.description, [*periods, *context_dates],
+                    quotes=item.proof_quotes, source_pages=result.document.pages),
                 **feedback.get(statement, {})))
     if rejected:
         raise SourceContextBindingError(f'{insight.id}: source_context must be a non-quantitative source '
@@ -684,8 +689,9 @@ class RejectedPageAttempt(BaseModel):
 class AuthoredPageErrors(ValueError):
     def __init__(self, by_insight: dict[str, list[str]], *,
                  rejected_attempts: dict[str, list[RejectedPageAttempt]] | None = None,
-                 source_context_errors=None):
+                 source_context_errors=None, message_directions=None):
         self.by_insight = by_insight
+        self.message_directions = message_directions or {}
         self.source_context_errors = source_context_errors or {}
         self.rejected_attempts = rejected_attempts or {}
         super().__init__('\n'.join(f'{iid}: {issue}' for iid, issues in by_insight.items() for issue in issues))
@@ -698,6 +704,7 @@ def validate_authored_pages(selection, context, result, *, direction_spans=None)
     linked = findings(result, allow_new_copy=True)
     failures = {}
     source_context_errors = {}
+    message_directions = {}
     for decision in selection.decisions:
         if decision.decision != 'include':
             continue
@@ -717,6 +724,9 @@ def validate_authored_pages(selection, context, result, *, direction_spans=None)
                                   source_pages=sorted(context_evidence_pages(decision.page, context, result)))
         observations = [o for o in result.observations if o.id in ids]
         errors = ClaimValidator().validate_slide(probe, observations)
+        if errors and not copy_errors and all(isinstance(e, DirectionalClaimIssue)
+                and e.target_component == 'message' and e.offending_direction for e in errors):
+            message_directions[insight.id] = list(dict.fromkeys(e.offending_direction for e in errors))
         if direction_spans is not None and errors and not copy_errors:
             from .retained_revision_drivers import authored_direction_offsets
             spans = authored_direction_offsets(decision.page.message, probe.message, errors)
@@ -755,7 +765,8 @@ def validate_authored_pages(selection, context, result, *, direction_spans=None)
                             'comparison endpoints in the title itself. Dates in the message do not '
                             'supply a missing title endpoint.')
     if failures:
-        raise AuthoredPageErrors(failures, source_context_errors=source_context_errors)
+        raise AuthoredPageErrors(failures, source_context_errors=source_context_errors,
+                                 message_directions=message_directions)
 
 
 def writer_context(context):

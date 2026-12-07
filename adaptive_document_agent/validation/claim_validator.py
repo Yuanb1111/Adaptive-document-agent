@@ -997,6 +997,8 @@ _TURNED_NEGATIVE_REPLACEMENTS: dict[str, str] = {
     "grew": "turned negative",
     "rose": "turned negative",
     "expanded": "turned negative",
+    "expansion": "contraction",
+    "growth": "decline",
 }
 
 # Mappings for loss metrics
@@ -1122,6 +1124,7 @@ _GAIN_TO_LOSS_REPLACEMENTS: dict[str, str] = {
     "turned positive": "swung from gain to loss",
     "narrowed": "swung from gain to loss",
     "expanded": "swung from gain to loss",
+    "expansion": "reversal to loss",
 }
 
 _LOSS_TO_GAIN_REPLACEMENTS: dict[str, str] = {
@@ -1829,6 +1832,11 @@ class ClaimValidator:
         if not metric_series_map:
             return issues
 
+        # An isolated counterpoint cell has no trend series. Its exact source
+        # label can nevertheless contain a direction word. Only the standalone
+        # caption label is lexical; keep checking every subsequent predicate.
+        cell_labels = {o.metric_original.strip().casefold() for key, rows in by_metric.items()
+                       if key not in metric_series_map for o in rows}
         is_only_metric = len(metric_series_map) == 1
         only_metric_name = next(iter(metric_series_map)) if is_only_metric else None
 
@@ -1886,6 +1894,9 @@ class ClaimValidator:
             for clause_index, clause in enumerate(clauses):
                 clause_offset = comp_text.find(clause, clause_cursor)
                 clause_cursor = clause_offset + len(clause)
+                if (clause.casefold() in cell_labels
+                        and comp_text.startswith(" — ", clause_cursor)):
+                    continue
                 assocs = _associate_clause_direction_spans(
                     clause,
                     metric_aliases_map,

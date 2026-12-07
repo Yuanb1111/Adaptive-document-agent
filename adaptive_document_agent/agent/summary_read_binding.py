@@ -49,6 +49,14 @@ def bind_reading(response, blocks, result, record, *, literal_fallback=False, re
                 continue
             try:
                 quote = ''.join(lines[fact.quote_start_line-1:fact.quote_end_line]).strip()
+                if literal_fallback and part.role == 'content' and 0 < len(quote) < 8:
+                    # Quarantine the claim. Keep the complete owned passage,
+                    # even when the passage itself is only a short source label.
+                    record.setdefault('short_literal_quotes', []).append(dict(
+                        block_id=block.id, start_line=fact.quote_start_line, end_line=fact.quote_end_line,
+                        model_fact=fact.model_dump()))
+                    retain_full_passage = True
+                    continue
                 if len(quote) > 6000:
                     # The page fits the request but its exact quote need not fit
                     # one fact. Preserve all words; discard no source or qualifiers.
@@ -108,18 +116,22 @@ def line_coverage(parts, blocks):
     return details
 
 
-def reconcile_layout(parts, blocks, record):
+def reconcile_layout(parts, blocks, record, *, targeted=False):
     """Keep substantive spans intact; account for whitespace and redundant layout.
 
     Nonblank missing lines are never inferred to be headings or page numbers.
-    A layout-only duplicate can be removed only when all of its lines already
-    belong to other parts. Raw model responses stay in the enclosing audit.
+    A partial layout duplicate may leave only blank lines to reassign, and
+    every nonblank line must have a substantive owner. Raw responses stay
+    in the enclosing audit.
     """
     parts = list(parts)
     changes = []
     for block in blocks:
         lines = block.text.splitlines(keepends=True)
         counts = _counts(parts, block.id, len(lines))
+        substantive = {i for p in parts if p.block_id == block.id and p.role != 'layout'
+                       and 1 <= p.start_line <= p.end_line <= len(lines)
+                       for i in range(p.start_line, p.end_line+1)}
         retained = []
         for part in parts:
             if (part.block_id == block.id and part.role != 'layout' and not part.facts
@@ -136,13 +148,23 @@ def reconcile_layout(parts, blocks, record):
                 part = part.model_copy(update={'role': 'layout', 'title': 'Blank layout',
                     'reading_note': 'Only whitespace occurs in these literal source lines.'})
             if (part.block_id == block.id and part.role == 'layout' and not part.facts
-                    and 1 <= part.start_line <= part.end_line <= len(lines)
-                    and all(counts[i] > 1 for i in range(part.start_line, part.end_line+1))):
-                counts.subtract(range(part.start_line, part.end_line+1))
-                changes.append({'action': 'remove_redundant_layout', 'part_id': part.id,
-                                'block_id': block.id, 'start_line': part.start_line, 'end_line': part.end_line})
-            else:
-                retained.append(part)
+                    and 1 <= part.start_line <= part.end_line <= len(lines)):
+                span = range(part.start_line, part.end_line+1)
+                nonblank = {i for i in span if lines[i-1].strip()}
+                if not targeted and all(counts[i] > 1 for i in span):
+                    action = 'remove_redundant_layout'
+                elif (nonblank and nonblank <= substantive
+                      and any(counts[i] == 1 for i in span)
+                      and part.source_text == ''.join(lines[part.start_line-1:part.end_line])):
+                    action = 'remove_overlapping_layout_padding'
+                else:
+                    retained.append(part)
+                    continue
+                counts.subtract(span)
+                changes.append({'action': action, 'part_id': part.id, 'block_id': block.id,
+                                'start_line': part.start_line, 'end_line': part.end_line})
+                continue
+            retained.append(part)
         parts = retained
         cursor = 1
         while cursor <= len(lines):
@@ -166,6 +188,34 @@ def reconcile_layout(parts, blocks, record):
     if changes:
         record['layout_reconciliation'] = changes
     return parts
+
+
+def reconcile_terminal_markers(parts, blocks, result, record):
+    """After targeted reading, retain only independently proved missing footers."""
+    from adaptive_document_agent.services.summary_layout_evidence import layout_line_evidence
+    pages = {page.page_number: page.text for page in result.document.pages}
+    by_id = {block.id: block for block in blocks}
+    additions = []
+    for gap in missing_ranges(line_coverage(parts, blocks)):
+        block = by_id[gap['block_id']]
+        lines = block.text.splitlines(keepends=True)
+        index = gap['start_line']
+        if index != gap['end_line']:
+            continue
+        line = lines[index-1]
+        text = pages.get(block.page, '')
+        pos = block.char_start + sum(map(len, lines[:index-1]))
+        if not line.strip() or text[pos:pos+len(line)] != line or text[pos+len(line):].strip():
+            continue
+        proof = layout_line_evidence(line, block.page, result)
+        if len(proof) != 1 or proof[0].get('basis') != 'literal_terminal_page_marker':
+            continue
+        additions.append(SummaryPart(id=stable_id('summary_part', block.id, index, index),
+            block_id=block.id, start_line=index, end_line=index, source_page=block.page,
+            source_text=line, title='Page marker', role='layout',
+            reading_note='The last visible line is the literal printed page marker.'))
+        record.setdefault('unassigned_terminal_markers', []).append({**gap, 'proof': proof[0]})
+    return [*parts, *additions]
 
 
 def _counts(parts, block_id, length):

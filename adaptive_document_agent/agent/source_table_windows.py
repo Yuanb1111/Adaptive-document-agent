@@ -93,10 +93,8 @@ def _separate_annual_header(header, year_line, following, raw, periods):
     return _header_windows(header, year_line, ['FY' + year for year in years])
 
 
-def mask_cited_table_windows(text, quotes, pages):
-    """Mask only complete periods for which the driver cites both adjacent header tiers."""
-    if not pages or not (_WINDOW.search(text) or _DATED_COMPARISON.search(text) or _COMPACT_WINDOW.search(text)):
-        return text
+def cited_table_windows(quotes, pages):
+    """Collect only windows with both cited header tiers and matching stored columns."""
     windows = set()
     for number in {q.page for q in quotes}:
         if not (1 <= number <= len(pages) and pages[number - 1].page_number == number):
@@ -131,6 +129,14 @@ def mask_cited_table_windows(text, quotes, pages):
                             candidates.append(separate)
                 if candidates and all(candidate == candidates[0] for candidate in candidates):
                     windows.update(candidates[0])
+    return windows
+
+
+def mask_cited_table_windows(text, quotes, pages):
+    """Mask only complete periods for which the driver cites both adjacent header tiers."""
+    if not pages or not (_WINDOW.search(text) or _DATED_COMPARISON.search(text) or _COMPACT_WINDOW.search(text)):
+        return text
+    windows = cited_table_windows(quotes, pages)
     def mask(match):
         prefix = _period_kind(match)
         years = [match['year'], *re.findall(_YEAR, match['more'] or '')]

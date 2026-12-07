@@ -18,10 +18,55 @@ _CONDITION=re.compile(r'\b(?P<operator>'+_OPERATOR+r')(?P<gap>[\s-]+)'
     r'(?P<number>\d+|[A-Za-z]+(?:[\s-]+[A-Za-z]+){0,8}?)'
     r'[\s-]+(?P<unit>years?|months?|weeks?|days?|hours?)\b',re.I)
 _ENDPOINT = r'(?:\d{1,4}|[a-z]+(?:-[a-z]+)?)'
-_AGE_RANGE = re.compile(rf'\baged (?:between )?(?P<first>{_ENDPOINT}) (?:to|and) '
+_AGE_RANGE = re.compile(rf'\b(?P<noun>[a-z]+)\s+aged (?:between )?(?P<first>{_ENDPOINT}) (?:to|and) '
                         rf'(?P<last>{_ENDPOINT}) (?P<unit>years?|months?|weeks?|days?)\b', re.I)
 _ATTRIBUTIVE_BAND = re.compile(rf'(?<![\w-])(?P<first>{_ENDPOINT})-to-(?P<last>{_ENDPOINT})-'
                                r'(?P<unit>year|month|week|day) (?P<noun>[a-z]+)\b', re.I)
+_TERM_SENTENCE = re.compile(
+    r'(?:^|(?<=[.!?])\s+)(?P<subject>(?:the |our )?[a-z][a-z -]{0,65}\b(?:periods?|terms?|windows?)'
+    r'(?: [a-z-]+){0,12} (?:is|are) (?:generally |typically |normally )?)'
+    r'(?P<range>(?P<low>\d{1,4}) to (?P<high>\d{1,4}) (?:days|weeks|months|years))(?=\.(?:\s|$))', re.I)
+
+
+_QUALIFIED_YEAR = re.compile(
+    r'\b(?:in (?:early |late |mid[- ])|(?:by|at|before|after|until|through) the (?:start|end|beginning) of )'
+    r'(?:19|20)\d{2}(?![\w-]|[.,]\d)(?=\s*(?:[.,;:]|$|\b(?:to|when|for|and|with|as|before|after|by)\b))',
+    re.I)
+_TERM_ADJECTIVE = re.compile(
+    r'\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)-(?:year|month|week|day)\b'
+    r'(?= [a-z])', re.I)
+
+
+def mask_literal_timing(description, quotes):
+    """Match only time modifiers inside a fully quoted, attributed source sentence."""
+    prefix = re.match(r'^(?:states|reports|notes|explains|indicates|discloses) that ', description, re.I)
+    if not prefix:
+        return description
+    sentence = re.split(r'(?<=[.!?])\s+', description[prefix.end():], maxsplit=1)[0]
+    if not _QUALIFIED_YEAR.search(sentence) or not any(
+            sentence in re.split(r'(?<=[.!?])\s+', ' '.join(q.text.split())) for q in quotes):
+        return description
+    # Keep all other numbers, amounts, and counts visible to the quantity guard.
+    masked = _TERM_ADJECTIVE.sub(' ', _QUALIFIED_YEAR.sub(' ', sentence))
+    return description[:prefix.end()] + masked + description[prefix.end()+len(sentence):]
+
+
+def mask_literal_term_ranges(description, quotes):
+    """Bind the whole attributed term sentence, including its subject and qualifications."""
+    if not re.search(r'\d+ to \d+ (?:days|weeks|months|years)\b', description, re.I):
+        return description
+    for quote in quotes:
+        for match in _TERM_SENTENCE.finditer(' '.join(quote.text.split())):
+            if int(match['low']) >= int(match['high']):
+                continue
+            # Indirect speech can omit the issuer's possessive after "with".
+            subject = match['subject']
+            for form in {subject, re.sub(r'\bwith our ', 'with ', subject, flags=re.I)}:
+                phrase = re.escape(form + match['range'])
+                owned = re.compile(r'^(?:states|reports|notes|explains|indicates|discloses) that '
+                                   + phrase + r'(?=[.;]|$)', re.I)
+                description = owned.sub(' ', description)
+    return description
 
 
 def _identity(match: re.Match) -> tuple[str,str,str] | None:
@@ -42,15 +87,13 @@ def mask_worded_duration_conditions(text: str,proof: str) -> str:
         first, last = (cardinal_claim_text(match[k].lower()) for k in ('first', 'last'))
         if first.isdigit() and last.isdigit() and int(first) < int(last):
             return first, last, match['unit'].lower().rstrip('s')
-    bands = set()
-    populations = set()
-    for match in _AGE_RANGE.finditer(proof):
-        if band := age_band(match):
-            bands.add(band)
-            noun = re.search(r'\b([a-z]+)\s+$', proof[:match.start()], re.I)
-            if noun:
-                populations.add((band, noun[1].casefold()))
-    text = _AGE_RANGE.sub(lambda m: ' ' if not re.search(r'\d', m[0]) and age_band(m) in bands else m[0], text)
-    # An adjectival band must modify the very population named before "aged".
-    return _ATTRIBUTIVE_BAND.sub(lambda m: m['noun'] if not re.search(r'\d', m[0])
-        and (age_band(m), m['noun'].casefold()) in populations else m[0], text)
+    # Both word orders must keep the range with its own source population.
+    populations = {(band, m['noun'].casefold()) for m in _AGE_RANGE.finditer(proof)
+                   if (band := age_band(m))}
+
+    def mask_band(match):
+        if not re.search(r'\d', match[0]) and (age_band(match), match['noun'].casefold()) in populations:
+            return match['noun']
+        return match[0]
+
+    return _ATTRIBUTIVE_BAND.sub(mask_band, _AGE_RANGE.sub(mask_band, text))

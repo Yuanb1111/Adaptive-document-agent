@@ -83,6 +83,40 @@ def test_blank_gaps_and_duplicate_layout_need_no_model_retry():
         'assign_blank_lines', 'remove_redundant_layout'}
 
 
+def test_layout_around_an_already_read_passage_restores_only_its_blank_padding():
+    result, blocks, rows, part = fixture()
+    rows[2]['end_line'] = 5
+    rows.append(part(2, 4, 'layout'))
+    outcome = _read_batch(Responses([rows]), result, blocks, Event())
+    assert_complete(result, blocks, outcome)
+    ordered = sorted(outcome.parts, key=lambda p: p.start_line)
+    assert ''.join(p.source_text for p in ordered) == blocks[0].text
+    assert ordered[2].facts[0].text == rows[1]['facts'][0]['text']
+    assert [(p.start_line, p.end_line) for p in ordered if p.role == 'layout'] == [
+        (2, 2), (4, 4), (6, 6), (7, 7)]
+    assert outcome.audit['attempts'][0]['layout_reconciliation'][0]['action'] == 'remove_overlapping_layout_padding'
+
+
+def test_partial_overlap_never_discards_a_line_with_no_substantive_owner():
+    from adaptive_document_agent.agent.summary_read_binding import bind_reading, reconcile_layout
+    result, blocks, rows, part = fixture()
+    batch = SummaryReadBatch(parts=[*rows[:2], part(2, 6, 'layout')])
+    bound, _ = bind_reading(batch, blocks, result, {})
+    assert bound[-1] in reconcile_layout(bound, blocks, {})
+
+
+def test_reread_reconciles_overlap_even_without_any_missing_lines():
+    result, blocks, rows, part = fixture()
+    accepted = [rows[0], rows[-1]]
+    rows[2]['end_line'] = 5
+    additions = [rows[1], rows[2], part(3, 4, 'layout')]
+    outcome = _read_batch(Responses([accepted, accepted, additions]), result, blocks, Event())
+    assert_complete(result, blocks, outcome)
+    record = outcome.audit['missing_range_read']
+    assert record['layout_reconciliation'][0]['action'] == 'remove_overlapping_layout_padding'
+    assert ''.join(p.source_text for p in sorted(outcome.parts, key=lambda p: p.start_line)) == blocks[0].text
+
+
 @pytest.mark.parametrize('missing_content', [False, True])
 def test_missing_nonblank_line_is_read_by_model_and_existing_parts_are_preserved(missing_content):
     result, blocks, rows, part = fixture()
@@ -170,6 +204,34 @@ def test_only_a_mechanically_proven_terminal_marker_can_correct_empty_content_ro
         assert record['terminal_page_markers'][0]['proof']['basis']=='literal_terminal_page_marker'
     else:
         assert 'terminal_page_markers' not in record
+
+
+@pytest.mark.parametrize('marker,tail,accepted', [
+    ('   – 10 –', '', True), ('Page 9', '\n', True), ('10', '', False),
+    ('Revenue was 10.', '', False), ('– 10 –', '\nMore content.\n– 10 –', False)])
+def test_only_literal_terminal_page_marker_can_complete_targeted_read(marker, tail, accepted):
+    result, _, _, _ = fixture()
+    result.document.pages[0].text = 'SUMMARY\n\nCedar builds scheduling software.\n' + marker + tail
+    blocks = source_blocks(result, [1])
+    block, = blocks
+    def part(n, role):
+        return dict(block_id=block.id, start_line=n, end_line=n, title='Label',
+                    role=role, reading_note='Read the source line.', facts=[])
+    first = [part(1,'heading')]
+    patch = [part(3,'content')]
+    if tail.strip():
+        patch.extend([part(5,'heading'),part(6,'layout')])
+    client = Responses([first, first, patch])
+    outcome = _read_batch(client, result, blocks, Event())
+    assert len(client.calls) == 3
+    if not accepted:
+        assert outcome.error and not outcome.parts
+        return
+    review = assert_complete(result, blocks, outcome)
+    footer, = [p for p in review.parts if p.start_line == 4]
+    assert footer.role == 'layout' and footer.source_text == marker + tail and not footer.facts
+    proof = outcome.audit['missing_range_read']['unassigned_terminal_markers'][0]['proof']
+    assert proof['basis'] == 'literal_terminal_page_marker'
 
 
 def test_substantive_overlap_still_fails_after_bounded_targeted_read():

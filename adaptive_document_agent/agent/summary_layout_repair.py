@@ -32,7 +32,7 @@ def paginate_draft(
     repair_limit = 2 if selected else 1
     previous_feedback = None
     original_feedback, original_physical_groups = None, []
-    for attempt in range(repair_limit + 1):
+    for attempt in range(repair_limit + 2):
         record = {'attempt': attempt + 1}
         attempts.append(record)
         from .summary_draft_duplicates import deduplicate_draft
@@ -109,7 +109,24 @@ def paginate_draft(
             record['errors'].extend(initial_coverage_errors)
             if not allow_rewrite:
                 raise SummaryDraftProtocolError('Additive omission correction exceeds verified physical layout: '+str(exc)) from exc
-            if attempt == repair_limit:
+            if attempt >= repair_limit:
+                # A replacement has different paragraph geometry from the menu
+                # shown before it was written. Offer only newly measured breaks,
+                # once. Never override a refusal or allow another content edit.
+                prior = attempts[-2].get('lossless_layout_choice', {})
+                if (selected and over_budget and attempt == repair_limit
+                        and prior.get('mode') == 'replacement'
+                        and record['draft'] != attempts[-2]['draft']):
+                    from .summary_layout_choices import layout_choices, choose_layout
+                    boundaries = layout_choices(draft, catalog, review, expand)
+                    if boundaries:
+                        revised = choose_layout(gateway, draft, catalog, review, record, boundaries,
+                            schema, cancelled=cancelled, choice_only=True,
+                            instruction='Choose the paragraph boundaries for the revised copy.')
+                        if revised != draft:
+                            previous_feedback = record['layout_feedback']
+                            draft = revised
+                            continue
                 raise SummaryDraftProtocolError('Summary layout repair exhausted: '+str(exc)) from exc
             instruction = (f'Repair the physical body allocation, aiming for at most {2 * review.max_intro_slides} '
                  'concise body paragraphs in total. Combine related core points. If the user and schema '
@@ -204,7 +221,7 @@ def paginate_draft(
             record['compression_round'] = attempt + 1
             record['compression_round_limit'] = repair_limit
             choices, allocations = {}, {}
-            overflowing_group = None
+            overflowing = []
             # Reduced text height (or even fewer pages) is not budget success.
             # Always evaluate measured alternatives before spending the final
             # selected-audience repair on another unrestricted page rewrite.
@@ -222,9 +239,8 @@ def paginate_draft(
                         candidate_transfers=list(allocations), feasible=bool(allocations),
                         semantic_approval=False)
                     if not allocations and not initial_coverage_errors:
-                        from .summary_group_compression import single_overflow_group
-                        overflowing_group = single_overflow_group(draft, record['layout_feedback'],
-                                                                  review.max_intro_slides)
+                        from .summary_group_compression import overflow_groups
+                        overflowing = overflow_groups(draft, record['layout_feedback'], review.max_intro_slides)
             if choices:
                 from .summary_layout_choices import choose_layout
                 revised = choose_layout(gateway, draft, catalog, review, record, choices, schema,
@@ -233,10 +249,10 @@ def paginate_draft(
                 from .summary_layout_allocation import choose_allocation
                 revised = choose_allocation(gateway, draft, catalog, review, record, allocations, schema,
                                             cancelled=cancelled, instruction=instruction)
-            elif overflowing_group is not None:
-                from .summary_group_compression import compress_overflow_group
-                revised = compress_overflow_group(gateway, draft, overflowing_group, catalog, record,
-                                                   cancelled=cancelled)
+            elif overflowing:
+                from .summary_group_compression import compress_overflow_groups
+                revised = compress_overflow_groups(gateway, draft, overflowing, catalog, record,
+                                                    cancelled=cancelled)
             elif over_budget and any(getattr(p, 'placement', 'body') == 'appendix' for p in draft.pages):
                 from .summary_body_allocation import reallocate_body
                 revised = reallocate_body(gateway, draft, [], schema, record,

@@ -284,6 +284,7 @@ def revise_chart_pages(gateway, result, context, selection, linked, issues):
         remaining = {ref:issues[iid] for ref,iid in owners.items() if ref not in scoped and ref not in literal_edits}
         if remaining:
             scoped.update(edit_chart_context(gateway, remaining, catalog, prior_copy, scoped, source, requirements))
+    passage_retries = set()
     for attempt in range(3):
         checkpoint = ValidationIssue(code=code, stage='presentation', severity='info',
             message=json.dumps(dict(fingerprint=identity, draft=response.model_dump() if response else None,
@@ -296,12 +297,24 @@ def revise_chart_pages(gateway, result, context, selection, linked, issues):
         for ref,iid in owners.items():
             drivers = []
             if ref in scoped:
+                originals = {p['page']: p['text'] for p in context['source_pages']}
                 try:
-                    drivers = bind_chart_drivers(scoped[ref], source,
-                        pages={p['page']: p['text'] for p in context['source_pages']})
+                    drivers = bind_chart_drivers(scoped[ref], source, pages=originals)
                 except ValueError as exc:
-                    problems[ref] = str(exc)
-                    continue
+                    repaired = None
+                    if ref not in passage_retries and 'four distinct quotations' in str(exc):
+                        from .chart_decision_context import complete_driver_passages
+                        passage_retries.add(ref)
+                        repaired = complete_driver_passages(gateway, scoped[ref], source, originals)
+                    if not repaired:
+                        problems[ref] = str(exc)
+                        continue
+                    scoped[ref], choice = repaired
+                    result.validation_warnings.append(ValidationIssue(code='chart_continuous_passages',
+                        stage='presentation', severity='info', message=json.dumps(dict(
+                            insight_id=iid, choice=choice.model_dump(), revised=scoped[ref].model_dump(),
+                            final_presentation_approval=False), ensure_ascii=False)))
+                    drivers = bind_chart_drivers(scoped[ref], source, pages=originals)
                 narrative = scoped[ref].decision
                 proofs = []
             elif ref in literal_edits:
@@ -363,6 +376,24 @@ def revise_chart_pages(gateway, result, context, selection, linked, issues):
             except AuthoredPageErrors as retry:
                 if not retry.by_insight.keys() <= revised.keys():
                     raise
+                if (attempt == 2 and not problems and retry.source_context_errors
+                        and retry.source_context_errors.keys() == retry.by_insight.keys()
+                        and all(ref in scoped for ref, iid in owners.items() if iid in retry.by_insight)):
+                    # Re-author only the failed declarations against their fixed
+                    # original proofs. Do not ask for another full-page rewrite.
+                    from .chart_driver_binding_repair import repair_driver_bindings
+                    fixed = repair_driver_bindings(gateway, scoped, candidate, retry.source_context_errors,
+                                                   owners, context, source, result, requirements)
+                    if fixed:
+                        for ref, iid in owners.items():
+                            if iid in retry.by_insight:
+                                drivers = bind_chart_drivers(fixed[ref], source, pages=originals)
+                                revised[iid] = revised[iid].model_copy(update={'source_context': drivers})
+                        for decision in candidate.decisions:
+                            if decision.insight_id in revised:
+                                decision.page = revised[decision.insight_id]
+                        validate_authored_pages(candidate, context, result)
+                        return revised
                 problems.update({ref:retry.by_insight[iid] for ref,iid in owners.items() if iid in retry.by_insight})
         if not problems:
             return revised
@@ -434,6 +465,7 @@ def chart_interpretation_selection(gateway, result, context, exhibits):
         'offsets, exceptions and material remaining concentration. Keep a management characterization '
         'distinct from the plotted result. For a historical comparison repeat the measure and both '
         'exact periods in its clause. If the original comparison names years, use those years. '
+        'Prefer the exact bound annual or interim row label as scope for each matching period. '
         'Do not expand an annual label into a month and day without the exact date in its cited evidence. '
         'Cite the original paragraph or the table header, years and rows '
         'supporting that driver. The top-level passages list holds one to eight references; references '
@@ -473,7 +505,8 @@ def chart_interpretation_selection(gateway, result, context, exhibits):
         omissions = authored.omissions
         reasons = dict(omissions, **{p.finding:p.judgment for p in authored.pages})
     feedback = []
-    for attempt in range(4):
+    # The last iteration can only validate the targeted decision-field edit.
+    for attempt in range(5):
         if not order:
             chosen = selection_request(gateway, priorities, priority_schema, result, attempt, max_tokens=4000,
                 repair_missing=lambda error: repair_missing_priority_reasons(gateway, priorities, priority_schema, error))
@@ -522,7 +555,7 @@ def chart_interpretation_selection(gateway, result, context, exhibits):
                 if problems:
                     local_issues[ref] = ' '.join(problems)
             if local_issues:
-                if attempt == 3:
+                if attempt >= 3:
                     raise ValueError(json.dumps(local_issues, ensure_ascii=False))
                 authored = repair_interpretations(gateway, authored, local_issues, catalog, source, requirements, rules)
                 continue
@@ -556,7 +589,14 @@ def chart_interpretation_selection(gateway, result, context, exhibits):
             try:
                 validate_authored_pages(selection, context, result)
             except AuthoredPageErrors as exc:
-                if attempt == 3:
+                if attempt >= 3:
+                    if attempt == 3:
+                        from .chart_exhibit_copy_repair import repair_direction_fields
+                        fixed = repair_direction_fields(gateway, authored, exc, dict(zip(refs, ids, strict=True)),
+                                                        catalog, source, requirements)
+                        if fixed is not None:
+                            authored = fixed
+                            continue
                     raise
                 if (not tried_driver_bindings and exc.source_context_errors
                         and exc.source_context_errors.keys() == exc.by_insight.keys()):
@@ -587,6 +627,8 @@ def chart_interpretation_selection(gateway, result, context, exhibits):
             result.validation_warnings.append(ValidationIssue(code='chart_interpretation_draft_rejected',
                 stage='presentation', severity='warning', message=json.dumps(dict(attempt=attempt + 1,
                     draft=authored.model_dump(), error=last_error, final_presentation_approval=False),ensure_ascii=False)))
+            if attempt >= 3:
+                break
             if not order:
                 priorities = [*priorities, wire(dict(previous_selection=refs, issue=last_error))]
             feedback = [wire(dict(draft=authored.model_dump(),

@@ -92,6 +92,31 @@ def source_priority_schema(packet):
         reasons=(reasons,...))
 
 
+def unassigned_priority_reasons(schema, failure):
+    """Separate non-owner annotations only if every actual decision is complete."""
+    usage, cause = failure.response.usage, failure.__cause__
+    if (not issubclass(schema, SourcePrioritySelection) or not usage or usage.finish_reason != 'stop'
+            or not isinstance(cause, ValidationError)):
+        return None
+    errors = cause.errors(include_input=False, include_url=False)
+    if not errors or any(e['type'] != 'extra_forbidden' or len(e['loc']) != 2
+                         or e['loc'][0] != 'reasons' for e in errors):
+        return None
+    try:
+        original = json.loads(failure.response.text, object_pairs_hook=unique_json_object)
+        extras = {e['loc'][1] for e in errors}
+        if extras.intersection(original['ordered_insight_ids']) or extras.intersection(
+                original.get('related_reading_pages', {})):
+            return None
+        reasons = dict(original['reasons'])
+        unassigned = {key: reasons.pop(key) for key in sorted(extras)}
+        if not all(isinstance(value, str) for value in unassigned.values()):
+            return None
+        return schema.model_validate({**original, 'reasons': reasons}), unassigned
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
 def repair_missing_priority_reasons(gateway, messages, schema, failure):
     """Use the existing correction for missing reasons while freezing the selection."""
     usage=failure.response.usage

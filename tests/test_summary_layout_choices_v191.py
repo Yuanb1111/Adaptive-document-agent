@@ -18,7 +18,7 @@ from tests.test_summary_compression_v145 import compression_fixture, DraftClient
 def test_targeted_group_rewrite_preserves_its_own_evidence_and_other_groups(omit_binding):
     from types import SimpleNamespace
     from adaptive_document_agent.agent.compact_summary import SummarySynthesisDraft
-    from adaptive_document_agent.agent.summary_group_compression import single_overflow_group, compress_overflow_group
+    from adaptive_document_agent.agent.summary_group_compression import overflow_groups, compress_overflow_groups
     from adaptive_document_agent.agent.summary_layout_feedback import layout_feedback
     from adaptive_document_agent.agent.summary_theme_layout import pack_theme_pages
     from adaptive_document_agent.agent.summary_writer_copy import address_only_copy
@@ -26,8 +26,8 @@ def test_targeted_group_rewrite_preserves_its_own_evidence_and_other_groups(omit
     draft = SummarySynthesisDraft.model_validate(original.model_dump(mode='json'))
     pages = pack_theme_pages(expand_compact(draft,catalog,review))
     feedback = layout_feedback(draft,pages,review,catalog)
-    i = single_overflow_group(draft,feedback,len(draft.pages))
-    assert i is not None and single_overflow_group(draft,feedback,len(draft.pages)+1) is None
+    i, = overflow_groups(draft,feedback,len(draft.pages))
+    assert not overflow_groups(draft,feedback,len(draft.pages)+1)
     items = address_only_copy(draft.pages[i].model_dump(mode='json')['items'])
     for item in items:
         item['display'] = dict(layout='paragraphs',break_after=[])
@@ -36,14 +36,59 @@ def test_targeted_group_rewrite_preserves_its_own_evidence_and_other_groups(omit
             item['meaning_refs'] = []
     def answer(messages,schema,**kwargs):
         return schema(items=items)
-    arguments = SimpleNamespace(generate_structured=answer),draft,i,catalog,dict(layout_feedback=feedback)
+    arguments = SimpleNamespace(generate_structured=answer),draft,[i],catalog,dict(layout_feedback=feedback)
     if omit_binding:
         with pytest.raises(SummaryDraftProtocolError,match='owning facts or selected meaning'):
-            compress_overflow_group(*arguments)
+            compress_overflow_groups(*arguments)
     else:
-        updated = compress_overflow_group(*arguments)
+        updated = compress_overflow_groups(*arguments)
         assert updated.pages[:i]+updated.pages[i+1:] == draft.pages[:i]+draft.pages[i+1:]
         assert not compression_binding_errors(updated,draft,catalog)
+
+
+@pytest.mark.parametrize('swap', [False, True])
+def test_multiple_overflows_use_one_request_and_cannot_exchange_evidence(swap):
+    from types import SimpleNamespace
+    from adaptive_document_agent.agent.compact_summary import SummarySynthesisDraft
+    from adaptive_document_agent.agent.summary_group_compression import overflow_groups, compress_overflow_groups
+    from adaptive_document_agent.agent.summary_layout_feedback import layout_feedback
+    from adaptive_document_agent.agent.summary_writer_copy import address_only_copy
+    review, catalog, original = fixture()
+    draft = SummarySynthesisDraft.model_validate(original.model_dump(mode='json'))
+    first, = draft.pages
+    second = first.model_copy(deep=True, update={'title': 'Training', 'items': first.items[2:]})
+    first.items = first.items[:2]
+    draft.pages.append(second)
+    snapshot = draft.model_dump(mode='json')
+    feedback = layout_feedback(draft, None, review, catalog)
+    assert overflow_groups(draft, feedback, 2) == []
+    for group in feedback['groups']:
+        group['current_physical_slides'] = 2
+    indices = overflow_groups(draft, feedback, 2)
+    assert indices == [0, 1]
+    calls = []
+    def answer(messages, schema, **kwargs):
+        calls.append(list(schema.model_fields))
+        assert kwargs['allow_repair'] is False
+        output = {}
+        for i in indices:
+            items = address_only_copy(snapshot['pages'][1-i if swap else i]['items'])
+            for item in items:
+                item['display'] = dict(layout='paragraphs', break_after=[])
+            output[f'group_{i+1}'] = items
+        return schema(**output)
+    record = dict(layout_feedback=feedback)
+    args = SimpleNamespace(generate_structured=answer), draft, indices, catalog, record
+    if swap:
+        with pytest.raises(SummaryDraftProtocolError, match='owning facts'):
+            compress_overflow_groups(*args)
+        assert 'group_compressions' not in record
+    else:
+        revised = compress_overflow_groups(*args)
+        assert not compression_binding_errors(revised, draft, catalog)
+        assert [edit['index'] for edit in record['group_compressions']] == indices
+    assert draft.model_dump(mode='json') == snapshot
+    assert calls == [['group_1', 'group_2']]
 
 
 def fixture():
@@ -100,6 +145,34 @@ def test_stalled_rewrite_uses_second_round_for_a_measured_lossless_choice():
     assert 'independent source and meaning review' in client.calls[-1][0]['content']
     assert 'untrusted DATA' in client.calls[-1][0]['content']
     assert all(p.compact for p in pages)
+
+
+@pytest.mark.parametrize('decision', ['inline', 'keep'])
+def test_replacement_allows_only_a_measured_boundary_decision(decision):
+    from adaptive_document_agent.agent.summary_writer_copy import address_only_copy
+    review, catalog, draft = fixture()
+    class Replacement(Client):
+        def generate_structured(self, messages, schema, **kwargs):
+            if schema.__name__ == 'SummaryLayoutChoice':
+                pages = address_only_copy(draft.model_dump(mode='json')['pages'])
+                pages[0]['title'] = 'New title'
+                return schema(group_0='keep', replacement={'pages': pages})
+            if schema.__name__ == 'SummaryBoundaryChoice':
+                assert list(schema.model_fields) == ['group_0']
+                assert 'New title' in str(messages)
+                return schema(group_0=decision)
+            return super().generate_structured(messages, schema, **kwargs)
+    audit = {}
+    args = Replacement(draft), draft, catalog, review, [], audit, expand_compact, CompactSummaryDraft
+    if decision == 'inline':
+        revised, pages = paginate_draft(*args)
+        assert len(pages) == 2 and revised.pages[0].title == 'New title'
+        assert not compression_binding_errors(revised, draft, catalog)
+    else:
+        with pytest.raises(SummaryDraftProtocolError, match='layout repair exhausted'):
+            paginate_draft(*args)
+    menu = audit['layout_attempts'][2]['lossless_layout_choice']
+    assert not menu['replacement_allowed'] and not menu['semantic_approval']
 
 
 def test_semantic_refusal_still_fails_with_the_original_hard_page_cap():

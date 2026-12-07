@@ -2,6 +2,31 @@ from adaptive_document_agent.agent.chart_decision_context import literal_interim
 from adaptive_document_agent.models.executive_brief import BriefQuote
 
 
+def test_full_passage_requires_model_choice_and_exact_source_continuity():
+    from types import SimpleNamespace
+    from adaptive_document_agent.agent.chart_decision_context import (
+        ChartDecisionContext, bind_chart_drivers, complete_driver_passages)
+    source = {f'p1.{i}': BriefQuote(page=1, text=f'Original table row {i}.') for i in range(1, 10)}
+    original = '\n'.join(q.text for q in source.values())
+    refs = list(source)[::2]
+    draft = ChartDecisionContext(decision='Check the reconciliation.', drivers=[
+        dict(scope='Cash flow', description='describes the original reconciliation.', passages=refs)])
+    calls = []
+
+    def reply(messages, schema, **kwargs):
+        calls.append(messages)
+        return schema(use_continuous_passages=len(calls) == 2, reason='Independent simulated decision.')
+
+    gw = SimpleNamespace(generate_structured=reply)
+    assert not complete_driver_passages(gw, draft, source, {1: original})
+    revised, _ = complete_driver_passages(gw, draft, source, {1: original})
+    bound, = bind_chart_drivers(revised, source, pages={1:original})
+    assert bound.quote.text == original
+    assert draft.drivers[0].passages == refs and revised.drivers[0].passages == list(source)
+    assert not complete_driver_passages(gw, draft, source, {1:original.replace('\n', ' extra ')})
+    assert len(calls) == 2
+
+
 def test_driver_preserves_four_passages_and_rejects_unknown_or_excess_proof():
     import pytest
     from pydantic import ValidationError

@@ -7,6 +7,35 @@ from adaptive_document_agent.agent.reported_source_context import QualifiedSourc
 from adaptive_document_agent.agent.source_context_periods import mask_source_periods
 
 
+def test_description_feedback_distinguishes_narrative_year_from_fiscal_label():
+    from adaptive_document_agent.agent.reported_source_context import (
+        qualified_source_statement, reported_source_components)
+    from adaptive_document_agent.models.executive_brief import BriefQuote
+    from adaptive_document_agent.agent.source_context_periods import description_period_feedback
+    proof = 'The adjustment affected cash flow in 2021, mainly because of timing.'
+    quote = BriefQuote(page=1, text=proof)
+    periods = ['2021-12-31']
+
+    def check(text):
+        item = QualifiedSourceCopy(scope='Adjustments', description=text, quote=quote)
+        statement = qualified_source_statement(item)
+        feedback = {}
+        _, accepted = reported_source_components('Check timing. ' + statement, [quote],
+            periods=periods, declared=[item], binding_feedback=feedback)
+        return accepted, feedback.get(statement, {})
+
+    description = 'Reports a cash flow adjustment in FY2021.'
+    accepted, feedback = check(description)
+    assert not accepted and feedback['unbound_description_period_labels'] == ['FY2021']
+    assert feedback['literal_timing_in_this_proof'] == ['in 2021'] and not feedback['semantic_approval']
+    assert not description_period_feedback(description, ['FY2021'], proof)
+    for other in ['The balance was 2021 units.', 'At December 31, 2021.', 'In 2020, timing differed.']:
+        assert not description_period_feedback(description, periods, other)['literal_timing_in_this_proof']
+    assert check('Reports a cash flow adjustment in 2021.')[0]
+    assert not check('Reports a cash flow adjustment of 2021 units.')[0]
+    assert not check('Reports a cash flow adjustment in 2019.')[0]
+
+
 def test_mixed_annual_and_interim_scope_requires_both_source_windows():
     scope = 'Operating metrics, 2021–six months ended June 30, 2024'
     proof = 'Conditions in 2021 and 2022, and in the six months ended June 30, 2024.'
@@ -145,6 +174,10 @@ def test_literal_ordered_year_comparison_can_be_repeated_in_its_description():
 
 
 @pytest.mark.parametrize('text,proof,accepted', [
+    ('Sales arrangements changed since late 2022.', 'Since late 2022, we have explored changes.',True),
+    ('Sales arrangements changed since early 2022.', 'Since late 2022, we have explored changes.',False),
+    ('Sales arrangements changed since late 2022.', 'Since 2022, we have explored changes.',False),
+    ('Sales arrangements changed since late 2022.', 'Since late 2022 units were sold.',False),
     ('Moving production in-house since 2022 contributed to the shift.',
      'Production moved in-house since 2022, and logistics changed.',True),
     ('Moving production in-house since 2022 contributed to the shift.',

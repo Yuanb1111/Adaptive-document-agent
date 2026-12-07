@@ -83,6 +83,9 @@ def settings_for(path: Path, provider: str, model: str) -> LLMSettings:
 
 
 def run(args) -> dict:
+    strict_cold = getattr(args, 'strict_cold', False)
+    if strict_cold and (not args.fresh or args.checkpoint is not None or args.provider != 'openai'):
+        raise ValueError('--strict-cold requires --fresh with OpenAI and no checkpoint argument')
     source = None
     if not args.fresh:
         if args.checkpoint is None:
@@ -95,7 +98,7 @@ def run(args) -> dict:
     settings = settings_for(args.env, args.provider, args.model)
     overrides = {key: getattr(args, argument) for key, argument in (
         ('discovery_workers', 'workers'), ('brief_initial_findings', 'brief_findings'),
-        ('openai_fast_mode', 'openai_fast_mode'))
+        ('openai_fast_mode', 'openai_fast_mode'), ('timeout_seconds', 'request_timeout_seconds'))
         if getattr(args, argument, None) is not None}
     if overrides:
         settings = settings.model_copy(update=overrides)
@@ -103,6 +106,11 @@ def run(args) -> dict:
     args.output.mkdir(parents=True, exist_ok=False)
 
     class DiagnosticGateway(LLMGateway):
+        def _record(self, response, **kwargs):
+            super()._record(response, **kwargs)
+            if strict_cold and (response.usage is None or response.usage.cached_input_tokens != 0):
+                raise RuntimeError('Strict cold start requires a confirmed zero cached input token count.')
+
         def generate_structured(self, messages, response_model, **kwargs):
             try:
                 value = super().generate_structured(messages, response_model, **kwargs)
@@ -127,13 +135,14 @@ def run(args) -> dict:
                     value.model_dump_json(indent=2), encoding='utf-8')
             return value
 
-    gateway = DiagnosticGateway(create_llm_client(settings), settings, cache_enabled=False)
+    client = create_llm_client(settings, isolate_prompt_cache=True) if strict_cold else create_llm_client(settings)
+    gateway = DiagnosticGateway(client, settings, cache_enabled=False)
     started = perf_counter()
     gateway.run_deadline = AnalysisDeadline(limit_seconds=args.analysis_timeout_seconds)
     summary = dict(started_at=datetime.now(timezone.utc).isoformat(),
         provider=settings.provider.value, model=settings.model, original_sha256=source_hash,
         checkpoint=None if args.fresh else str(args.checkpoint), resume_supplied=source is not None,
-        request_cache_enabled=False,
+        request_cache_enabled=False, strict_cold=strict_cold, request_timeout_seconds=settings.timeout_seconds,
         cloud_request_limit=gateway.discovery_workers,
         initial_brief_capacity=settings.brief_initial_findings,
         mode='live_fresh_pdf' if args.fresh else 'live_reporting_resume',
@@ -146,6 +155,8 @@ def run(args) -> dict:
         with summary_lock:
             summary['elapsed_seconds'] = round(perf_counter() - started, 3)
             summary['llm_calls'] = len(gateway.usage)
+            summary['provider_cached_input_tokens'] = sum(u.get('cached_input_tokens') or 0 for u in gateway.usage)
+            summary['missing_cache_metrics'] = sum(u.get('cached_input_tokens') is None for u in gateway.usage)
             (args.output / 'run_summary.json').write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding='utf-8')
             (args.output / 'llm_usage.json').write_text(json.dumps(gateway.usage, ensure_ascii=False, indent=2), encoding='utf-8')
 
@@ -167,6 +178,8 @@ def run(args) -> dict:
         from adaptive_document_agent.agent.orchestrator import DocumentOrchestrator
         result = DocumentOrchestrator(gateway).analyse_pdf(raw_pdf,
             resume=None if args.fresh else source, progress=progress)
+        if strict_cold and (not gateway.usage or any(u.get('cached_input_tokens') != 0 for u in gateway.usage)):
+            raise RuntimeError('Unverified or cached input in strict cold start.')
         ready = is_complete(result)
         summary.update(status=result.pipeline_state, pipeline_complete=ready,
             complete=ready and not args.export_pptx,
@@ -183,6 +196,11 @@ def run(args) -> dict:
             (args.output / 'analysis_data.json').write_text(result.model_dump_json(indent=2), encoding='utf-8')
     except Exception as exc:
         summary.update(status='failed', complete=False, error_type=type(exc).__name__, error=str(exc))
+        failed_calls = [u for u in gateway.usage if u['status'] == 'request_failed']
+        if failed_calls:
+            last = failed_calls[-1]
+            summary.update(failed_stage=last['stage'], failed_operation=last['operation'],
+                           failed_http_status=(last.get('attempts') or [{}])[-1].get('http_status'))
         if summary.get('pipeline_complete') and args.export_pptx:
             summary['failed_stage'] = 'pptx_export'
         reports = {}
@@ -208,7 +226,10 @@ if __name__ == '__main__':
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--export-pptx', action='store_true')
     parser.add_argument('--fresh', action='store_true', help='Read only the original PDF; ignore checkpoints and start from ingestion without any saved analysis')
+    parser.add_argument('--strict-cold', action='store_true', help='Isolate each OpenAI request and require zero reported cached input tokens')
     parser.add_argument('--analysis-timeout-seconds', type=float, help='One shared attempt budget, 60–7200 seconds; default ANALYSIS_TIMEOUT_SECONDS or 900')
+    parser.add_argument('--request-timeout-seconds', type=float,
+                        help='Per-provider request timeout, capped by remaining analysis time. Defaults to LLM_TIMEOUT_SECONDS.')
     parser.add_argument('--workers', type=int, choices=range(1, 9), help='Shared cloud request limit (1–8); local and stateful clients remain serial')
     parser.add_argument('--openai-fast-mode', action=argparse.BooleanOptionalAction, default=None,
                         help='Request Fast for supported models on the direct OpenAI API. Pricing varies by model. '

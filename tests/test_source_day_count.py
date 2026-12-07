@@ -13,6 +13,23 @@ DEFINITION = ('The ratio is calculated by dividing the average balance by revenu
 COPY = 'The source uses 360 days for a given year and 180 days for a six-month period in this calculation.'
 
 
+@pytest.mark.parametrize('basis', ['conventions for annual and six-month periods', 'annual and six-month conventions'])
+def test_annual_and_interim_conventions_require_one_unambiguous_literal_definition(basis):
+    from adaptive_document_agent.services.source_day_count import expand_day_count_basis
+    from adaptive_document_agent.models.executive_brief import BriefQuote
+    source = BriefQuote(page=1, text=DEFINITION)
+    copy = 'Describes the day count with distinct ' + basis + '.'
+    expanded = expand_day_count_basis(copy, [source])
+    assert 'conventions that use 360 days for a given year and 180 days for a six-month period.' in expanded
+    assert '180' not in mask_day_count_conventions(expanded, literal_day_count_conventions(DEFINITION))
+    assert expand_day_count_basis(copy, []) == copy
+    assert expand_day_count_basis(copy, [source, BriefQuote(page=2, text=DEFINITION.replace('360', '365'))]) == copy
+    for other in (copy.replace('six-', 'five-'), copy.replace('day count', 'reported balance')):
+        assert expand_day_count_basis(other, [source]) == other
+    for foreign in (DEFINITION.replace(' and ', ' or '), DEFINITION.replace('six-month', 'five-month')):
+        assert expand_day_count_basis(copy, [BriefQuote(page=1, text=foreign)]) == copy
+
+
 def test_literal_parameters_preserve_values_and_do_not_expand_measurements():
     phrases = literal_day_count_conventions(DEFINITION)
     assert phrases == {'360 days for a given year', '180 days for a six-month period'}

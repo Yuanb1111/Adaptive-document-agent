@@ -8,6 +8,34 @@ from tests.introduction_review_helpers import review_payload, review_response
 from tests.test_compact_summary_v111 import fixture
 
 
+@pytest.mark.parametrize('addition,next_reason,allowed', [
+    ('under normal operating conditions', 'Also retain with the original equipment.', True),
+    ('under normal operating conditions', 'Still needs normal operating conditions.', False),
+    ('under normal operating conditions', 'Also retain a synthetic invented exception.', False),
+    ('in a minor rewrite', 'Also retain with the original equipment.', False),
+])
+def test_parallel_qualification_needs_literal_progress_and_new_evidence(addition, next_reason, allowed):
+    from adaptive_document_agent.agent.introduction_audience_review import IntroductionAudienceReview
+    from adaptive_document_agent.agent.introduction_recovery import IntroductionRepairBudget
+    _, reading, _ = fixture(3)
+    part = reading.parts[0]
+    part.source_text = 'Coverage applies under normal operating conditions with the original equipment.'
+    budget = IntroductionRepairBudget()
+
+    def review(attempt, text, reason):
+        values = [dict(part_id=part.id, required_meanings=[dict(meaning=text)])]
+        verdict = IntroductionAudienceReview(accepted=False, reason=reason, findings=[
+            dict(kind='meaning', issue_type='missing_qualification', part_id=part.id,
+                 meaning_id=part.id + ':meaning-1', current_meaning=text,
+                 source_quote=part.source_text, reason=reason)])
+        return budget.allow_repair(values, verdict, reading, attempt=attempt)
+
+    assert review(1, 'Coverage applies.', 'Restore normal operating conditions.')
+    assert review(2, 'Coverage applies ' + addition + '.', next_reason) is allowed
+    assert not reading.plan_audits[-1]['introduction_recovery_budget']['semantic_approval']
+    assert not review(3, 'Coverage applies ' + addition + '.', next_reason)
+
+
 class SplitConditionClient:
     def __init__(self, reading, *, reject_again=False):
         self.reading = reading

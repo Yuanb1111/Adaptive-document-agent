@@ -155,6 +155,8 @@ def select_introduction_audience(gateway, result, review, *, cancelled=None):
          'may contain multiple independent assertions; do not treat their common subject, '
          'period or attribution as grounds for bundling them. '
          'Verify EVERY meaning as actual audience copy against its OWN complete source part. '
+         'Identify all material missing qualifications for the same assertion in one finding, '
+         'quoting the omitted terms together, so the next draft can address them in one pass. '
          'Reject unsupported values, scope, causal claims, units, periods, attribution and uncertainty. '
          'Canonical source_quote fields are the original owning passage copied by Python and '
          'retained in the audit, not evidence authored by a model. This review wire references '

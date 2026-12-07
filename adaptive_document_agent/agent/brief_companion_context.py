@@ -2,6 +2,39 @@
 import re
 
 
+def add_exhibit_evidence(excerpts, pages, slides, selection):
+    """Supply the retained charts' literal qualifications alongside their numbers."""
+    from adaptive_document_agent.services.source_quotes import normalize_quote
+    from .retained_analysis import RetainedAnalysisSelection
+
+    if not selection:
+        return
+    selected = RetainedAnalysisSelection.model_validate(selection)
+    active = {iid: set(s.source_pages) for s in slides if s.slide_type == 'analysis'
+              and s.chart_ids for iid in s.insight_ids}
+    for decision in selected.decisions:
+        if (decision.decision != 'include' or not decision.page
+                or decision.insight_id not in selected.ordered_insight_ids
+                or decision.insight_id not in active):
+            continue
+        for quote in decision.page.all_context_evidence:
+            page, text = quote.page, quote.text
+            if page not in active[decision.insight_id] or page not in pages:
+                continue
+            existing = excerpts.get(page, '')
+            literal = normalize_quote(text)
+            if not literal or literal in normalize_quote(existing):
+                continue
+            if text not in pages[page]:
+                if literal not in normalize_quote(pages[page]):
+                    raise ValueError('Retained exhibit qualification is not on its original page.')
+                # A typography-only match does not identify raw offsets. Use
+                # the actual PDF page, never model-normalized source text.
+                excerpts[page] = pages[page]
+            else:
+                excerpts[page] = (existing + '\n[SEPARATE SOURCE PASSAGE]\n' if existing else '') + text
+
+
 def companion_excerpts(result, selected, *, max_chars=24000, max_pages=6):
     """Keep literal nearby tables/narrative sharing selected source identities.
 

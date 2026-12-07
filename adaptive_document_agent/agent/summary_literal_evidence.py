@@ -6,6 +6,10 @@ from adaptive_document_agent.services.summary_validation import annotation_numbe
 
 def literal_facts(source, page):
     """No semantic assertions: these chunks require later model-authored copy."""
+    text = source.strip()
+    if 0 < len(text) < 8:
+        return [SummaryFact(label='Source passage', text=text, source_quote=text,
+                            source_pages=[page], evidence_only=True)]
     return [SummaryFact(label='Source passage', text=quote, source_quote=quote,
                         source_pages=[page], evidence_only=True)
             for quote in split_literal_quote(source.strip(), limit=6000)]

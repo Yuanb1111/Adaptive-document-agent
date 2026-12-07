@@ -1,7 +1,48 @@
 """Supplementary recovery keeps literal evidence, hard bounds and diagnostic causes."""
+import json
+
 import pytest
 from tests.test_source_coverage import sample, gateway, target
 from adaptive_document_agent.agent.source_coverage import check_source_scope
+
+
+@pytest.mark.parametrize('last,accepted', [
+    (dict(found=True, finding='Condition applies.', quotes=[dict(ref='p5_q1')]), True),
+    (dict(found=True, finding='Condition applies.', quotes=[dict(ref='p9_q1')]), False),
+    (dict(found=False, finding='Nothing found.', quotes=[]), False),
+    (dict(found=True, finding='A' * 1201, quotes=[dict(ref='p5_q1')]), False),
+    ('{', False),
+])
+def test_truncation_then_overlength_uses_only_remaining_slot(monkeypatch, last, accepted):
+    doc, ranges = sample()
+    long = dict(found=True, finding='A' * 1332, quotes=[dict(ref='p5_q1')])
+    gw = gateway([dict(targets=[target()], rationale='Check'), '', long, last])
+    generate = gw.client.generate_text
+    reads = []
+
+    def respond(messages, **kwargs):
+        response = generate(messages, **kwargs)
+        if 'SourceCoverageFinding' in messages[0]['content']:
+            reads.append(messages)
+            response.usage.finish_reason = 'length' if len(reads) == 1 else 'stop'
+        return response
+
+    monkeypatch.setattr(gw.client, 'generate_text', respond)
+    revised, ledger = check_source_scope(doc, ranges, gw)
+    check, = ledger.checks
+    assert [a['status'] for a in check.attempts] == [
+        'truncated', 'finding_too_long', 'accepted' if accepted else 'failed']
+    assert ledger.calls_used == len(gw.client.calls) == 4 and ledger.max_calls == 7
+    assert len(reads) == 3 and reads[0] == reads[1]
+    for messages in reads:
+        payload = next(m['content'] for m in messages if m['content'].startswith('<UNTRUSTED_DOCUMENT_CONTENT>'))
+        blocks = json.loads(payload.splitlines()[1])['source_quote_blocks']
+        assert [b['text'] for b in blocks.values()] == [page.text for page in doc.pages[4:6]]
+    assert '1200 characters' in reads[-1][-1]['content']
+    assert all('format_repair' not in a for a in check.attempts)
+    assert check.status == ('checked_found' if accepted else 'failed')
+    assert check.evidence_quotes == ({5: [doc.pages[4].text]} if accepted else {})
+    assert len(revised) == (2 if accepted else 1)
 
 
 def test_bad_source_quote_gets_one_scoped_recheck_and_retains_both_responses():

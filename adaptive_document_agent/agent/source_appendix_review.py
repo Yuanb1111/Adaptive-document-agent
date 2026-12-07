@@ -227,6 +227,27 @@ def _fit_conclusions(gateway, proposal, passages, entry):
     raise ValueError('No complete proposed appendix wording fits the field limits: ' + str(missing))
 
 
+def _new_section_objection(attempts, feedback, original_count):
+    """A changed section with a new objection can use the final scoped correction."""
+    def body(entry, sid):
+        draft = entry['draft']
+        indexes = {i for decision in draft['decisions'] if decision['section_id'] == sid
+                   for i in decision['brief_item_indexes']}
+        return tuple(item['text'].strip() for i, item in enumerate(draft['additions'], original_count)
+                     if i in indexes)
+
+    prior = [e for e in attempts[:-1] if 'review' in e]
+    if not prior:
+        return True
+    for sid, reason in feedback.items():
+        if any(v['reason'].strip() == reason.strip() for e in prior
+               for v in e['review']['verdicts'] if v['section_id'] == sid and not v['accepted']):
+            continue
+        if all(body(attempts[-1], sid) != body(e, sid) for e in prior):
+            return True
+    return False
+
+
 def integrate_source_appendix(gateway, result, brief, checks, context, audit, progress, previous):
     from .source_integration_review import SourceIntegrationReview, _fingerprint, _validate
     from .structured_output_correction import schema_feedback
@@ -285,6 +306,8 @@ def integrate_source_appendix(gateway, result, brief, checks, context, audit, pr
             'limit is the TOTAL for the requested sections after reserving all locked items. For a rejected '
             'section return its complete replacement. Preserve supported material conditions from the current '
             'copy while addressing the reviewer; edit existing conclusions before adding new ones. '
+            'Preserve the concrete differences between material alternatives with their respective '
+            'conditions. Avoid merely saying that terms vary. Distinguish stated terms from observed results. '
             'Do not generalize a time interval or threshold into an unspecified period or limit.'},
             *requirements, untrusted_document_message(json.dumps(dict(context={**context, 'available_new_items': remaining},
                 requested=sorted(pending), previous={sid: row.model_dump() for sid, row in sections.items()},
@@ -324,9 +347,9 @@ def integrate_source_appendix(gateway, result, brief, checks, context, audit, pr
             try:
                 merged = _validate(draft, result, brief, checks)
             except ValueError as exc:
-                if ': unsupported numeric claims ' not in str(exc):
+                from .appendix_conclusion_numbers import conclusion_number_error, repair_conclusion_numbers
+                if not conclusion_number_error(exc):
                     raise
-                from .appendix_conclusion_numbers import repair_conclusion_numbers
                 if not repair_conclusion_numbers(gateway, result, updated, passages, entry):
                     raise
                 draft, bindings = _assemble(proposed, passages, checks, brief)
@@ -344,14 +367,17 @@ def integrate_source_appendix(gateway, result, brief, checks, context, audit, pr
         review = review_output(gateway, [{'role':'system','content': PLACEMENT +
             ' Independently judge each exact disposition against the supplied original text and what the reader '
             'will actually see in the merged body and appendix. The indexed passages together reproduce '
-            'every character of complete_physical_pdf_pages. A statement limited to those physical pages '
+            'every character of complete_physical_pdf_pages. The visible appendix contains every ID in '
+            'visible_appendix_passages in order. body_links and decision references are selective navigation '
+            'targets only. Check the body separately for material distinctions needed for the decision. '
+            'A statement limited to those physical pages '
             'has that scope only. Reject unsupported numbers, decision-changing '
             'omissions, misleading predicates, weak analysis or unjustified omissions. A source link alone '
             'cannot substitute for a decision-changing condition in the body. Explain each failed verdict '
             'by naming the affected conclusion and the precise correction. Return one verdict per section.'},
             *requirements, untrusted_document_message(json.dumps(dict(context=context, merged_body=merged.model_dump(),
                 decisions=[dict(**d.model_dump(exclude={'evidence'}), references=sections[d.section_id].references)
-                           for d in draft.decisions], body_links=bindings),
+                           for d in draft.decisions], body_links=bindings, visible_appendix_passages=list(passages)),
                 ensure_ascii=False))], SourceIntegrationReview, entry, checks, {'review_format':0},
                 token_limits=(8192, 16384))
         entry['review'] = review.model_dump(mode='json')
@@ -363,6 +389,8 @@ def integrate_source_appendix(gateway, result, brief, checks, context, audit, pr
             result.validation_warnings.append(ValidationIssue(code='source_integration_review', stage='report',
                 severity='info', related_ids=list(checks), message=json.dumps(audit, ensure_ascii=False)))
             return merged
-        if attempt == 2 and any('review' in prior for prior in audit['attempts'][:-1]):
-            break
+        if attempt == 2:
+            if not _new_section_objection(audit['attempts'], feedback, len(brief.items)):
+                break
+            entry['final_scoped_correction'] = sorted(pending)
     raise ValueError('Supplementary source appendix review: ' + json.dumps(feedback, ensure_ascii=False))

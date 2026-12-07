@@ -49,6 +49,57 @@ def native_fixture(monkeypatch):
     monkeypatch.setattr(module, 'require_exported_budgets', require)
 
 
+def test_deferred_retained_brief_reaches_whole_finding_selection_before_the_cap(monkeypatch):
+    from adaptive_document_agent.agent import executive_brief, presentation_budget_refinement
+    from adaptive_document_agent.agent.brief_budget_schedule import complete_deferred_brief
+    from adaptive_document_agent.services.slide_budgets import require_exported_budgets
+    from adaptive_document_agent.models.executive_brief import ExecutiveBrief
+    result = prepared()
+    result.executive_brief = None
+    native_fixture(monkeypatch)
+    llm = gateway([proposal(result)])
+    brief = ExecutiveBrief.model_construct(title='Reviewed briefing', items=[])
+    monkeypatch.setattr(executive_brief.ExecutiveBriefWriter, 'generate', lambda *_: brief)
+    complete_deferred_brief(llm, result)
+    assert result.executive_brief is brief
+    with pytest.raises(ValueError, match='3 physical slides'):
+        require_exported_budgets(presentation_budget_refinement.measure(result)[0], result)
+    assert refine_retained_budget(llm, result)
+    deck, counts = presentation_budget_refinement.measure(result)
+    assert counts['body'] == 2
+    require_exported_budgets(deck, result)
+    with pytest.raises(ValueError, match='Retained-analysis evidence'):
+        require_topic_coverage(result)
+
+
+def test_replacement_survives_reselection_after_continuation_page_growth(monkeypatch):
+    result = prepared()
+    native_fixture(monkeypatch)
+    first, incoming = retained.selected_record(result)['selection']['ordered_insight_ids']
+    bad = proposal(result)
+    good = deepcopy(bad)
+    for decision in good['decisions']:
+        decision['include'] = decision['insight_id'] == incoming
+    llm = gateway([bad, good])
+    assert refine_retained_budget(llm, result, required=(incoming,), omission_reason='Missing context')
+    assert retained.selected_record(result)['selection']['ordered_insight_ids'] == [incoming]
+    assert len(llm.usage) == 2
+    audit = json.loads(result.validation_warnings[-1].message)
+    assert not audit['final_source_approval'] and not audit['attempts'][0]['fits']
+    assert 'required_insight_id' in audit['attempts'][0]['error']
+    assert audit['attempts'][1]['fits']
+
+
+def test_repeated_removal_of_omission_correction_cannot_change_plan(monkeypatch):
+    result = prepared()
+    before = result.presentation_plan.model_copy(deep=True)
+    native_fixture(monkeypatch)
+    incoming = retained.selected_record(result)['selection']['ordered_insight_ids'][-1]
+    with pytest.raises(ValueError, match='actual slide limits'):
+        refine_retained_budget(gateway([proposal(result)] * 2), result, required=(incoming,))
+    assert result.presentation_plan == before
+
+
 def test_model_owned_native_reduction_preserves_all_source_and_kept_copy_and_needs_final_review(monkeypatch):
     result = prepared()
     before = result.model_dump(include={'document', 'observations', 'analysis_plan', 'analysis_results', 'charts'})

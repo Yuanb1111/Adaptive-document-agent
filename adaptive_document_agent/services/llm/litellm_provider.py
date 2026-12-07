@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
 from typing import Any
+from uuid import uuid4
 
 from pydantic import BaseModel
 
@@ -46,9 +47,11 @@ class LiteLLMProvider(LLMClient):
         "top_p",
     }
 
-    def __init__(self, settings: LLMSettings, capabilities: ModelCapabilities | None = None) -> None:
+    def __init__(self, settings: LLMSettings, capabilities: ModelCapabilities | None = None,
+                 *, isolate_prompt_cache: bool = False) -> None:
         self.settings = settings
         self._capabilities = capabilities or ModelCapabilities(json_mode=True)
+        self._isolate_prompt_cache = isolate_prompt_cache
 
     @property
     def capabilities(self) -> ModelCapabilities:
@@ -102,6 +105,9 @@ class LiteLLMProvider(LLMClient):
         base_url = provider_endpoint(self.settings.provider, self.settings.base_url)
         if not base_url:
             raise LLMConfigurationError("A base URL is required for the selected provider.")
+        if self._isolate_prompt_cache and (self.settings.provider != ProviderName.OPENAI
+                or base_url != DEFAULT_ENDPOINTS[ProviderName.OPENAI]):
+            raise LLMConfigurationError("Cold prompt isolation requires the direct OpenAI endpoint.")
         selected_model = kwargs.pop("model", None) or self.settings.model
         if not selected_model:
             raise LLMConfigurationError("No LLM model is configured.")
@@ -127,6 +133,11 @@ class LiteLLMProvider(LLMClient):
         compatibility_retry_used = False
         while True:
             timeout = request_timeout(self.settings.timeout_seconds)
+            if self._isolate_prompt_cache:
+                # One namespace per physical request, including transport retries.
+                # Never mutate the prompt, response schema or shared reasoning policy.
+                request_kwargs["extra_body"] = {**(request_kwargs.get("extra_body") or {}),
+                                                "prompt_cache_key": uuid4().hex}
             started = time.perf_counter()
             event = {"attempt": transient_retries + int(compatibility_retry_used) + 1,
                      "started_at": datetime.now(timezone.utc).isoformat(),

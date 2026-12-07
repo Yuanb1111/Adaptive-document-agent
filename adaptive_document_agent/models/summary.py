@@ -1,6 +1,6 @@
 """Complete source-bound introductory reading and model-authored slide decisions."""
 from typing import Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from .summary_display import SummaryDisplay
 
 
@@ -26,9 +26,19 @@ class SummaryFact(BaseModel):
     # their own compact contract below.
     label: str = Field(min_length=1, max_length=6000)
     text: str = Field(min_length=1, max_length=6000)
-    source_quote: str = Field(min_length=8, max_length=6000)
+    source_quote: str = Field(min_length=1, max_length=6000)
     source_pages: list[int] = Field(min_length=1)
     evidence_only: bool = False
+
+    @model_validator(mode='after')
+    def require_literal_short_evidence(self):
+        # A complete isolated source label may be shorter than a publishable
+        # citation. It cannot authorize a paraphrase or appear as slide copy.
+        if len(self.source_quote.strip()) < 8 and not (
+                self.evidence_only and self.source_quote.strip() == self.source_quote
+                and self.text == self.source_quote and len(self.source_pages) == 1):
+            raise ValueError('Short internal evidence must retain only the literal source passage.')
+        return self
 
 
 class SummaryPart(BaseModel):

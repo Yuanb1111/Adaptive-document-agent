@@ -477,14 +477,11 @@ def reported_source_components(text,quotes,*,periods=(),labels=(),declared=(),so
         if proof is not None:
             from adaptive_document_agent.services.calendar_claims import mask_scoped_month_days
             from adaptive_document_agent.services.calendar_claims import mask_scoped_year_ranges
-            from adaptive_document_agent.services.source_day_count import (
-                literal_day_count_conventions, mask_day_count_conventions)
             from .source_context_periods import mask_reporting_period_references
             words=mask_reporting_period_references(words,proof,scope,labels=labels)
             words=mask_scoped_month_days(words,scope,proof)
             words=mask_scoped_year_ranges(words,scope,proof)
             words=_mask_source_standard_identifiers(words,proof)
-            words=mask_day_count_conventions(words,literal_day_count_conventions(proof))
         # The words "as a percentage of" introduce a denominator, without
         # stating any magnitude. Check the entire remaining claim as usual.
         words = _RATIO_DENOMINATOR.sub('as a share of', words)
@@ -500,13 +497,19 @@ def reported_source_components(text,quotes,*,periods=(),labels=(),declared=(),so
         # own proof; this does not authorize a measured count or model number.
         if proof is not None:
             words=_mask_source_axis_categories(words,proof)
+            # Only a literal adjective and its following noun(s) in this citation.
+            def literal_adjective(match):
+                phrase = re.escape(' '.join(match[0].split()))
+                return match['noun'] if re.search(r'(?<!\w)' + phrase + r'(?!\w)', source, re.I) else match[0]
+            words=re.sub(r'\bone-off(?P<noun>\s+[a-z]+(?:\s+[a-z]+)?\b)',
+                         literal_adjective, words, flags=re.I)
         # “One of the/these/those …” is a qualitative partitive idiom, not a
         # count claim. Keep explicit following counts (e.g. “one of two”) intact.
         cardinal_text=re.sub(r'\bone\s+of(?=\s+(?:the|these|those)\b)',
                              'a member of',words,flags=re.I)
         return remaining_quantity(cardinal_claim_text(cardinal_text))
     from adaptive_document_agent.validation.claim_validator import _ALL_DIRECTIONAL_WORDS
-    def scope_is_literal(scope_text,proof=None):
+    def scope_is_literal(scope_text,proof=None,proof_quotes=()):
         if proof is not None:
             from .source_context_periods import mask_source_periods,mask_source_horizons
             # An independently quoted uppercase identifier can contain digits without
@@ -524,6 +527,23 @@ def reported_source_components(text,quotes,*,periods=(),labels=(),declared=(),so
         for period in sorted(set(periods),key=len,reverse=True):
             scope=re.sub(r'(?<!\w)'+re.escape(period)+r'(?!\w)',' ',scope,flags=re.I)
         literal_scope=scope_text.strip().rstrip(',').strip()
+        # A two-sided line item names the measure without asserting a direction.
+        # Require the whole label in both the selected row and this citation.
+        if proof and literal_scope.casefold() in {normalize_quote(label).casefold() for label in labels}:
+            neutral = re.sub(r'\b(?:increase/\(decrease\)|decrease/\(increase\))(?=\s|$)',
+                             'movement', literal_scope, flags=re.I)
+            if (neutral != literal_scope and not _QUANTITY.search(cardinal_claim_text(neutral))
+                    and not any(re.search(r'\b'+re.escape(word)+r'\b', neutral, re.I)
+                                for word in _ALL_DIRECTIONAL_WORDS)):
+                label = re.compile(r'(?<!\w)' + re.escape(literal_scope) + r'(?!\w)', re.I)
+                if label.search(normalize_quote(proof)):
+                    return True
+                for left, right in zip(proof_quotes, proof_quotes[1:]):
+                    if left.page == right.page:
+                        pair = normalize_quote(left.text + ' ' + right.text)
+                        if label.search(pair) and any(p.page_number == left.page
+                                and pair in normalize_quote(p.text) for p in source_pages):
+                            return True
         literal_scope=re.sub(r'^(?:For|Within|During)\s+','',literal_scope)
         if _YEAR_SCOPE.fullmatch(literal_scope):
             # A bare reported discussion year is metadata, not an invented FY
@@ -555,6 +575,13 @@ def reported_source_components(text,quotes,*,periods=(),labels=(),declared=(),so
         from .source_table_windows import mask_cited_table_windows
         description = mask_cited_table_windows(_description_without_owned_page_prefix(item),
                                                item.proof_quotes, source_pages)
+        # Match the full literal parameter before the date is normalized or masked.
+        from adaptive_document_agent.services.source_day_count import (
+            literal_day_count_conventions, mask_day_count_conventions)
+        description = mask_day_count_conventions(description, literal_day_count_conventions(item.proof_text))
+        from adaptive_document_agent.services.source_duration_conditions import mask_literal_term_ranges, mask_literal_timing
+        description = mask_literal_timing(description, item.proof_quotes)
+        description = mask_literal_term_ranges(description, item.proof_quotes)
         description=bound_period_dates(mask_source_periods(description,
             item.proof_text,periods=periods),periods,mask=True)
         if description is not None:
@@ -562,7 +589,8 @@ def reported_source_components(text,quotes,*,periods=(),labels=(),declared=(),so
                 description=re.sub(r'(?<!\w)'+re.escape(period)+r'(?!\w)',' ',description,flags=re.I)
         residual = unbound_quantity(description,item.proof_text,scope=item.scope) if description is not None else None
         scope_ok = scope_is_literal(re.sub(r'^(?:(?:For|In|During|Within)\s+)+','',
-            mask_cited_table_windows(item.scope.strip(),item.proof_quotes,source_pages), flags=re.I), item.proof_text)
+            mask_cited_table_windows(item.scope.strip(),item.proof_quotes,source_pages), flags=re.I),
+            item.proof_text, item.proof_quotes)
         proofs_ok = all(any(q.page == proof.page and normalize_quote(proof.text) in normalize_quote(q.text)
                             for q in quotes) for proof in item.proof_quotes)
         if statement is None or description is None or residual or not scope_ok or not proofs_ok:
@@ -572,6 +600,8 @@ def reported_source_components(text,quotes,*,periods=(),labels=(),declared=(),so
                     problems['calendar_binding'] = 'Use the exact source-owned date or reporting label.'
                 if residual:
                     problems['unbound_quantity_in_description'] = residual
+                    from .source_context_periods import description_period_feedback
+                    problems.update(description_period_feedback(item.description, periods, item.proof_text))
                 if not scope_ok:
                     problems['invalid_scope'] = 'Use a neutral topic or exact bound period labels.'
                 if not proofs_ok:

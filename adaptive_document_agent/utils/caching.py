@@ -11,6 +11,18 @@ from pydantic import BaseModel
 T = TypeVar("T", bound=BaseModel)
 
 
+def _io_path(path: Path) -> Path:
+    """Use Win32's extended path form for deep cache directories and long keys."""
+    if os.name != "nt":
+        return path
+    full = os.path.abspath(path)
+    if full.startswith(("\\\\?\\", "\\\\.\\")) or len(full.encode("utf-16-le")) < 2 * 240:
+        return path
+    if full.startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + full[2:])
+    return Path("\\\\?\\" + full)
+
+
 class DiskCache:
     def __init__(self, root: str | Path = ".adaptive_document_cache") -> None:
         self.root = Path(root)
@@ -25,9 +37,9 @@ class DiskCache:
             return None
 
     def set_model(self, key: str, value: BaseModel) -> None:
-        self.root.mkdir(parents=True, exist_ok=True)
         target = self._path(key)
-        handle, temporary_name = tempfile.mkstemp(prefix="cache-", suffix=".tmp", dir=self.root)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        handle, temporary_name = tempfile.mkstemp(prefix="cache-", suffix=".tmp", dir=target.parent)
         try:
             with os.fdopen(handle, "w", encoding="utf-8") as stream:
                 json.dump(value.model_dump(mode="json"), stream, ensure_ascii=False)
@@ -41,5 +53,5 @@ class DiskCache:
 
     def _path(self, key: str) -> Path:
         safe = "".join(character for character in key if character.isalnum() or character in "-_")
-        return self.root / f"{safe}.json"
+        return _io_path(self.root / f"{safe}.json")
 

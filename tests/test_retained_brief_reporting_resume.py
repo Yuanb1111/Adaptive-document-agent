@@ -187,6 +187,20 @@ def test_failed_local_source_edit_returns_complete_previous_checkpoint(monkeypat
     assert failed.validation_warnings == source.validation_warnings
 
 
+def test_budget_before_integration_preserves_plan_but_rechecks_brief_after_layout_change():
+    source, current, gw = checkpoint()
+    approve_preintegration_input(source)
+    source.failed_stage, source.failure_details = 'presentation_budget', {'component': 'PresentationBudget'}
+    record = json.loads(source.validation_warnings[-1].message)
+    record['environment_key'] = 'earlier-layout'
+    source.validation_warnings[-1].message = json.dumps(record)
+    restored = retained_brief_reporting(source, current, gw)
+    assert restored is not None and restored.presentation_plan == source.presentation_plan
+    assert restored.executive_brief is None and not review_complete(restored)
+    source.executive_brief.items[0].text += ' Unchecked replacement.'
+    assert retained_brief_reporting(source, current, gw) is None
+
+
 @pytest.mark.parametrize('stale', [False, True])
 @pytest.mark.parametrize('after_corrected_review', [False, True])
 def test_final_retry_preserves_only_unchanged_source_complete_published_brief(stale, after_corrected_review):

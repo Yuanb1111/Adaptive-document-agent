@@ -284,11 +284,16 @@ def _read_missing(gateway, result, blocks, parts, ranges, source_messages, cance
         # cannot be supported inside the range; final editorial approval is
         # still required. The scope check above keeps accepted lines immutable.
         additions, errors = bind_reading(response, blocks, result, record, literal_fallback=True)
-        combined = parts + additions
+        # A reread can cover every line but wrap a heading in overlapping
+        # layout. Reconcile before checking for gaps, just as in a full read.
+        combined = reconcile_layout(parts + additions, blocks, record, targeted=True)
+        if not all(p in combined for p in parts):
+            raise ValueError('Summary missing-line reading changed already assigned source lines')
         coverage = line_coverage(combined, blocks)
         if any(row['missing_lines'] for row in coverage) and not any(
                 row['overlap_lines'] or row['outside_lines'] for row in coverage):
-            combined = reconcile_layout(combined, blocks, record)
+            from .summary_read_binding import reconcile_terminal_markers
+            combined = reconcile_terminal_markers(combined, blocks, result, record)
         probe = SummaryReview(document_id=result.document.document_id, document_sha256=result.document.sha256,
             source_pages=sorted({b.page for b in blocks}), source_blocks=blocks, parts=combined)
         errors += reading_errors(probe, result, complete_scope=False)

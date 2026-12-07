@@ -21,6 +21,23 @@ from adaptive_document_agent.utils.caching import DiskCache
 FAILED_PAGES = (93, 94, 95, 96)
 
 
+def test_long_recovery_key_can_be_atomically_replaced_read_and_removed(tmp_path):
+    from pydantic import BaseModel
+
+    class Fragment(BaseModel):
+        value: str
+
+    cache = DiskCache(tmp_path / ('segment-' * 10) / ('nested-' * 10))
+    key = 'chunk-recovery-' + 'a' * 64 + '-result-discovery_fragment_' + 'b' * 32
+    assert len(str((cache.root / (key + '.json')).absolute())) > 260
+    for value in ('original', 'corrected'):
+        fragment = Fragment(value=value)
+        cache.set_model(key, fragment)
+        assert cache.get_model(key, Fragment) == fragment
+    cache.remove_model(key)
+    assert cache.get_model(key, Fragment) is None
+
+
 def _document():
     pages = []
     for page in range(1, 201):

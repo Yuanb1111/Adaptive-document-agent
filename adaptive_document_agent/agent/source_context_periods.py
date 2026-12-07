@@ -17,7 +17,7 @@ _COMPARED_YEARS = re.compile(rf'\bcompared (?:to|with) (?P<years>{_YEAR}(?: and 
                              r'(?=\s*[,.;:]|\s*$)', re.I)
 _DISCUSSION_YEAR = re.compile(rf'^(?P<year>{_YEAR}) (?=[A-Za-z][\w -]*\bdiscussion$)', re.I)
 _CAUSAL_PREDICATE=r'(?:contributed|contributes|affected|affects|supported|supports|led|leads)'
-_SOURCE_SINCE_YEAR=re.compile(rf'\bsince\s+(?P<year>{_YEAR})'
+_SOURCE_SINCE_YEAR=re.compile(rf'\bsince\s+(?P<year>(?:(?:early|late|mid)[ -])?{_YEAR})(?![.,]\d)'
     rf'(?=\s*(?:[,.;:]|$|\b{_CAUSAL_PREDICATE}\b)|\s+(?:we|they|it|the)\b)',re.I)
 _SOURCE_IN_YEAR_BEFORE_PREDICATE=re.compile(rf'\bin\s+(?P<year>{_YEAR})'
     rf'(?=\s+{_CAUSAL_PREDICATE}\b)',re.I)
@@ -63,9 +63,12 @@ def _opening_windows(text):
     return {(cardinal_claim_text(m['count'].lower()),m['year']) for m in _OPENING_WINDOW.finditer(text)}
 
 
-def source_date_feedback(scope, description, periods):
+def source_date_feedback(scope, description, periods, *, quotes=(), source_pages=()):
     """Identify calendar endpoints the page cannot bind without guessing a reporting date."""
     from adaptive_document_agent.services.calendar_claims import bound_period_dates, literal_calendar_dates
+    from .source_table_windows import mask_cited_table_windows
+    scope = mask_cited_table_windows(scope, quotes, source_pages)
+    description = mask_cited_table_windows(description, quotes, source_pages)
     dates = literal_calendar_dates(scope) | literal_calendar_dates(description)
     missing = sorted(day for day in dates if bound_period_dates(day, periods, mask=True) is None)
     if missing:
@@ -74,6 +77,26 @@ def source_date_feedback(scope, description, periods):
                     'comparison actually printed in its cited passages. A fiscal year alone does not '
                     'establish a month and day. Cite the exact '
                     'date-bearing passage when the original comparison requires that date.')
+
+
+def description_period_feedback(description, periods, proof):
+    """Locate unsupported shorthand without deriving a fiscal year from a date."""
+    from adaptive_document_agent.services.calendar_claims import period_identity
+    known = {period_identity(p) for p in periods if p}
+    missing = sorted({m[0] for m in _FISCAL_LABEL.finditer(description)
+                      if period_identity(m[0]) not in known})
+    if not missing:
+        return {}
+    years = {label[-4:] for label in missing if re.fullmatch(rf'FY{_YEAR}', label, re.I)}
+    timing = sorted({m[0] for m in _REFERENCE.finditer(' '.join(proof.split()))
+                     if m['years'] in years and m[0].lower().startswith(('in ', 'during ', 'for '))})
+    return dict(unbound_description_period_labels=missing,
+                exact_bound_period_labels=sorted({p for p in periods if p}),
+                literal_timing_in_this_proof=timing, semantic_approval=False,
+                period_correction='Remove unbound shorthand. A snapshot date or a bare year does not '
+                'establish a fiscal label. If the cited text explains this same effect, use its exact '
+                'time phrase as a separate clause ending in punctuation. Otherwise retain only directly '
+                'supported timing. Do not transfer time labels between measures or between passages.')
 
 
 def scope_period_feedback(scope,periods):
@@ -224,8 +247,8 @@ def mask_source_periods(text,proof,*,scope=False,periods=()):
         if _ENDED.search(preceding) or _OPENING_WINDOW.search(preceding) or _REFERENCE.search(preceding):
             comparisons.add(listed_years(match))
     words = _COMPARED_YEARS.sub(lambda m: ' ' if listed_years(m) in comparisons else m[0], words)
-    since_years={match['year'] for match in _SOURCE_SINCE_YEAR.finditer(source)}
-    words=_SOURCE_SINCE_YEAR.sub(lambda match:'since ' if match['year'] in since_years else match[0],words)
+    since_years={match['year'].casefold() for match in _SOURCE_SINCE_YEAR.finditer(source)}
+    words=_SOURCE_SINCE_YEAR.sub(lambda match:'since ' if match['year'].casefold() in since_years else match[0],words)
     proved_in_year={match['years'] for match in source_references
                     if match[0].casefold().startswith('in ') and re.fullmatch(_YEAR,match['years'])}
     proved_in_year.update(match['year'] for match in _SOURCE_IN_YEAR_BEFORE_PREDICATE.finditer(source))

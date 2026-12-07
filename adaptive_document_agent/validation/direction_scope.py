@@ -32,6 +32,30 @@ def nonhistorical_direction(clause: str, start: int, end: int) -> bool:
     # still decides whether the decision condition is supported.
     if re.search(r'[\d;,]|\b(?:was|were|had|reported|previously|historically|last year)\b', clause, re.I):
         return False
+    # In a prospective question the attributive modifier describes the purpose
+    # of spending. Keep any other predicate in the sentence independently bound.
+    if (word in {'expansion', 'growth'} and re.search(r'\b(?:whether|if)\s+(?:[\w-]+\s+){0,5}$', prefix, re.I)
+            and re.match(r'-related\s+(?:spending|expenditures?|costs?|expenses?|investment|outlays?)\s+'
+                         r'(?:could|may|might|will|would|can)\s+\w+', suffix, re.I)):
+        return True
+    # Explicit preconditions and conditional purposes describe a future test.
+    # Keep the historical predicate checks for all other occurrences.
+    if (word in {'improvement', 'growth', 'recovery', 'expansion', 'decline', 'deterioration'}
+            and re.fullmatch(r'\s*(?:require|seek|look for|wait for)\s+(?:evidence of\s+)?'
+                             r'(?:(?:sustained|future|subsequent|continued|further|operating|operational|'
+                             r'material|consistent|durable|financial|margin|revenue|cash)\s+){0,3}', prefix, re.I)
+            and re.match(r'\s+before\s+\w+ing\b', suffix, re.I)):
+        return True
+    if (word in {'growth', 'expansion'} and re.search(r'\bfor\s+$', prefix, re.I)
+            and re.match(r'\s+only\s+if\b', suffix, re.I)
+            and re.match(r'\s*(?:rely on|use|consider|approve|fund)\b', prefix, re.I)):
+        return True
+    # A prospective ability to meet a need is not a time-series predicate.
+    # Match only the attributive noun, never another movement in the clause.
+    if (word in {'growth', 'expansion'} and re.fullmatch(r'\s+(?:needs|requirements)\s*[.?!]?', suffix, re.I)
+            and re.search(r'\b(?:whether|if)\s+(?:[\w-]+\s+){1,6}(?:can|could|will)\s+'
+                          r'(?:cover|meet|fund)\s+(?:[\w-]+\s+){0,4}$', prefix, re.I)):
+        return True
     if re.fullmatch(r'\s*(?:the\s+)?(?:stance|assessment|case)\s+would\s+\w+\s+if\s+'
                     r'(?:audited|future|subsequent)\s+(?:results|disclosures)\s+show\b'
                     r'[^.;,]*?\bwithout\s+(?:material\s+)?(?:\w+\s+){0,2}', prefix, re.I):

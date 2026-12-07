@@ -47,12 +47,16 @@ def review_companions(result, primary, source_rows, issue, page, displayed):
     """Offer exact same-table cells named in a review and preserve earlier published selections."""
     from adaptive_document_agent.services.presentation_labels import table_row_heading
     tables = {o.table_id for o in result.observations if o.id in primary and o.table_id}
+    owners = {(o.table_id, o.metric_original) for o in result.observations if o.id in primary}
     eligible = {r['id']: r for r in source_rows if r['table_id'] in tables}
     mentions = set(re.findall(r'(?<![\w.])\d+(?:\.\d+)?(?!\w|\.\d)', str(issue).replace(',', '')))
     review_text = ' '.join(str(issue).casefold().split())
     candidates, published = {}, []
     for o in result.observations:
         if o.id not in eligible or o.id in primary or o.id in displayed or not o.period or o.anomaly_notes:
+            continue
+        rate_owner = o.dimensions.get('chart_reported_cagr')
+        if rate_owner and (o.table_id, rate_owner) not in owners:
             continue
         raw = o.raw_value.strip('()% +-').replace(',', '')
         metric = ' '.join(o.metric_original.casefold().split())
@@ -64,7 +68,10 @@ def review_companions(result, primary, source_rows, issue, page, displayed):
             continue
         label = table_row_heading(o.metric_original, [o], result.observations)
         status = f' ({o.audited_status})' if o.audited_status in {'audited', 'unaudited'} else ''
-        wording = f'{label} — {o.period}{status}: {value}.'
+        # Chart-published and independently calculated rates can legitimately
+        # differ after rounding. Bind the attribution to this individual cell.
+        attribution = 'Reported ' if rate_owner else ''
+        wording = f'{attribution}{label} — {o.period}{status}: {value}.'
         candidates[o.id] = wording
         if o.id in page.companion_ids and wording in page.message:
             published.append(o.id)

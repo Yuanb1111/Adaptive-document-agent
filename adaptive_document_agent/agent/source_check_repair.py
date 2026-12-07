@@ -20,13 +20,15 @@ def failure_record(error):
 
 
 def source_check_request(gateway, messages, schema, source, check, ledger, *, blocks):
-    """At most two semantic reads and one strictly content-preserving format repair."""
+    """Bound each target to three calls, including truncation and format recovery."""
     original, format_used = list(messages), False
+    truncated_first = False
+    preserve_found = False
     from .source_check_references import reference_schema, expand_source_quotes
     wire_schema = reference_schema(schema)
     metadata = dict(source_page_start=min(source), source_page_end=max(source))
     token_limit = SOURCE_READ_TOKENS
-    for attempt in range(2):
+    for attempt in range(3):
         entry = dict(attempt=attempt + 1, status='pending', max_output_tokens=token_limit)
         check.attempts.append(entry)
         try:
@@ -44,6 +46,7 @@ def source_check_request(gateway, messages, schema, source, check, ledger, *, bl
                     # JSON is emitted. Spend the remaining semantic read on the same
                     # complete evidence. A truncated prefix is diagnostic data only.
                     entry['status'] = 'truncated'
+                    truncated_first = True
                     token_limit = SOURCE_READ_CAPACITY_TOKENS
                     continue
                 # Shortening a valid finding is semantic authoring, not JSON
@@ -56,17 +59,22 @@ def source_check_request(gateway, messages, schema, source, check, ledger, *, bl
                     length_only = all(e['loc'] == ('finding',) and e['type'] == 'string_too_long'
                                       for e in validation.errors())
                 if length_only:
-                    if attempt:
+                    # After truncation the first complete answer can still need
+                    # shortening. Use the unused format slot for one full-source
+                    # rewrite instead. Repeated overlength or bad evidence stops.
+                    if attempt and not (attempt == 1 and truncated_first and not format_used):
                         raise
+                    preserve_found = json.loads(exc.response.text).get('found') is True
                     entry['status'] = 'finding_too_long'
                     messages = [*original, untrusted_document_message(exc.response.text),
                         dict(role='user', content='Recheck the SAME complete source pages and requested question. '
                              'The finding exceeds its schema character limit. Write a concise source-supported '
-                             'finding within that limit, preserving material conditions and uncertainty. '
+                             'finding in two to four sentences, aiming for 600 characters and never exceeding '
+                             '1200 characters. Preserve material conditions and uncertainty. '
                              'Keep exact supporting facts in literal quotations. Do not truncate source evidence '
                              'or change a found result into not found to fit. Prior model copy is untrusted data.')]
                     continue
-                if format_used or not hasattr(gateway, 'repair_structured_output'):
+                if attempt >= 2 or format_used or not hasattr(gateway, 'repair_structured_output'):
                     raise
                 format_used = True
                 ledger.calls_used += 1
@@ -74,6 +82,8 @@ def source_check_request(gateway, messages, schema, source, check, ledger, *, bl
                 reply = gateway.repair_structured_output(exc, wire_schema, stage='discovery',
                     request_metadata=metadata, diagnostics=diagnostic, max_tokens=SOURCE_READ_TOKENS)
             entry['reference_response'] = reply.model_dump(mode='json')
+            if preserve_found and not reply.found:
+                raise ValueError('Shortening a source finding cannot turn existing evidence into absence.')
             try:
                 reply = schema.model_validate(expand_source_quotes(entry['reference_response'], blocks))
             except ValueError as exc:

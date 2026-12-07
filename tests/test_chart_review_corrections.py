@@ -9,6 +9,29 @@ from adaptive_document_agent.agent.reported_source_context import QualifiedSourc
 from adaptive_document_agent.models.executive_brief import BriefQuote
 
 
+def test_brief_includes_literal_qualifications_from_the_active_exhibit_only():
+    from adaptive_document_agent.agent.brief_companion_context import add_exhibit_evidence
+    from adaptive_document_agent.agent.brief_evidence_blocks import evidence_blocks
+    pages = {1: 'Sales increased.\nSubject to approval.', 2: 'Delivery   requires approval.',
+             3: 'Unrelated condition.'}
+    excerpts = {1: 'Sales increased.'}
+    slide = SimpleNamespace(slide_type='analysis', chart_ids=['chart'], insight_ids=['a'], source_pages=[1, 2])
+    def decision(iid, quotes):
+        return dict(insight_id=iid, decision='include', reason='Selected comparison',
+                    page=dict(title='Sales', message='Confirm the stated conditions.', context_evidence=quotes))
+    selection = dict(ordered_insight_ids=['a', 'b'], decisions=[
+        decision('a', [dict(page=1, text='Subject to approval.'), dict(page=2, text='Delivery requires approval.')]),
+        decision('b', [dict(page=3, text=pages[3])])])
+    for _ in range(2):
+        add_exhibit_evidence(excerpts, pages, [slide], selection)
+    assert list(evidence_blocks(excerpts).values()) == [
+        dict(page=1, text='Sales increased.'), dict(page=1, text='Subject to approval.'),
+        dict(page=2, text=pages[2])]
+    selection['decisions'][0]['page']['context_evidence'][1]['text'] = 'Delivery is unconditional.'
+    with pytest.raises(ValueError, match='original page'):
+        add_exhibit_evidence(excerpts, pages, [slide], selection)
+
+
 @pytest.mark.parametrize(('final_objection', 'new_point'), [
     ('', False), ('The revised chart still omits a central measure.', False),
     ('State the condition for verifying the orders.', True),
@@ -65,6 +88,48 @@ def test_late_first_review_can_request_another_chart(monkeypatch, final_objectio
         assert run().items[0].analysis_slide_ids == ['cash']
     assert calls[-3:] == ['DecisionReview', 'DecisionRevisions', 'DecisionReview']
     assert len(calls) == (9 if new_point else 7)
+
+
+def test_late_amendment_cannot_rescale_a_quantity_and_gets_a_fresh_point_review(monkeypatch):
+    exhibits = {k: dict(title=k, pdf_pages=[1]) for k in ['sales', 'orders']}
+    blocks = {'p1_b1': dict(page=1, text='Orders were USD 123,456 thousand.')}
+    points = [dict(heading=k, judgment='Monitor outstanding orders closely.',
+                   exhibit_ids=[k], source_block_ids=['p1_b1']) for k in exhibits]
+    result = SimpleNamespace(validation_warnings=[], profile=None)
+    monkeypatch.setattr(decisions, 'instruction_messages', lambda _: [])
+    monkeypatch.setattr(decisions, 'context_key', lambda *args: 'case')
+    monkeypatch.setattr(decisions, 'save_checks', lambda *args: None)
+    monkeypatch.setattr(decisions, 'validate_executive_brief', lambda brief, *_a, **_k:
+        ['Unsupported rounded quantity'] if '123.5 million' in brief.items[0].text else [])
+    calls = []
+
+    class Gateway:
+        def generate_structured(self, messages, schema, **kwargs):
+            calls.append(schema.__name__)
+            if schema is decisions.DecisionDraft:
+                return schema(title='Review', points=points)
+            if schema is decisions.DecisionReview:
+                issue = ['Explain concentration.', 'State the remaining level.', ''][calls.count('DecisionReview') - 1]
+                return schema(verdicts=[dict(point=0, issue=issue), dict(point=1, issue='')])
+            if schema.__name__ == 'DecisionTextAmendment':
+                return schema(edit=dict(before='closely', after='at USD 123.5 million'))
+            packet = json.loads(messages[-1]['content'].split('\n', 1)[1].rsplit('\n', 1)[0])
+            finding = packet['findings']['point_0']
+            edit = finding['original']
+            if calls.count('DecisionRevisions') == 1:
+                edit['source_block_ids'] = ['unknown']
+            elif calls.count('DecisionRevisions') == 2:
+                edit['source_block_ids'] = ['p1_b1']
+            elif calls.count('DecisionRevisions') == 3:
+                assert finding['issue'] == ['State the remaining level.', 'Unsupported rounded quantity']
+                assert 'million' not in edit['judgment']
+                edit['judgment'] = 'Monitor outstanding orders at USD 123,456 thousand.'
+            return schema(point_0=edit)
+
+    brief = decisions.linked_decision_brief(Gateway(), result, dict(user_focus='Assess trends',
+        output_limits=dict(maximum_findings=2), evidence_blocks=blocks), {}, [], exhibits)
+    assert '123,456 thousand' in brief.items[0].text
+    assert calls[-3:] == ['DecisionTextAmendment', 'DecisionRevisions', 'DecisionReview']
 
 
 @pytest.mark.parametrize('code', ['non_monotonic_claim', 'direction_scope_ambiguous'])
@@ -165,6 +230,41 @@ def test_scoped_decision_amendment_preserves_sources_and_the_other_findings(befo
         assert draft.points[0].judgment == 'Growth depends on demand.'
     else:
         assert fixed is None
+
+
+@pytest.mark.parametrize('reasons', [('length', 'stop'), ('length', 'length'), ('stop',)])
+def test_decision_amendment_only_retries_proven_truncation_once(reasons):
+    from adaptive_document_agent.agent.decision_text_amendment import amend_linked_decision
+    from adaptive_document_agent.services.llm.exceptions import LLMStructuredOutputError
+    from tests.test_source_coverage import gateway
+    draft = decisions.DecisionDraft(title='Outlook', points=[
+        dict(heading=k, judgment='Growth depends on demand.', source_block_ids=['p1'], exhibit_ids=['mix'])
+        for k in ['Sales', 'Financing']])
+    packet = dict(original_blocks={'p1': dict(page=1, text='Repeat demand matters.')},
+                  exhibits={'mix': dict(title='Mix', pdf_pages=[1])})
+    success = reasons == ('length', 'stop')
+    gw = gateway([''] + ([dict(edit=dict(before='on demand', after='on repeat demand'))] if success else ['']))
+    gw.cache_enabled = False
+    generate, limits = gw.client.generate_text, []
+    def simulate(*args, **kwargs):
+        response = generate(*args, **kwargs)
+        response.usage.finish_reason = reasons[len(limits)]
+        limits.append(kwargs['max_tokens'])
+        return response
+    gw.client.generate_text = simulate
+    def amend():
+        return amend_linked_decision(gw, draft, 0, [['Clarify repeat demand']], packet)
+    if success:
+        revised = amend()
+        assert revised.points[0].judgment == 'Growth depends on repeat demand.'
+        assert revised.points[1] == draft.points[1]
+    else:
+        with pytest.raises(LLMStructuredOutputError):
+            amend()
+    assert len(limits) == len(reasons)
+    if len(limits) == 2:
+        assert limits[1] > limits[0] > 2200
+        assert gw.client.calls[0] == gw.client.calls[1]
 
 
 @pytest.mark.parametrize('choice', ['cash', None, 'foreign'])

@@ -67,7 +67,7 @@ def app(public):
     return AppTest.from_string(f'''import streamlit as st
 from adaptive_document_agent.ui.sidebar import render_sidebar
 st.session_state['result'] = render_sidebar(st, public_deployment={public!r})
-''').run()
+''', default_timeout=15).run()
 
 
 @pytest.mark.parametrize("source", list(LABELS))

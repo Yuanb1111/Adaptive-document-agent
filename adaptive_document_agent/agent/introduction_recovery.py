@@ -1,9 +1,35 @@
 """Bounded progress checks for newly discovered introduction review defects."""
+import re
+
 from adaptive_document_agent.services.introduction_audience import selection_digest
 from adaptive_document_agent.services.source_quotes import normalize_quote
 
 BASE_SEMANTIC_REVIEWS = 3
 MAX_SEMANTIC_REVIEWS = 5
+
+
+def _phrases(text):
+    tokens = re.findall(r'[^\W_]+', text.casefold())
+    return set(zip(tokens, tokens[1:], tokens[2:]))
+
+
+def _changed_qualification(previous, current):
+    """Only grant another review for literal progress and a distinct cited gap."""
+    if not previous or not current or previous[:2] != current[:2]:
+        return False
+    old, cited = map(_phrases, previous[2:])
+    new, next_cited = map(_phrases, current[2:])
+    source = _phrases(current[0][-1])
+    return bool((source & cited & new) - old and (source & next_cited) - cited - new - old)
+
+
+def _quoted_wording(finding):
+    """Identify one literal span called out by the reviewer, never classify its meaning."""
+    if finding.kind != 'meaning' or finding.issue_type != 'unspecified':
+        return False
+    matches = re.findall(r'“([^”\n]+)”|"([^"\n]+)"', finding.reason)
+    return any(_phrases(text) and finding.current_meaning.count(text) == 1
+               for pair in matches for text in pair if text)
 
 
 class IntroductionRepairBudget:
@@ -15,6 +41,7 @@ class IntroductionRepairBudget:
         self.meaning_origins = {}
         self.audit_cursor = audit_cursor
         self.last_finding_origins = []
+        self.last_qualification = None
         self.recurrence_repair_used = False
         self.repair_recurring_meaning = False
 
@@ -48,6 +75,7 @@ class IntroductionRepairBudget:
         by_part = {d['part_id']: {m['meaning'] for m in d['required_meanings']} for d in values}
         signatures, novel, finding_origins = [], [], []
         revised_known_target = False
+        qualification = None
         for i, finding in enumerate(verdict.findings):
             key = (finding.kind, finding.issue_type, finding.part_id, normalize_quote(finding.source_quote))
             target = finding.current_meaning
@@ -56,6 +84,8 @@ class IntroductionRepairBudget:
             siblings = by_part[finding.part_id] - {target}
             prior = self.seen_findings.setdefault(key, [])
             if len(verdict.findings) == 1 and finding.issue_type != 'unspecified':
+                if finding.kind == 'meaning' and finding.issue_type == 'missing_qualification':
+                    qualification = (key, origins, target, finding.reason)
                 revised_known_target = (any(origins & old_origins for old_origins, _, _ in prior)
                                         and all(target != old for _, old, _ in prior))
             # Detect a renumbered assertion by text and an in-place rewrite by
@@ -80,9 +110,19 @@ class IntroductionRepairBudget:
         narrowed = (len(verdict.findings) == 1 and verdict.findings[0].issue_type == 'unsupported_assertion'
                     and any(origins_now == group for group in previous)
                     and any(group - {''} and origins_now.isdisjoint(group) for group in previous))
+        fresh_gap = _changed_qualification(self.last_qualification, qualification)
+        self.last_qualification = qualification
         recurrence = (len(verdict.findings) == 1 and verdict.findings[0].kind == 'meaning'
-                      and revised_known_target and not novel and (intervening or narrowed)
+                      and revised_known_target and not novel and (intervening or narrowed or fresh_gap)
                       and not self.recurrence_repair_used)
+        # A split can introduce new wording on a previously edited assertion.
+        # Permit one targeted re-authoring after an intervening independent
+        # objection, even if the reviewer quotes the defect without a type.
+        if (len(verdict.findings) == 1 and verdict.repair_scope == 'meanings' and intervening
+                and not self.recurrence_repair_used and _quoted_wording(verdict.findings[0])):
+            recurrence = any(origins_now & old_origins and old != target
+                for old_key, entries in self.seen_findings.items() if old_key[2] == finding.part_id
+                for old_origins, old, _ in entries)
         self.last_finding_origins = [set(group) for group in finding_origins]
         round_number = attempt + 1
         if round_number >= MAX_SEMANTIC_REVIEWS:

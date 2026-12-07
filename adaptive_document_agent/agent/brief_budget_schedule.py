@@ -38,6 +38,12 @@ def complete_deferred_brief(gateway, result, *, progress=None):
             result.executive_brief = ExecutiveBriefWriter(gateway).generate(result)
     except (ValueError, LLMResponseError) as exc:
         raise FinalBudgetBriefError('Deferred briefing failed source checks: ' + str(exc)) from exc
+    # Retained selection needs the integrated briefing to decide which whole
+    # findings can be omitted. The orchestrator measures and enforces the caps
+    # after that selection. A gate here would reject the draft before repair.
+    from .retained_analysis import selected_record
+    if not result.presentation_topics and report_budget(result) and selected_record(result):
+        return
     deck, _ = measure(result)
     require_exported_budgets(deck, result)
 

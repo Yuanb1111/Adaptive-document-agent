@@ -108,13 +108,29 @@ def repair_retained_omission(gateway, result, review):
     from .linked_decision_brief import refresh_replaced_exhibits
     refresh_replaced_exhibits(gateway,result,candidate)
     deck, after = measure(candidate)
-    require_exported_budgets(deck, candidate)
-    updated['physical_budget'] = {**record.get('physical_budget', {}), 'after_counts': after,
+    try:
+        require_exported_budgets(deck, candidate)
+    except ValueError:
+        # A one-for-one edit can add physical continuation pages. Keep the
+        # reviewed replacement and let the model choose other whole findings
+        # to omit. A failed edit leaves the published candidate untouched.
+        from .retained_budget_refinement import refine_retained_budget
+        if not refine_retained_budget(gateway, candidate, required=(incoming.insight_id,),
+                                      omission_reason=review.omission_reason):
+            raise
+        deck, after = measure(candidate)
+        require_exported_budgets(deck, candidate)
+    warning = next(w for w in reversed(candidate.validation_warnings) if w.code == SELECTION_CODE)
+    updated = json.loads(warning.message)
+    if incoming.insight_id not in updated['selection']['ordered_insight_ids']:
+        raise ValueError('The remeasured selection lost the reviewed replacement.')
+    updated['physical_budget'] = {**updated.get('physical_budget', {}), 'after_counts': after,
                                   'omission_replacement': proposal.model_dump(mode='json')}
     warning.message = json.dumps(updated, ensure_ascii=False)
     result.presentation_plan = candidate.presentation_plan
     result.charts = candidate.charts
     result.executive_brief = candidate.executive_brief
+    result.profile.source_coverage = candidate.profile.source_coverage
     result.validation_warnings = candidate.validation_warnings
     result.presentation_export_trace = candidate.presentation_export_trace
     result.presentation_slide_counts = candidate.presentation_slide_counts

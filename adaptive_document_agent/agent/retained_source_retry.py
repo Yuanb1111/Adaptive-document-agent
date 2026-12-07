@@ -125,6 +125,9 @@ def repair_retained_source_copy(gateway, result, previous=None, *, driver_wordin
             acceptable.append([prior_main,*prior_parts])
             from adaptive_document_agent.validation.flow_date_notation import expand_bound_flow_captions
             acceptable.append([expand_bound_flow_captions(prior_main, original_observations, result),*prior_parts])
+            from .chart_publication import reader_driver_windows
+            acceptable.append([acceptable[-1][0], *reader_driver_windows(
+                prior_parts, original_drivers[iid], original_observations, result)])
             copy,reported=reader_copy(copy,reported,page.source_context,[by_id[k] for k in ids],
                                       context['source_rows'],result=result)
         if not slide.bullets or slide.bullets[:owned_count] not in acceptable:

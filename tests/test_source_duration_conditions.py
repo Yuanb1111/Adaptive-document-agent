@@ -7,6 +7,23 @@ from adaptive_document_agent.agent.reported_source_context import (
 from adaptive_document_agent.models.executive_brief import BriefQuote
 
 
+@pytest.mark.parametrize('replacement,accepted', [
+    (None, True), (('early', 'late'), False), (('one-year', 'two-year'), False),
+    (('existing', 'new'), False), (('2020', '2021'), False),
+])
+def test_attributed_timing_needs_whole_owned_sentence(replacement, accepted):
+    sentence = 'The plan announced in early 2022 to waive one-year fees applied to existing clients by the end of 2020.'
+    proof = BriefQuote(page=1, text='Prior disclosure. ' + sentence)
+    words = sentence.replace(*replacement) if replacement else sentence
+    item = QualifiedSourceCopy(scope='Fee policy', description='states that ' + words, quote=proof)
+    statement = qualified_source_statement(item)
+    _, checked = reported_source_components('Test demand. ' + statement, [proof], declared=[item])
+    assert bool(checked) is accepted
+    for extra in [' Costs were 23%.', ' Volume was 12 units.']:
+        changed = item.model_copy(update={'description': item.description + extra})
+        assert not reported_source_components(qualified_source_statement(changed), [proof], declared=[changed])[1]
+
+
 @pytest.mark.parametrize('wording',[
     'more than two years','more-than-two-years','older-than-two-year','over-two-year',
 ])
@@ -45,6 +62,25 @@ def test_boundary_mask_does_not_authorize_a_measured_duration_or_numeric_copy():
         assert mask_worded_duration_conditions(text,proof)==text
 
 
+@pytest.mark.parametrize('changed,accepted', [
+    ('with our customers', True), ('with customers', True), ('with suppliers', False),
+    ('with domestic customers', False),
+])
+def test_contract_range_is_owned_by_one_complete_statement(changed, accepted):
+    from adaptive_document_agent.services.source_duration_conditions import mask_literal_term_ranges
+    source = 'The payment period with our customers is generally 15 to 45 days.'
+    quote = BriefQuote(page=1, text=source)
+    words = 'States that ' + source.replace('with our customers', changed).lower()
+    assert ('15' not in mask_literal_term_ranges(words, [quote])) == accepted
+    for altered in [words.replace('generally ', ''), words.replace('45', '40'),
+                    words.replace('days', 'weeks'), words.replace('days.', 'days unless extended.')]:
+        assert mask_literal_term_ranges(altered, [quote]) == altered
+    assert mask_literal_term_ranges(words, []) == words
+    assert '75' in mask_literal_term_ranges(words + ' Revenue was 75.', [quote])
+    conditional = BriefQuote(page=1, text=source[:-1] + ' if approved.')
+    assert mask_literal_term_ranges(words, [conditional]) == words
+
+
 def test_temporal_bands_and_opening_windows_keep_their_own_source():
     from adaptive_document_agent.agent.source_context_periods import mask_source_periods
     proof = 'Applications aged between one to two years were assessed in the first five months of 2025.'
@@ -62,3 +98,20 @@ def test_attributive_age_band_requires_same_source_population_boundaries_and_uni
     for phrase in ('one-to-two-year loans', 'one-to-two-month applications', 'two-to-one-year applications',
                    'one-to-three-year applications', '1-to-2-year applications'):
         assert mask_worded_duration_conditions(phrase, proof) == phrase
+
+
+@pytest.mark.parametrize('subject,window,accepted', [
+    ('applications', 'one to two years', True),
+    ('loans', 'one to two years', False),
+    ('applications', 'three to four years', False),
+    ('loans', 'three to four years', True),
+    ('loans', 'three to four months', False),
+])
+def test_age_range_must_belong_to_its_cited_population(subject, window, accepted):
+    quote = BriefQuote(page=1, text='We assessed applications aged between one and two years '
+                      'and loans aged between 3 and 4 years.')
+    item = QualifiedSourceCopy(scope='Assessment', quote=quote,
+        description=f'Reports that {subject} aged {window} were assessed.')
+    statement = qualified_source_statement(item)
+    _, parts = reported_source_components('Review the evidence. ' + statement, [quote], declared=[item])
+    assert (statement in parts) == accepted

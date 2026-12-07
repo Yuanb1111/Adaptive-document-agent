@@ -68,6 +68,36 @@ def test_reprioritization_is_bounded_and_does_not_approve_changes(fault):
     assert client.calls.count('IntroductionAudienceReview') == (2 if fault in (None, 'reject') else 1)
 
 
+@pytest.mark.parametrize('foreign', [False, True])
+def test_incomplete_scope_inventory_earns_one_owner_bound_reread(foreign):
+    class Client(ScopeClient):
+        def generate_structured(self, messages, schema, **kwargs):
+            if schema.__name__ == 'IntroductionScopeInventory':
+                self.calls.append(schema.__name__)
+                assert len(schema.model_fields) == 7
+                return schema(**{key:dict(keep_meaning_ids=['part-7:meaning-1'] if foreign else [],
+                    reason='Example retained in the complete reading.') for key in schema.model_fields})
+            response = super().generate_structured(messages, schema, **kwargs)
+            if schema.__name__ == 'IntroductionScopeRevision':
+                response.decisions.pop()
+            return response
+
+    result, reading, _ = fixture(8)
+    reading.max_intro_slides = 1
+    client = Client()
+    if foreign:
+        with pytest.raises(ValueError, match='distinct assertions'):
+            select_introduction_audience(client, result, reading)
+        assert not reading.audience_selection
+    else:
+        select_introduction_audience(client, result, reading)
+        assert reading.audience_part_ids == ['part-7']
+    assert client.calls.count('IntroductionScopeInventory') == 1
+    assert client.calls.count('IntroductionAudienceReview') == (1 if foreign else 2)
+    audit, = [e['introduction_scope_inventory'] for e in reading.plan_audits if 'introduction_scope_inventory' in e]
+    assert not audit['semantic_approval'] and len(audit['rejected']['decisions']) == 6
+
+
 @pytest.mark.parametrize('corrupt', [None, 'digest', 'purpose'])
 def test_resume_checks_previous_bound_draft_before_reusing_it(corrupt):
     result, reading, _ = fixture(8)

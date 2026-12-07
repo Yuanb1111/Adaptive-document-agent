@@ -6,6 +6,26 @@ from adaptive_document_agent.services.pptx_export import _add_native_chart
 from tests.test_p0_composition import observation
 
 
+def test_period_chart_keeps_the_bound_category_in_plan_and_resume():
+    from adaptive_document_agent.agent.chart_planner import ChartPlanner
+    from adaptive_document_agent.document_model import DocumentIndex
+    rows = [observation(str(i), 'Current assets', 100 + i, f'FY{2021+i}', category='Inventories')
+            for i in range(3)]
+    by_id = {o.id: o for o in rows}
+    chart, = ChartPlanner().plan([], [], DocumentIndex(rows), requested_series=[rows], only_requested=True)
+    assert chart.title == 'Current assets (Inventories) — Reported Values'
+    assert chart.y_axis_title == 'Current Assets (Inventories) (USD)'
+    old = chart.model_copy(update=dict(title='Current assets — Reported Values',
+                                       y_axis_title='Current Assets (USD)'))
+    assert ChartPlanner.refresh_period_labels(old, by_id) == chart
+    assert ChartPlanner.refresh_period_labels(chart, by_id) is chart
+    assert ChartPlanner.refresh_period_labels(old, {}) is old
+    custom = old.model_copy(update={'title': 'As published'})
+    assert ChartPlanner.refresh_period_labels(custom, by_id) is custom
+    other = observation('2', 'Current assets', 102, 'FY2023', category='Receivables')
+    assert ChartPlanner.refresh_period_labels(old, {**by_id, other.id: other}) is old
+
+
 @pytest.mark.parametrize('scale,unit,raw,base,expected', [
     (1000, 'USD thousands', '120,000', 120000000, 120000),
     (1, 'USD', '120,000', 120000, 120),

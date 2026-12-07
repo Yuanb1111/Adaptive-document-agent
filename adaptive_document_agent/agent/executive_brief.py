@@ -87,7 +87,8 @@ class ExecutiveBriefWriter:
             raise CancelledError('Executive brief was cancelled')
         from .brief_review_resume import resume_brief_review
         from .retained_analysis import selected_record
-        chart_brief = bool((selected_record(result) or {}).get('chart_interpretation'))
+        record = selected_record(result) or {}
+        chart_brief = bool(record.get('chart_interpretation'))
         # Old numerical briefs can be retried by their original writer. A new
         # chart-led briefing only resumes a checkpoint for the same contract.
         from .chart_executive_brief import compatible_chart_brief_checkpoint
@@ -193,6 +194,10 @@ class ExecutiveBriefWriter:
                     page = next((p for p in slide.source_pages if pages.get(p)), None)
                     if page is not None:
                         excerpts[page] = pages[page][:9000]
+            # A chart's numerical anchor can be present while the original
+            # policy or condition cited in its interpretation is still absent.
+            from .brief_companion_context import add_exhibit_evidence
+            add_exhibit_evidence(excerpts, pages, result.presentation_plan.slides, record.get('selection'))
         included_topics = [(title, [page for page in source_pages if page in excerpts])
                            for title, source_pages in topic_pages]
         included_topics = [(title, source_pages) for title, source_pages in included_topics if source_pages]

@@ -11,6 +11,151 @@ from adaptive_document_agent.agent.chart_interpretation import (
 from adaptive_document_agent.models.executive_brief import BriefQuote
 
 
+@pytest.mark.parametrize('failure', ['length', 'oversize', 'refusal', 'twice'])
+def test_binding_retry_separates_truncation_from_completed_oversize_fields(failure):
+    from pydantic import BaseModel
+    from adaptive_document_agent.agent.chart_driver_binding_repair import DriverBindingAlternative, _binding_output
+    from adaptive_document_agent.services.llm.exceptions import LLMStructuredOutputError
+    class Reply(BaseModel):
+        edit_1: list[DriverBindingAlternative]
+    calls = []
+    original = [dict(role='user',content='Fixed original evidence')]
+    def generate(messages,schema,**kwargs):
+        assert kwargs['allow_repair'] is False
+        calls.append((messages,kwargs['max_tokens']))
+        if len(calls) == 1 or failure == 'twice':
+            reason = dict(oversize='stop',refusal='content_filter').get(failure,'length')
+            text = (json.dumps(dict(edit_1=[dict(scope='Original measure',description='a'*610)]))
+                    if failure=='oversize' else 'incomplete-response')
+            usage = SimpleNamespace(finish_reason=reason,model_dump=lambda **kwargs: {})
+            response = SimpleNamespace(text=text,usage=usage,attempts=[])
+            raise LLMStructuredOutputError('Rejected',response=response)
+        return schema(edit_1=[dict(scope='Original measure',description='Reports a seasonal effect.')])
+    args = SimpleNamespace(generate_structured=generate),original,Reply,1
+    if failure in ('refusal','twice'):
+        with pytest.raises(LLMStructuredOutputError):
+            _binding_output(*args)
+        assert len(calls) == (1 if failure=='refusal' else 2)
+    else:
+        assert _binding_output(*args).edit_1[0].description == 'Reports a seasonal effect.'
+        assert len(calls) == 2 and calls[1][1] > calls[0][1] > 3200
+        assert 'incomplete-response' not in str(calls[1])
+        if failure == 'length':
+            assert calls[0][0] == calls[1][0] == original
+        else:
+            assert 'string_too_long' in str(calls[1][0])
+
+
+@pytest.mark.parametrize('failure', ['one_field', 'ambiguous', 'other_error'])
+def test_direction_field_edit_fixes_only_an_unambiguous_message_owner(failure):
+    from adaptive_document_agent.agent.retained_page_sources import AuthoredPageErrors
+    from adaptive_document_agent.agent.chart_exhibit_copy_repair import repair_direction_fields
+    title = 'Test funding for the planned expansion.'
+    page = ChartInterpretation(finding='f1', judgment=title,
+        qualification=title if failure=='ambiguous' else 'Timing remains uncertain.', passages=['p1.1'],
+        drivers=[dict(scope='Capacity',description='Reports investment plans.',passages=['p1.2'])])
+    original = InterpretedExhibits(pages=[page],omissions={})
+    evidence = {key:BriefQuote(page=1,text=text) for key,text in [
+        ('p1.1','Cash use varied across periods.'), ('p1.2','Management disclosed spending plans.')]}
+    issues = {'iid':['Ambiguous historical claim']}
+    if failure=='other_error':
+        issues['other'] = ['Invalid passage']
+    error = AuthoredPageErrors(issues,message_directions={'iid':['expansion']})
+    replacement = 'Test whether available cash can fund the plan.'
+    def reply(messages,schema,**kwargs):
+        assert failure=='one_field' and kwargs['allow_repair'] is False
+        assert list(schema.model_fields)==['edit_1']
+        assert all(q.text in messages[-1]['content'] for q in evidence.values())
+        return schema(edit_1=replacement)
+    fixed = repair_direction_fields(SimpleNamespace(generate_structured=reply),original,error,
+        {'f1':'iid'}, {'f1':{}},evidence,[])
+    if failure=='one_field':
+        assert fixed.pages[0].model_dump()=={**page.model_dump(),'judgment':replacement}
+    else:
+        assert fixed is None
+    assert page.judgment==title
+
+
+@pytest.mark.parametrize('mode', ['valid', 'still_long', 'truncation', 'unknown'])
+def test_repeated_oversize_replaces_only_complete_fields_and_revalidates(mode):
+    from pydantic import BaseModel, ConfigDict
+    from adaptive_document_agent.agent.chart_driver_binding_repair import DriverBindingAlternative
+    from adaptive_document_agent.agent.chart_exhibit_copy_repair import fit_driver_fields
+    from adaptive_document_agent.services.llm.exceptions import LLMStructuredOutputError
+    class Choices(BaseModel):
+        model_config = ConfigDict(extra='forbid')
+        edit_1: list[DriverBindingAlternative]
+    good = dict(scope='Sales',description='Reports seasonal demand.')
+    long = 'Reports ' + 'seasonal demand ' * 40
+    data = dict(edit_1=[good,dict(scope='Sales',description=long)])
+    if mode=='unknown':
+        data['unknown'] = True
+    response = SimpleNamespace(text=json.dumps(data),usage=SimpleNamespace(
+        finish_reason='length' if mode=='truncation' else 'stop'))
+    error = LLMStructuredOutputError('Rejected',response=response)
+    def respond(messages,schema,**kwargs):
+        assert mode in ('valid','still_long') and list(schema.model_fields)==['shorten_1']
+        assert 'excess_characters' in str(messages)
+        return schema(shorten_1=[long, good['description'] if mode=='valid' else long])
+    args = SimpleNamespace(generate_structured=respond), [], Choices, error
+    if mode=='valid':
+        assert fit_driver_fields(*args).model_dump()==dict(edit_1=[good,good])
+    else:
+        with pytest.raises(LLMStructuredOutputError):
+            fit_driver_fields(*args)
+
+
+def test_unbound_annual_scope_requires_model_choice_from_original_periods():
+    from adaptive_document_agent.agent.chart_driver_binding_repair import _choose_bound_scopes
+    packet = dict(edit_1=dict(periods=['FY2022', 'FY2023'], metric='Activity',
+        previous=dict(scope='Year ended December 31, 2022'), selected_proof=[dict(page=1,text='In 2022, activity varied.')],
+        validation=dict(date_hint=dict(unbound_calendar_dates=['2022-12-31']))))
+
+    def choose(value):
+        def reply(messages, schema, **kwargs):
+            assert 'In 2022, activity varied.' in messages[-1]['content']
+            return schema(edit_1=value)
+        return _choose_bound_scopes(SimpleNamespace(generate_structured=reply), packet, [])
+
+    assert choose('FY2022') == {'edit_1': 'FY2022'}
+    assert choose(None) == {'edit_1': None}
+    with pytest.raises(ValidationError):
+        choose('2022-12-31')
+    packet['edit_1']['previous']['scope'] = 'Activity'
+    assert choose('FY2022') is None
+
+
+def test_two_sided_row_scope_needs_exact_label_and_proof_without_a_predicate():
+    from adaptive_document_agent.agent.reported_source_context import (
+        QualifiedSourceCopy, qualified_source_statement, reported_source_components)
+    name = 'Net increase/(decrease) in receivables'
+    for scope, label, proof, accepted in [
+            (name, name, name, True), (name, 'Receivables', name, False),
+            (name, name, 'Receivables', False), ('Net increase', 'Net increase', 'Net increase', False),
+            (name+' rose', name+' rose', name+' rose', False)]:
+        q = BriefQuote(page=2,text=proof+' is shown in the table of annual movements.')
+        item = QualifiedSourceCopy(scope=scope,description='reports annual movements in receivables.',quote=q)
+        text = qualified_source_statement(item)
+        _, parts = reported_source_components('Consider working capital. '+text, [q], labels=[label], declared=[item])
+        assert bool(parts) is accepted
+
+
+@pytest.mark.parametrize('gap', ['\n', '\nOther row\n'])
+def test_wrapped_two_sided_measure_needs_contiguous_original_lines(gap):
+    from adaptive_document_agent.agent.reported_source_context import (
+        QualifiedSourceCopy, qualified_source_statement, reported_source_components)
+    left = BriefQuote(page=2, text='Net increase/(decrease) in trade')
+    right = BriefQuote(page=2, text='receivables     20   40')
+    name = 'Net increase/(decrease) in trade receivables'
+    page = SimpleNamespace(page_number=2, text=left.text+gap+right.text)
+    item = QualifiedSourceCopy(scope=name,description='reports annual movements in receivables.',
+                               quote=left, continuation_quotes=[right])
+    text = qualified_source_statement(item)
+    _, parts = reported_source_components('Consider working capital. '+text, [left,right],
+        labels=[name], declared=[item], source_pages=[page])
+    assert bool(parts) == (gap == '\n')
+
+
 def test_source_date_feedback_distinguishes_fiscal_years_from_exact_cited_dates():
     from adaptive_document_agent.agent.source_context_periods import source_date_feedback
     text = 'Reports a change from June 30, 2024 to June 30, 2025.'
@@ -69,6 +214,31 @@ def test_overlong_driver_repair_changes_only_its_description(invalid_source):
         assert [p.finding for p in authored.pages] == ['f1', 'f2']
         assert authored.pages[0].model_dump(exclude={'finding', 'drivers'}) == page
         assert authored.pages[1].drivers[0].model_dump() == {**driver, 'description': 'Reported seasonal cash needs.'}
+
+
+@pytest.mark.parametrize('overlong_reply', [False, True])
+def test_scope_and_description_repairs_bind_each_original_field(overlong_reply):
+    from adaptive_document_agent.services.llm.exceptions import LLMStructuredOutputError
+    scope = 'Annual comparison and interim period ' * 6
+    description = 'The source refers to the annual comparison and interim period.'
+    page = dict(judgment='Review collections.', qualification='Timing is uncertain.', passages=['p1.1'],
+        drivers=[dict(scope=scope, description=description, passages=['p1.2']),
+                 dict(scope='Receivables', description='Reports changes in ' + 'collections ' * 53, passages=['p1.3'])])
+    def generate(messages, schema, **kwargs):
+        if schema.__name__ == 'SelectedExhibitCopy':
+            usage = SimpleNamespace(finish_reason='stop', model_dump=lambda **kw: {})
+            response = SimpleNamespace(text=json.dumps(dict(f1=page)), usage=usage, attempts=[])
+            raise LLMStructuredOutputError('Schema validation failed', response=response)
+        assert 'maximum_characters' in messages[-1]['content']
+        return schema(edit_1=scope if overlong_reply else 'Collections', edit_2=description)
+    args = SimpleNamespace(generate_structured=generate), [], ['f1'], {}
+    if overlong_reply:
+        with pytest.raises(ValidationError):
+            write_selected_exhibits(*args)
+    else:
+        revised = write_selected_exhibits(*args).pages[0]
+        assert [x.model_dump() for x in revised.drivers] == [
+            {**page['drivers'][0], 'scope':'Collections'}, {**page['drivers'][1], 'description':description}]
 
 
 def test_selected_calculation_requires_the_original_task_complete_input_series_and_recomputed_value():

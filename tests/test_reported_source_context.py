@@ -535,6 +535,25 @@ def test_literal_causal_speech_is_not_a_calculation_and_still_requires_publicati
     assert not review_complete(result)
 
 
+@pytest.mark.parametrize('change', ['', 'year', 'date', 'days', 'fee', 'count'])
+def test_source_method_and_literal_adjective_do_not_authorize_other_counts(change):
+    from adaptive_document_agent.agent.reported_source_context import (
+        QualifiedSourceCopy, qualified_source_statement)
+    method = ('Calculated by multiplying by 360 days for the relevant year or '
+              '150 days for the five months ended May 31, 2025.')
+    quote = BriefQuote(page=10, text='Turnover method. ' + method + ' Excludes one-off service fees.')
+    copy = method + ' Excludes one-off service fees.'
+    if change:
+        before, after = {'year': ('360', '365'), 'date': ('May 31', 'May 30'),
+                         'days': ('150', '151'), 'fee': ('service', 'hosting'),
+                         'count': ('one-off', 'two one-off')}[change]
+        copy = copy.replace(before, after)
+    item = QualifiedSourceCopy(scope='Turnover method',description=copy,quote=quote)
+    statement = qualified_source_statement(item)
+    _, parts = reported_source_components('Turnover varies. ' + statement, [quote], declared=[item])
+    assert parts == ([] if change else [statement])
+
+
 def test_source_context_partitive_one_of_is_qualitative_but_explicit_count_is_not():
     from adaptive_document_agent.agent.reported_source_context import (
         QualifiedSourceCopy,qualified_source_statement)
