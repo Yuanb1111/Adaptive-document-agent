@@ -1,4 +1,4 @@
-"""One bounded correction for unapplied repairs or invalid owned references."""
+"""One shared correction for inconsistent dispositions, repairs or owned references."""
 from concurrent.futures import CancelledError
 import json
 
@@ -14,6 +14,17 @@ class UnappliedMeaningCorrection(ValueError):
         self.finding_id = finding['finding_id']
         self.meaning_id = finding.get('meaning_id', '')
         self.unchanged_proposal = unchanged_proposal
+
+
+class DispositionConflict(ValueError):
+    """The author must resolve a contradictory action, never infer it from prose."""
+
+    def __init__(self, message, finding, entry, unchanged_ids):
+        super().__init__(message)
+        self.feedback = dict(finding_id=finding['finding_id'], part_id=finding['part_id'],
+            action=entry.action, classification=entry.classification,
+            received_references=list(entry.referenced_meaning_ids),
+            unchanged_owned_meaning_ids=unchanged_ids)
 
 
 class MeaningReferenceError(ValueError):
@@ -38,6 +49,22 @@ def resolution_with_feedback(gateway, messages, schema, validate, record, *, can
         record['response_source_quotes_status'] = 'untrusted_diagnostic_only'
         try:
             draft = validate(response)
+        except DispositionConflict as exc:
+            row.update(status='rejected', error=str(exc), disposition_error=exc.feedback)
+            if attempt:
+                raise
+            current_messages = messages + [untrusted_document_message(json.dumps(dict(
+                rejected_proposal=row['response'], validation_error=str(exc),
+                disposition_error=exc.feedback), ensure_ascii=False)),
+                {'role': 'user', 'content':
+                 'Reassess the conflicting disposition against its own source and return the COMPLETE '
+                 'resolution. Preserve other valid findings and protected meanings. Use already_covered '
+                 'for BOTH action and classification only when unchanged owned references actually state '
+                 'the assertion. The listed IDs indicate ownership in the previous proposal, never proof. '
+                 'If an independent detail is absent and unnecessary, justify new_assertion with '
+                 'outside_selected_scope. If needed, supply a concrete corrected edit, addition or '
+                 'inclusion under the original rules. Never dismiss a necessary qualifier. '
+                 'The proposal still requires fresh independent review.'}]
         except MeaningReferenceError as exc:
             row.update(status='rejected', error=str(exc), reference_error=exc.feedback)
             if attempt:

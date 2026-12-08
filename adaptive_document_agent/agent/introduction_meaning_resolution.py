@@ -8,7 +8,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from adaptive_document_agent.services.source_quotes import normalize_quote
 from .introduction_audience import AUDIENCE_REASON_MAX_LENGTH, RequiredMeaning, QUALIFIED_ASSERTION_RULE
 from .introduction_audience_review import current_meanings
-from .introduction_resolution_feedback import MeaningReferenceError, UnappliedMeaningCorrection, resolution_with_feedback
+from .introduction_resolution_feedback import (
+    DispositionConflict, MeaningReferenceError, UnappliedMeaningCorrection, resolution_with_feedback)
 from .prompting import untrusted_document_message
 from .introduction_meaning_merges import MeaningResolutionMerge, MERGE_INSTRUCTIONS, validate_merges
 
@@ -194,14 +195,18 @@ def apply_meaning_resolution(selection, response, findings, source, *, transport
                 [ref for ref, meaning in meanings.items() if meaning['part_id'] == part_id])
         if not entry.reason.strip():
             raise ValueError('Finding disposition requires a substantive source-aware reason')
+        def conflict(message):
+            return DispositionConflict(message, finding, entry, [
+                ref for ref, meaning in meanings.items() if meaning['part_id'] == part_id and ref not in changed])
+
         if entry.action == 'already_covered':
             if entry.classification != 'already_covered' or not refs or set(refs) & changed:
-                raise ValueError('Already-covered disposition needs exact unchanged owned current meaning IDs')
+                raise conflict('Already-covered disposition needs exact unchanged owned current meaning IDs')
         elif entry.action == 'outside_selected_scope':
             if entry.classification != 'new_assertion':
-                raise ValueError('Only a new independent assertion can be outside selected scope; necessary qualifiers cannot')
+                raise conflict('Only a new independent assertion can be outside selected scope; necessary qualifiers cannot')
         elif entry.classification == 'already_covered':
-            raise ValueError('Corrected disposition cannot use the already-covered classification')
+            raise conflict('Corrected disposition cannot use the already-covered classification')
         elif not (set(refs) & changed or part_id in additions or part_id in inclusions):
             target = finding.get('meaning_id')
             unchanged = edits.get(target, [])
@@ -314,7 +319,9 @@ def resolve_meaning_findings(gateway, source, selection, values, verdict, review
         'missing necessary qualifications, genuinely new independent assertions, atomicity defects and '
         'already-covered assertions separately. For already_covered, cite exact unchanged current '
         'meaning IDs that actually state the assertion; a related topic or keyword is insufficient. '
-        'For outside_selected_scope, justify only a new independent assertion by relevance to this '
+        'Use action=already_covered if and only if classification=already_covered. A fact absent '
+        'from the union cannot be already_covered, even if it is unimportant. For action='
+        'outside_selected_scope, use classification=new_assertion and justify the exclusion by relevance to this '
         'introduction section. Presence in an included source passage does not make every fact mandatory. '
         'Never use that disposition for a necessary condition, attribution, period, basis or qualifier '
         'of a selected assertion. Correct genuine defects with targeted edits or owned additions. '

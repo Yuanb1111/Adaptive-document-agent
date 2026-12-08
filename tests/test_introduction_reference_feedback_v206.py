@@ -51,3 +51,56 @@ def test_reference_and_unapplied_errors_share_one_protocol_correction():
     with pytest.raises(ValueError, match='Corrected disposition needs'):
         resolve(client, values)
     assert len(client.messages) == 2
+
+
+@pytest.mark.parametrize('fault', ['absent', 'missing_refs', 'qualifier', 'corrected', 'changed'])
+@pytest.mark.parametrize('repeat', [False, True])
+def test_inconsistent_disposition_needs_author_decision_within_shared_budget(fault, repeat):
+    from adaptive_document_agent.agent.introduction_resolution_feedback import DispositionConflict
+    values = fixture()
+    reading, source, selection, verdict, _, corrected = values
+    invalid = corrected.model_copy(deep=True)
+    row = invalid.finding_dispositions[0]
+    row.action = 'already_covered'
+    row.classification = 'already_covered'
+    if fault != 'changed':
+        invalid.edits = []
+    if fault == 'absent':
+        row.classification = 'new_assertion'
+        row.reason = 'The detail is absent and outside the selected scope.'
+    elif fault == 'missing_refs':
+        row.referenced_meaning_ids = []
+    elif fault == 'qualifier':
+        row.action, row.classification = 'outside_selected_scope', 'missing_qualification'
+    elif fault == 'corrected':
+        row.action = 'corrected'
+    before = deepcopy((source, selection, verdict, invalid))
+    client = Replies(invalid, invalid if repeat else corrected)
+    if repeat:
+        with pytest.raises(DispositionConflict):
+            resolve(client, values)
+    else:
+        draft, ledger = resolve(client, values)
+        assert draft != selection and ledger['semantic_approval'] is False
+        assert ledger['finding_dispositions'][0]['action'] == 'corrected'
+    assert (source, selection, verdict, invalid) == before
+    assert len(client.messages) == 2
+    attempts = reading.plan_audits[-1]['introduction_meaning_resolution']['protocol_attempts']
+    assert attempts[0]['response'] == invalid.model_dump(mode='json')
+    assert attempts[0]['status'] == 'rejected'
+    assert attempts[1]['status'] == ('rejected' if repeat else 'protocol_validated')
+    error = attempts[0]['disposition_error']
+    assert error['finding_id'] == 'finding-0' and error['action'] == row.action
+    assert ('part-0:meaning-1' in error['unchanged_owned_meaning_ids']) == (fault != 'changed')
+
+
+def test_reference_and_disposition_conflicts_do_not_stack_retries():
+    values = fixture()
+    invalid = values[4].model_copy(deep=True)
+    invalid.finding_dispositions[0].action = 'already_covered'
+    foreign = invalid.model_copy(deep=True)
+    foreign.finding_dispositions[0].referenced_meaning_ids = ['unknown']
+    client = Replies(invalid, foreign)
+    with pytest.raises(MeaningReferenceError):
+        resolve(client, values)
+    assert len(client.messages) == 2
