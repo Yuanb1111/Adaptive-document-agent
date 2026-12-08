@@ -57,6 +57,10 @@ def test_late_first_review_can_request_another_chart(monkeypatch, final_objectio
             if schema is decisions.DecisionDraft:
                 return schema(title='Assessment', points=points)
             if schema is decisions.DecisionReview:
+                # Simulate reasoning exhausting the former limit before a
+                # complete set of findings can be returned.
+                assert kwargs['max_tokens'] >= 5200 + 4 * 1000
+                assert kwargs['allow_repair'] is False
                 issues = ['', '']
                 count = calls.count(schema.__name__)
                 if count == 1:

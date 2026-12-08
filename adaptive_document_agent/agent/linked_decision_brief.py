@@ -426,9 +426,12 @@ def linked_decision_brief(gateway,result,payload,excerpts,topics,exhibits,*,canc
                 break
             continue
         verify={**packet,'findings':draft.model_dump()}
+        # The provider bills reasoning against the same output cap. A full
+        # cross-check can consume 5,200 tokens before emitting its first verdict.
+        # Never try to recover an incomplete review with a format repair.
         response=gateway.generate_structured([dict(role='system',content=review),
             untrusted_document_message(json.dumps(verify,ensure_ascii=False,separators=(',',':')))],
-            DecisionReview,stage='report',allow_repair=False,max_tokens=5200,cancelled=cancelled)
+            DecisionReview,stage='report',allow_repair=False,max_tokens=10000,cancelled=cancelled)
         expected=set(range(len(brief.items)))
         if len(response.verdicts)!=len(expected) or {v.point for v in response.verdicts}!=expected:
             raise ValueError('Independent decision review must cover every zero-based finding exactly once.')
