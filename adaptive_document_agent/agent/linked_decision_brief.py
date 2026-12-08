@@ -102,6 +102,18 @@ def _saved_decisions(result,context,blocks):
     return None,{}
 
 
+def _new_source_objections(feedback, history, blocks):
+    """Each late objection needs an actual source address and a distinct request."""
+    for i, errors in feedback.items():
+        earlier = history[i][:-1]
+        if errors in earlier:
+            return False
+        cited = set(re.findall(r'\bp\d+_b\d+\b', ' '.join(errors)))
+        if not cited or not cited.issubset(blocks):
+            return False
+    return bool(feedback)
+
+
 def _revise(gateway,result,previous,feedback,packet,cancelled):
     indices=sorted(feedback)
     refs={k for i in indices for k in previous.points[i].source_block_ids}
@@ -129,7 +141,8 @@ def _revise(gateway,result,previous,feedback,packet,cancelled):
                      for k,b in packet['original_blocks'].items() if pattern.search(b['text'])]
             for _,key,block in sorted(matches,key=lambda row:-row[0])[:3]:
                 narrowed[key]=block
-    subjects={f'point_{i}':dict(original=previous.points[i].model_dump(),issue=feedback[i]) for i in indices}
+    subjects={f'point_{i}':dict(original=previous.points[i].model_dump(),issue=feedback[i],
+        prior_review_questions=packet.get('prior_review_questions', {}).get(i, [])) for i in indices}
     schema=create_model('DecisionRevisions',__config__=ConfigDict(extra='forbid'),
                         **{key:(ProposedPoint,...) for key in subjects})
     messages=[dict(role='system',content=
@@ -140,7 +153,11 @@ def _revise(gateway,result,previous,feedback,packet,cancelled):
         'Prefer plain qualitative wording; avoid assurance labels unless the precise period supports them. '
         'Do not copy amounts from objections. If an amount is necessary, use the exact figure, sign, '
         'currency and scale in this finding’s own original blocks. Never round or rescale it. '
-        'Use 150–310 characters per finding. Keep supported decisions and existing references that still '
+        'Resolve all material objections together. Preserve answers to prior review questions. For a '
+        'conditional estimate identify the baseline outcome and what changes under alternative assumptions. '
+        'If magnitude is decisive, state the exact source estimate with its condition. Distinguish '
+        'the latest comparable interval from longer trends and a changing amount from its rate or share. '
+        'Prefer 220–370 characters per finding, maximum 475. Keep supported decisions and references that still '
         'apply. Each central measured premise must be visible on a chart linked by THIS finding, in its '
         'plotted rows. If linked sources describe different conditions for a material outcome, make '
         'the uncertainty visible and cite both original passages. Do not assume the conditions coincide. '
@@ -318,14 +335,19 @@ def linked_decision_brief(gateway,result,payload,excerpts,topics,exhibits,*,canc
         'Choose its one or two decisive measures first and bind the corresponding exhibits. For additional '
         'material metrics, narrow or split the judgment so each finding links directly to its own basis. '
         'Do not assert a trend, a cause or adequate cash coverage '
-        'from a single data point. Do not list a series or transcribe chart data. '+common)
+        'from a single data point. Do not list a series or transcribe chart data. Before writing, '
+        'check the latest comparable interval for a reversal, the related rate for a different direction, '
+        'and any conditional estimates for a materially different outcome. Include decisive contrary '
+        'evidence in the finding itself and bind the blocks that establish it. '+common)
     review=('Independently verify each zero-based finding (first point = 0) against its own source blocks and selected exhibits. '
         'Check the direction and scope of every explicit or implied comparison, period, population, '
         'financial basis, source attribution and material counterexample. Check that the exhibit link is '
         'relevant and the sources establish each claim. Read every finding together and check decision '
         'sufficiency. A brief that names an assumption or comparison need not repeat all values and '
         'column statuses already accessible on its evidence link. Do not assign assurance to unmarked '
-        'columns. A chart on another measure cannot substitute for evidence. Report a concrete material '
+        'columns. Check every point for ALL material defects in this pass. Include all affected claims and '
+        'their block IDs together. Distinguish a missing decision-changing condition from a preference '
+        'to repeat a series that is already linked. A chart on another measure cannot substitute for evidence. Report a concrete material '
         'defect and original block reference when rejecting; otherwise return an empty issue. '+common)
     previous,feedback=_saved_decisions(result,context,blocks)
     if previous is None and seeded is not None:
@@ -349,13 +371,17 @@ def linked_decision_brief(gateway,result,payload,excerpts,topics,exhibits,*,canc
             if len(feedback) == 1:
                 index = next(iter(feedback))
                 questions = review_history.get(index, [])
-                if len(questions) >= 2 and feedback[index] == questions[-1]:
+                cited = set(re.findall(r'\bp\d+_b\d+\b', ' '.join(feedback[index])))
+                if (len(questions) >= 2 and feedback[index] == questions[-1]
+                        and cited <= set(previous.points[index].source_block_ids)):
                     from .decision_text_amendment import amend_linked_decision
                     draft = amend_linked_decision(gateway, previous, index, questions, packet, cancelled=cancelled)
                     if draft is not None:
                         amendment_base = previous
             if draft is None:
-                draft=_revise(gateway,result,previous,feedback,packet,cancelled)
+                history = {i: [q for q in review_history.get(i, []) if q != feedback[i]] for i in feedback}
+                draft=_revise(gateway,result,previous,feedback,
+                              {**packet, 'prior_review_questions': history},cancelled)
         else:
             draft=_received_draft(gateway,messages,packet,result,cancelled)
         previous=draft
@@ -420,6 +446,10 @@ def linked_decision_brief(gateway,result,payload,excerpts,topics,exhibits,*,canc
         if attempt >= 3 and reviews > 1:
             # A single newly identified qualification can still be repaired in
             # the existing text. A repeated, unchanged objection stays blocking.
+            # Several new, source-located questions can share one scoped edit
+            # within the same six-attempt cap. Always recheck the complete brief.
+            if _new_source_objections(feedback, review_history, blocks):
+                continue
             if len(feedback) != 1:
                 break
             history = review_history[next(iter(feedback))]

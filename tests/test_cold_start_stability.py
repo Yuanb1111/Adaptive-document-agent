@@ -165,3 +165,15 @@ def test_chart_reporting_clause_keeps_subject_and_raw_wording():
     item = QualifiedSourceCopy(scope='Orders', description=explicit, quote=dict(page=1, text=explicit))
     assert qualified_source_statement(item) == 'For Orders, the company attributed this to demand.'
     assert item.description == explicit
+
+
+def test_late_review_requires_distinct_grounded_objections_for_every_reopened_point():
+    from adaptive_document_agent.agent.linked_decision_brief import _new_source_objections
+    blocks = dict.fromkeys(('p2_b1', 'p3_b2', 'p3_b3'))
+    feedback = {0: ['Check assumptions in p2_b1.'], 1: ['Explain the rate in p3_b2 and p3_b3.']}
+    history = {i: [['Earlier source concern'], issue] for i, issue in feedback.items()}
+    assert _new_source_objections(feedback, history, blocks)
+    assert not _new_source_objections(feedback, history, {'p2_b1', 'p3_b2'})
+    assert not _new_source_objections({0: ['No source.']}, history, blocks)
+    history[1].insert(0, feedback[1])
+    assert not _new_source_objections(feedback, history, blocks)
