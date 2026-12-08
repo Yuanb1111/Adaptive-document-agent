@@ -32,6 +32,34 @@ def test_each_decision_exhibit_requires_its_own_original_page():
         _bind(draft,exhibits,blocks,3)
 
 
+def test_review_sees_the_same_independent_passage_links_as_the_rendered_evidence():
+    from adaptive_document_agent.agent.linked_decision_brief import _review_packet
+    from adaptive_document_agent.services.presentation_decision_links import _basis
+    source = {1:'Orders were received.', 2:'Cash is restricted.', 3:'Orders may be cancelled.'}
+    blocks = {f'p{page}_b1':dict(page=page, text=text) for page,text in source.items()}
+    exhibits = {'orders':dict(title='Orders', rows=[], pdf_pages=[1]),
+                'cash':dict(title='Cash', rows=[], pdf_pages=[2])}
+    draft = DecisionDraft(title='Assessment', points=[
+        dict(heading='Order visibility', judgment='Orders remain subject to cancellation.',
+             source_block_ids=['p1_b1','p3_b1','p3_b1'], exhibit_ids=['orders']),
+        dict(heading='Liquidity', judgment='Available cash depends on the restrictions.',
+             source_block_ids=['p2_b1'], exhibit_ids=['cash'])])
+    brief = _bind(draft, exhibits, blocks, 3)
+    packet = dict(original_blocks=blocks, exhibits=exhibits, exhibit_source_ids={'orders':['p1_b1']})
+    visible = _review_packet(packet, draft, brief)
+    assert 'exhibit_source_ids' not in visible and 'exhibit_source_ids' in packet
+    assert visible['reader_links'] == [
+        dict(point=0, chart_links=['orders'], evidence_link_blocks_and_pdf_pages={'p1_b1':1,'p3_b1':3}),
+        dict(point=1, chart_links=['cash'], evidence_link_blocks_and_pdf_pages={'p2_b1':2})]
+    for item, links in zip(brief.items, visible['reader_links']):
+        body = _basis(item, exhibits, source)
+        for key, block in blocks.items():
+            assert (block['text'] in body) == (key in links['evidence_link_blocks_and_pdf_pages'])
+    brief.items[0].evidence[1].text = 'Orders cannot be cancelled.'
+    with pytest.raises(ValueError, match='differs from the bound original'):
+        _review_packet(packet, draft, brief)
+
+
 def test_reusing_a_slide_slot_for_another_finding_invalidates_its_brief_link():
     from types import SimpleNamespace
     from adaptive_document_agent.agent.linked_decision_brief import linked_exhibits_match
