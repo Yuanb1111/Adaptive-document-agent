@@ -33,6 +33,40 @@ def test_fitting_an_overlong_field_preserves_other_fields_and_never_slices_autho
     assert other == original.sections[0].conclusions[1]
 
 
+@pytest.mark.parametrize('mode', ['alternate', 'retry', 'rejected'])
+def test_compression_never_transfers_printed_or_other_conclusion_page_numbers(mode):
+    from adaptive_document_agent.agent.source_appendix_review import AppendixDispositions, _fit_conclusions
+    from adaptive_document_agent.agent.appendix_conclusion_numbers import conclusion_number_error
+    proposal = AppendixDispositions(sections=[dict(section_id='scope', disposition='include',
+        reason='Separate service conditions.', references=['P12.1', 'P13.1'], conclusions=[
+            dict(label='Conditions', text='Staff training is required. ' * 32, references=['P12.1']),
+            dict(label='Demand', text='Cancellation rights affect demand.', references=['P13.1'])])])
+    passages = {'P12.1': dict(page=12, text='Staff training is required.\n– 7 –'),
+                'P13.1': dict(page=13, text='Cancellation rights affect demand.')}
+    audit = {}
+    body = 'Staff training is required.'
+    bad = [body + ' See p.7.', body + ' See pp. 12–13.']
+    class Client:
+        def generate_structured(self, messages, schema, **kwargs):
+            if mode == 'alternate':
+                return schema(s0_i0=[*bad, body])
+            if schema.__name__ == 'ShorterAppendixFields' and mode == 'retry':
+                return schema(s0_i0=[body])
+            return schema(s0_i0=bad)
+    if mode == 'rejected':
+        with pytest.raises(ValueError, match='page citation outside'):
+            _fit_conclusions(Client(), proposal, passages, audit)
+    else:
+        _fit_conclusions(Client(), proposal, passages, audit)
+        assert proposal.sections[0].conclusions[0].text == body
+    assert len(audit['field_candidates']) == (1 if mode == 'alternate' else 2)
+    first = audit['field_candidates'][0]['s0_i0']
+    assert first['bound_pdf_pages'] == [12]
+    assert all(conclusion_number_error('Conditions: ' + row[0]) for row in first['citation_errors'][:2])
+    assert proposal.sections[0].conclusions[0].references == ['P12.1']
+    assert proposal.sections[0].conclusions[1].text == 'Cancellation rights affect demand.'
+
+
 @pytest.mark.parametrize('change,eligible', [
     ('new_feedback_and_body',True), ('same_body',False), ('other_section',False), ('same_feedback',False)])
 def test_final_appendix_correction_requires_new_objection_and_progress_in_its_own_body(change,eligible):

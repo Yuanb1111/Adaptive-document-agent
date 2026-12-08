@@ -49,7 +49,9 @@ class ReceivedAppendixDispositions(AppendixDispositions):
 PLACEMENT = (
     'The reader receives a concise decision brief and a visible, hyperlinked appendix containing EVERY supplied '
     'source passage verbatim with its physical PDF page. In the body explain the effect on the requested '
-    'decision and the conditions, scope, exceptions or evidence limitations that can change that assessment. '
+    'decision. Leave page numbers and passage IDs out of the heading and body. The application supplies '
+    'the physical PDF citations from references. Printed folios in the source may differ. Preserve the '
+    'conditions, scope, exceptions or evidence limitations that can change that assessment. '
     'Relate these to a concrete diligence or decision consequence where supported. Distinguish generally '
     'applicable rules from evidence that the subject is affected, has complied, breached a rule or obtained approval. '
     'Supporting definitions, enumerations, administrative steps and subsidiary qualifications remain individually '
@@ -175,6 +177,7 @@ def _retained_input(previous, result, brief, checks, passages):
 
 
 def _fit_conclusions(gateway, proposal, passages, entry):
+    from adaptive_document_agent.validation.presentation_numeric_evidence import check_page_references
     items = {}
     fields = {}
     for section, row in enumerate(proposal.sections):
@@ -208,11 +211,19 @@ def _fit_conclusions(gateway, proposal, passages, entry):
             entry['field_format_error'] = schema_feedback(exc, schema)
             raise
         missing = {}
+        choices = {}
+        entry.setdefault('field_candidates', []).append(choices)
         for key, (item, field, limit) in items.items():
             options = [text.strip() for text in getattr(edits, key)]
-            fitted = next((text for text in options if 0 < len(text) <= limit), None)
+            pages = {passages[k]['page'] for k in item.references if k in passages and 'page' in passages[k]}
+            errors = [check_page_references(text, pages)[1] for text in options]
+            fitted = next((text for text, issues in zip(options, errors)
+                           if 0 < len(text) <= limit and not issues), None)
+            choices[key] = dict(alternatives=options, citation_errors=errors, selected=fitted,
+                                bound_pdf_pages=sorted(pages))
             if fitted is None:
-                missing[key] = dict(maximum=limit, returned_lengths=list(map(len, options)))
+                missing[key] = dict(maximum=limit, returned_lengths=list(map(len, options)),
+                                    citation_errors=errors)
             else:
                 setattr(item, field, fitted)
         if not missing:
@@ -222,8 +233,8 @@ def _fit_conclusions(gateway, proposal, passages, entry):
             schema = create_model('ShorterAppendixFields', __config__=ConfigDict(extra='forbid'),
                                   **{key: fields[key] for key in missing})
             messages += [untrusted_document_message(json.dumps(missing)),
-                         dict(role='user', content='Only rephrase the fields that still exceed their limits. '
-                              'Provide substantially shorter complete alternatives for each.')]
+                         dict(role='user', content='Only rephrase the rejected fields. Provide shorter complete '
+                              'alternatives without page citations. Keep every original reference fixed.')]
     raise ValueError('No complete proposed appendix wording fits the field limits: ' + str(missing))
 
 
