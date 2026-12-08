@@ -60,6 +60,29 @@ def test_review_sees_the_same_independent_passage_links_as_the_rendered_evidence
         _review_packet(packet, draft, brief)
 
 
+def test_chart_and_source_basis_preserve_distinct_period_roles():
+    from adaptive_document_agent.agent.linked_decision_brief import _review_packet
+    from adaptive_document_agent.services.presentation_decision_links import _basis
+    source = {1:'Annual fees grew. Quarterly fees fell.', 2:'Cash is restricted.'}
+    blocks = {str(k):dict(page=k, text=v) for k,v in source.items()}
+    rows = [dict(measure='Fees', period=period, value=value, unit='USD', currency='USD',
+                 scale=1, assurance='unknown', pdf_pages=[1], plotted=plotted)
+            for period, value, plotted in [('FY2024','250',True),('3M2025','24',False)]]
+    charts = {'fees':dict(title='Annual fees', rows=rows, pdf_pages=[1]), 'cash':dict(pdf_pages=[2])}
+    draft = DecisionDraft(title='Assessment', points=[
+        dict(heading='Fees', judgment='Annual growth faces a quarterly setback.',
+             source_block_ids=['1'], exhibit_ids=['fees']),
+        dict(heading='Cash', judgment='Reassess restrictions before spending.',
+             source_block_ids=['2'], exhibit_ids=['cash'])])
+    brief = _bind(draft, charts, blocks, 3)
+    packet = _review_packet(dict(original_blocks=blocks, exhibits=charts), draft, brief)
+    basis = _basis(brief.items[0], charts, source)
+    assert packet['exhibits']['fees']['rows'][1]['plotted'] is False
+    assert 'supporting observation' in next(line for line in basis.splitlines() if '3M2025' in line)
+    assert 'supporting observation' not in next(line for line in basis.splitlines() if 'FY2024' in line)
+    assert source[1] in basis and source[2] not in basis
+
+
 def test_reusing_a_slide_slot_for_another_finding_invalidates_its_brief_link():
     from types import SimpleNamespace
     from adaptive_document_agent.agent.linked_decision_brief import linked_exhibits_match
