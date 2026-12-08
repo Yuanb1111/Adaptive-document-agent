@@ -8,6 +8,9 @@ def test_reader_window_requires_one_owner_both_header_tiers_and_selected_columns
     from adaptive_document_agent.agent.chart_publication import reader_driver_windows
     from adaptive_document_agent.agent.reported_source_context import QualifiedSourceCopy, qualified_source_statement
     for header, periods, scope, description, expected in [
+        ('Year ended March 31,', ['FY2023', 'FY2024'], 'cash receipts',
+         'describes growth from FY2023 to FY2024',
+         'from the year ended March 31, 2023 to the year ended March 31, 2024'),
         ('Nine months ended September 30,', ['9M2023', '9M2024'], 'cash receipts',
          'describes growth from 9M2023 to 9M2024',
          'from the nine months ended September 30, 2023 to the nine months ended September 30, 2024'),

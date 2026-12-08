@@ -34,10 +34,11 @@ def quoted_table_period_identities(item, result, inventory):
 def table_flow_closings(page, table):
     """Use the literal physical page and its independently aligned header tiers."""
     return _header_identities({page.page_number: page},
-        [{'page': page.page_number, 'table_id': table.table_id}], [(page.page_number, page.text)])
+        [{'page': page.page_number, 'table_id': table.table_id}], [(page.page_number, page.text)],
+        include_fiscal_year=True)
 
 
-def _header_identities(pages, inventory, passages):
+def _header_identities(pages, inventory, passages, *, include_fiscal_year=False):
     compact = lambda text: ''.join(normalize_quote(text).split())
     identities = set()
     for entry in inventory:
@@ -103,11 +104,11 @@ def _header_identities(pages, inventory, passages):
             continue
         for (prefix, group), (_, month, day) in zip(groups, dates):
             duration = re.fullmatch(r'(1[0-2]|[1-9])M', prefix)
-            if duration:
+            if duration or (include_fiscal_year and prefix == 'FY'):
                 for i in group:
                     try:
                         closing = date(int(years[i][0]), month, day).isoformat()
                     except ValueError:
                         continue
-                    identities.add((int(duration[1]), closing))
+                    identities.add((int(duration[1]) if duration else 'FY', closing))
     return identities

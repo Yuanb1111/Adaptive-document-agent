@@ -72,8 +72,8 @@ def reader_balance(text, observations, source_rows, *, legacy_order=False):
     return text
 
 
-_INTERIM_PAIR = re.compile(r'\bfrom (?P<count>1[0-2]|[1-9])M(?P<first>(?:19|20)\d{2}) '
-                           r'to (?:the same period in )?(?P=count)M(?P<last>(?:19|20)\d{2})\b', re.I)
+_FLOW_PAIR = re.compile(r'\bfrom (?P<kind>FY|(?:1[0-2]|[1-9])M)(?P<first>(?:19|20)\d{2}) '
+                        r'to (?:the same period in )?(?P=kind)(?P<last>(?:19|20)\d{2})(?![\w-])', re.I)
 _BALANCE_RANGE = re.compile(r'^For as (?:of|at) (\d{4}-\d{2}-\d{2}) (?:through|to) '
                             r'(\d{4}-\d{2}-\d{2})(?=, )', re.I)
 
@@ -85,39 +85,41 @@ def reader_driver_windows(paragraphs, drivers, observations, result):
     from adaptive_document_agent.services.calendar_claims import _MONTHS, bound_period_dates
     from .reported_source_context import qualified_source_statement
     from .source_table_windows import cited_table_windows
-    if result is None or not any(_INTERIM_PAIR.search(p) or _BALANCE_RANGE.match(p) for p in paragraphs):
+    if result is None or not any(_FLOW_PAIR.search(p) or _BALANCE_RANGE.match(p) for p in paragraphs):
         return paragraphs
     periods = [o.period for o in observations if o.period]
     owners = defaultdict(list)
     for driver in drivers:
         dates = literal_calendar_dates(driver.proof_text)
         statement = bound_period_dates(qualified_source_statement(driver), [*periods, *dates])
-        owners[reader_periods(statement, drivers)].append(driver)
+        owners[complete_attribution(reader_periods(statement, drivers))].append(driver)
 
     def spell(day):
         dt = date.fromisoformat(day)
         return f'{_MONTHS[dt.month - 1]} {dt.day}, {dt.year}'
 
     def render(text):
-        if len(owners[text]) != 1 or not (_INTERIM_PAIR.search(text) or _BALANCE_RANGE.match(text)):
+        if len(owners[text]) != 1 or not (_FLOW_PAIR.search(text) or _BALANCE_RANGE.match(text)):
             return text
         windows = cited_table_windows(owners[text][0].proof_quotes, result.document.pages)
         def pair(m):
-            kind = m['count'] + 'M'
+            kind = m['kind'].upper()
             ends = [{day for k, day in windows if k == kind and day[:4] == year}
                     for year in (m['first'], m['last'])]
             if any(len(days) != 1 for days in ends) or any(
                     kind + year not in periods for year in (m['first'], m['last'])):
                 return m[0]
-            count = int(m['count'])
-            word = next(w for w, n in MONTH_COUNTS.items() if n == count)
-            prefix = f"the {word} {'month' if count == 1 else 'months'} ended "
+            prefix = 'the year ended '
+            if kind != 'FY':
+                count = int(kind[:-1])
+                word = next(w for w, n in MONTH_COUNTS.items() if n == count)
+                prefix = f"the {word} {'month' if count == 1 else 'months'} ended "
             return 'from ' + ' to '.join(prefix + spell(next(iter(days))) for days in ends)
         def balance(m):
             if all(day in periods and ('as_of', day) in windows for day in m.groups()):
                 return f'From {spell(m[1])} through {spell(m[2])}'
             return m[0]
-        return _BALANCE_RANGE.sub(balance, _INTERIM_PAIR.sub(pair, text))
+        return _BALANCE_RANGE.sub(balance, _FLOW_PAIR.sub(pair, text))
     return [render(p) for p in paragraphs]
 
 
@@ -130,11 +132,13 @@ def complete_attribution(text):
 
 
 def reader_copy(message, paragraphs, drivers, observations, source_rows, *, result=None):
+    from .chart_comparison_copy import reader_comparisons
     from adaptive_document_agent.validation.flow_date_notation import expand_bound_flow_captions
     message=reader_balance(reader_periods(message,drivers),observations,source_rows)
     message=expand_bound_flow_captions(message,observations,result)
     parts = [complete_attribution(reader_periods(part, drivers)) for part in paragraphs]
-    return message, reader_driver_windows(parts, drivers, observations, result)
+    displayed = reader_driver_windows(parts, drivers, observations, result)
+    return message, [reader_comparisons(part) for part in displayed]
 
 
 def distinct_table_rows(observations):

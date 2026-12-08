@@ -15,9 +15,11 @@ _FLOW_DATE = re.compile(
 def _column_closing(item, months, year, pages, dates):
     from adaptive_document_agent.agent.brief_period_geometry import table_flow_closings
     row, col = item.row_id, item.column_id
+    annual = months == 'FY'
+    types = {'generic', 'fiscal_year', 'annual_flow'} if annual else {'generic', 'interim_flow', 'interim_period'}
     if (row is None or col is None or row < 0 or col < 1
-            or item.period_type not in {'generic', 'interim_flow', 'interim_period'}
-            or item.period_basis.upper() not in {'', 'GENERIC', f'{months}M'}):
+            or item.period_type not in types
+            or item.period_basis.upper() not in {'', 'GENERIC', 'FY' if annual else f'{months}M'}):
         return None
     owned_closings = set()
     for evidence in item.evidence:
@@ -50,27 +52,63 @@ _CAPTION_PERIOD = re.compile(r'(?P<separator> — |; )(?P<label>(?P<months>1[0-2
                              + _YEAR + r'))(?=(?: \((?:un)?audited\))?: )')
 
 
+_FLOW_PAIR = re.compile(r'\bfrom (?P<kind>FY|(?:1[0-2]|[1-9])M)(?P<first>' + _YEAR
+                        + r') to (?P=kind)(?P<last>' + _YEAR + r')(?![\w-])')
+
+
 def expand_bound_flow_captions(text, members, result):
     """Spell out a caption's reporting window only when its original table fixes the closing date."""
-    if result is None or not _CAPTION_PERIOD.search(text):
+    if result is None or not (_CAPTION_PERIOD.search(text) or _FLOW_PAIR.search(text)):
         return text
     pages = {page.page_number: page for page in result.document.pages}
     dates = {}
-    def replace(match):
-        months, year = int(match['months']), match['year']
+    def window(label, months, year):
         closings = {_column_closing(item, months, year, pages, dates)
-                    for item in members if item.period == match['label']}
+                    for item in members if item.period == label}
         if len(closings) != 1 or None in closings:
-            return match[0]
+            return None
         closing = date.fromisoformat(closings.pop())
-        count = next(word for word, number in MONTH_COUNTS.items() if number == months)
-        unit = 'month' if months == 1 else 'months'
-        return f"{match['separator']}{count} {unit} ended {_MONTHS[closing.month-1]} {closing.day}, {year}"
-    return _CAPTION_PERIOD.sub(replace, text)
+        duration = 'year'
+        if months != 'FY':
+            count = next(word for word, number in MONTH_COUNTS.items() if number == months)
+            duration = count + (' month' if months == 1 else ' months')
+        return f"{duration} ended {_MONTHS[closing.month-1]} {closing.day}, {year}"
+
+    def replace(match):
+        wording = window(match['label'], int(match['months']), match['year'])
+        return match['separator'] + wording if wording else match[0]
+
+    def pair(match):
+        kind = match['kind']
+        duration = 'FY' if kind == 'FY' else int(kind[:-1])
+        endpoints = [window(kind + year, duration, year) for year in (match['first'], match['last'])]
+        return 'from the ' + ' to the '.join(endpoints) if all(endpoints) else match[0]
+
+    return _FLOW_PAIR.sub(pair, _CAPTION_PERIOD.sub(replace, text))
+
+
+_DISPLAY_PAIR = re.compile(
+    r'\bfrom the (?P<duration>year|(?:' + '|'.join(MONTH_COUNTS) + r') months?) ended '
+    r'[A-Za-z]+ \d{1,2}, (?P<first>' + _YEAR + r') to the (?P=duration) ended '
+    r'[A-Za-z]+ \d{1,2}, (?P<last>' + _YEAR + r')(?![\w-])')
+
+
+def normalize_bound_comparisons(text, members, result):
+    """Only invert an exact display projection proved by both original table cells."""
+    if result is None or 'from the ' not in text:
+        return text
+
+    def checked(match):
+        kind = 'FY' if match['duration'] == 'year' else f"{month_count(match['duration'].split()[0])}M"
+        labels = f"from {kind}{match['first']} to {kind}{match['last']}"
+        return labels if expand_bound_flow_captions(labels, members, result) == match[0] else match[0]
+
+    return _DISPLAY_PAIR.sub(checked, text)
 
 
 def normalize_bound_flow_dates(text, members, result):
     """Only the numeric-check copy changes. Unsupported phrases retain all original tokens."""
+    text = normalize_bound_comparisons(text, members, result)
     if result is None or not _FLOW_DATE.search(text):
         return text
     pages = {page.page_number: page for page in result.document.pages}

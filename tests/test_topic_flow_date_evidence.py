@@ -16,6 +16,50 @@ def test_caption_expansion_uses_only_the_source_cells_verified_closing():
     assert expand_bound_flow_captions(literal, rows, result).startswith('Fees — 9M2023 (unaudited):')
 
 
+def test_both_comparison_endpoints_require_matching_cell_geometry():
+    from adaptive_document_agent.validation.flow_date_notation import expand_bound_flow_captions, normalize_bound_comparisons
+    result, rows, _ = case()
+    text = 'Receipts increased from 9M2023 to 9M2024.'
+    assert expand_bound_flow_captions(text, rows, result) == (
+        'Receipts increased from the nine months ended November 15, 2023 to the nine months ended November 15, 2024.')
+    expanded = expand_bound_flow_captions(text, rows, result)
+    assert normalize_bound_comparisons(expanded, rows, result) == text
+    shifted = expanded.replace('15, 2024', '16, 2024')
+    assert normalize_bound_comparisons(shifted, rows, result) == shifted
+    for other in [rows[:1], rows[1:], []]:
+        assert expand_bound_flow_captions(text, other, result) == text
+    mismatch = text.replace('9M2023', 'FY2023')
+    assert expand_bound_flow_captions(mismatch, rows, result) == mismatch
+    rows[1].period_end = '2024-11-30'
+    assert expand_bound_flow_captions(text, rows, result) == text
+    assert normalize_bound_comparisons(expanded, rows, result) == expanded
+
+
+def test_annual_comparison_does_not_infer_a_calendar_year_end():
+    from adaptive_document_agent.validation.flow_date_notation import expand_bound_flow_captions, normalize_bound_comparisons
+    result, rows, _ = case()
+    page = result.document.pages[0]
+    table = page.tables[0]
+    table.column_periods = [None, '9M2023', 'FY2023', 'FY2024']
+    table.raw_header_lines = ['Nine months ended November 15, Year ended March 31,', '2023 2023 2024']
+    page.text = '\n'.join(table.raw_header_lines) + '\nProgramme fees 100 1250 1475'
+    page.text_blocks[0]['lines'][:3] = [
+        {'text': 'Nine months ended November 15,', 'bbox': [80, 12, 120, 22]},
+        {'text': 'Year ended March 31,', 'bbox': [225, 12, 275, 22]}]
+    for row in rows:
+        row.period = table.column_periods[row.column_id]
+        row.period_type, row.period_basis = 'fiscal_year', 'FY'
+    text = 'Fees grew from FY2023 to FY2024.'
+    expanded = 'Fees grew from the year ended March 31, 2023 to the year ended March 31, 2024.'
+    assert expand_bound_flow_captions(text, rows, result) == expanded
+    assert normalize_bound_comparisons(expanded, rows, result) == text
+    wrong = expanded.replace('March', 'December')
+    assert normalize_bound_comparisons(wrong, rows, result) == wrong
+    page.text_blocks = []
+    assert expand_bound_flow_captions(text, rows, result) == text
+    assert normalize_bound_comparisons(expanded, rows, result) == expanded
+
+
 def case():
     result, _ = geometry_alias_case()
     table = result.document.pages[0].tables[0]

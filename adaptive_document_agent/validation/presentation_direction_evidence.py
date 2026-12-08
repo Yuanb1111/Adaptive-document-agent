@@ -45,28 +45,33 @@ def _on_displayed_series(observations, displayed, *, copy_text=''):
     return [item for item in observations if keep(item)]
 
 
-def validate_displayed_claims(validator, slide, observations, plan, charts):
+def validate_displayed_claims(validator, slide, observations, plan, charts, *, result=None):
     """Read-only component views; raw references and independent bullets survive.
 
     A summary copy of a detailed claim follows that page's visible comparison.
     A distinct, explicitly bound summary statement retains its own period scope.
     """
+    from .flow_date_notation import normalize_bound_comparisons
     displayed = _displayed_ids(slide, charts) if slide.slide_type == "analysis" else set()
     issues = []
     for field in ('title', 'message'):
-        text = getattr(slide, field)
+        text = normalize_bound_comparisons(getattr(slide, field), observations, result)
         selected = _on_displayed_series(observations, displayed, copy_text=text) if displayed else observations
         base = slide.model_copy(update={"title": "", "message": "", "bullets": [],
                                         "bullet_observation_ids": [], field: text})
         issues.extend(validator.validate_slide(base, selected))
     scoped = bool(slide.bullet_observation_ids) and len(slide.bullet_observation_ids) == len(slide.bullets)
     for index, text in enumerate(slide.bullets):
+        original_text = text
+        owners_for_text = ([item for item in observations if item.id in slide.bullet_observation_ids[index]]
+                           if scoped else observations)
+        text = normalize_bound_comparisons(text, owners_for_text, result)
         headline = _on_displayed_series(observations, displayed, copy_text=text) if displayed else observations
         ids = set(slide.bullet_observation_ids[index]) if scoped else {item.id for item in headline}
         selected = [item for item in observations if item.id in ids]
         if slide.slide_type in {"summary", "executive_summary"}:
             owners = [candidate for candidate in plan.slides if candidate.slide_type == "analysis"
-                      and text in {candidate.title, candidate.message}]
+                      and original_text in {candidate.title, candidate.message}]
             if len(owners) == 1:
                 selected = _on_displayed_series(selected, _displayed_ids(owners[0], charts), copy_text=text)
         part = slide.model_copy(update={"title": "", "message": "", "bullets": [text],

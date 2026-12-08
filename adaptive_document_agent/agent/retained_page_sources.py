@@ -434,6 +434,9 @@ def bound_authored_context(result, plan):
             from .chart_publication import reader_balance, reader_copy, reader_periods
             title, message, ids, paragraphs = original
             rows = [o for o in result.observations if o.id in ids]
+            current, current_parts = reader_copy(message, paragraphs, decision.page.source_context,
+                rows, context['source_rows'], result=result)
+            bound[decision.insight_id].append((title, current, ids, current_parts))
             visible, parts = reader_copy(message, paragraphs, decision.page.source_context,
                 rows, context['source_rows'])
             bound[decision.insight_id].append((title, visible, ids, parts))

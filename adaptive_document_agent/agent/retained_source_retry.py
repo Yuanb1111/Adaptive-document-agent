@@ -141,6 +141,9 @@ def repair_retained_source_copy(gateway, result, previous=None, *, driver_wordin
         if record.get('chart_interpretation'):
             from .chart_publication import distinct_table_rows, reader_copy
             original_observations=[by_id[k] for k in slide.observation_ids]
+            current_main,current_parts=reader_copy(old[0],old[1],original_drivers[iid],
+                original_observations,context['source_rows'],result=result)
+            acceptable.append([current_main,*current_parts])
             prior_main,prior_parts=reader_copy(old[0],old[1],original_drivers[iid],original_observations,context['source_rows'])
             acceptable.append([prior_main,*prior_parts])
             from adaptive_document_agent.validation.flow_date_notation import expand_bound_flow_captions
@@ -162,7 +165,7 @@ def repair_retained_source_copy(gateway, result, previous=None, *, driver_wordin
         if record.get('chart_interpretation'):
             from .chart_series_context import selected_rate
             rate = selected_rate(result, insight, primary)
-            if rate and rate[1] in copy and rate[0] not in slide.calculation_ids:
+            if rate and (rate[1] in copy or rate[1] in page.message) and rate[0] not in slide.calculation_ids:
                 slide.calculation_ids.append(rate[0])
         slide.bullets = [copy,*reported,*slide.bullets[owned_count:]]
         slide.observation_ids = sorted(ids)
