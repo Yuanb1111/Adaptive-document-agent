@@ -79,7 +79,9 @@ def _qa_item(code: str, severity: str, message: str, slide_id: str | None = None
 class CrossSlideValidator:
     """Validates cross-slide consistency, placeholders, working-capital logic, and summary alignment."""
 
-    def __init__(self, plan: PresentationPlan, observations: list[Observation], charts=None, *, insight_observation_ids=None) -> None:
+    def __init__(self, plan: PresentationPlan, observations: list[Observation], charts=None, *,
+                 insight_observation_ids=None, result=None) -> None:
+        self.result = result
         self.plan = plan
         self.observations = observations
         self.obs_by_id = {o.id: o for o in observations}
@@ -326,13 +328,13 @@ class CrossSlideValidator:
 
         summaries = [s for s in self.plan.slides if s.slide_type == "executive_summary"]
         summary_plan = PresentationPlan(title=self.plan.title, slides=summaries)
-        validator = ClaimValidator()
+        validator = ClaimValidator(result=self.result)
         found = validator.validate_plan(summary_plan, self.observations, self.charts,
             insight_observation_ids=self.insight_observation_ids, evidence_plan=self.plan)
         repairs = []
         if auto_repair:
             summary_plan, repairs = repair_presentation_plan(summary_plan, self.observations, self.charts,
-                insight_observation_ids=self.insight_observation_ids, evidence_plan=self.plan)
+                insight_observation_ids=self.insight_observation_ids, evidence_plan=self.plan, result=self.result)
             updated = {s.id: s for s in summary_plan.slides}
             self.plan.slides = [updated.get(s.id, s) for s in self.plan.slides]
             found = validator.validate_plan(summary_plan, self.observations, self.charts,

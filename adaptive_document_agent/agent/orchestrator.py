@@ -732,7 +732,7 @@ class DocumentOrchestrator:
                         from adaptive_document_agent.validation.presentation_provenance import insight_inputs
                         insight_refs = insight_inputs(planning_result)
                         presentation_plan, plan_repairs = repair_presentation_plan(presentation_plan, index.observations, charts,
-                            insight_observation_ids=insight_refs)
+                            insight_observation_ids=insight_refs, result=planning_result)
                         for repair_msg in plan_repairs:
                             issues.append(
                                 ValidationIssue(
@@ -743,7 +743,7 @@ class DocumentOrchestrator:
                                 )
                             )
                         cross_val = CrossSlideValidator(presentation_plan, index.observations, charts,
-                            insight_observation_ids=insight_refs)
+                            insight_observation_ids=insight_refs, result=planning_result)
                         cross_issues = cross_val.validate_and_repair(auto_repair=True)
                         for c_issue in cross_issues:
                             issues.append(

@@ -258,7 +258,7 @@ def repair_presentation_plan_claims(result: PipelineResult) -> list[str]:
         return []
     from adaptive_document_agent.validation.presentation_provenance import insight_inputs
     plan, repairs = repair_presentation_plan(result.presentation_plan, result.observations, result.charts,
-        insight_observation_ids=insight_inputs(result) if result.insights else None)
+        insight_observation_ids=insight_inputs(result) if result.insights else None, result=result)
     result.presentation_plan = plan
     plan.editorial_notes = list(dict.fromkeys([*plan.editorial_notes, *repairs]))
     return repairs
@@ -556,12 +556,13 @@ def run_comprehensive_qa(result: PipelineResult, auto_repair: bool = True) -> QA
         from adaptive_document_agent.validation.cross_slide_validator import CrossSlideValidator
 
         cross_issues = CrossSlideValidator(result.presentation_plan, result.observations, result.charts,
-            insight_observation_ids=insight_inputs(result) if result.insights else None).validate_and_repair(auto_repair=auto_repair)
+            insight_observation_ids=insight_inputs(result) if result.insights else None,
+            result=result).validate_and_repair(auto_repair=auto_repair)
 
         # Final read-only claim pass: cross-slide repairs can change both
         # wording and source references after the initial claim repair. The
         # export decision must describe the final plan, not an intermediate one.
-        validator = ClaimValidator()
+        validator = ClaimValidator(result=result)
         claim_issues = validator.validate_plan(result.presentation_plan, result.observations, result.charts,
             insight_observation_ids=insight_inputs(result) if result.insights else None)
         reported_claim_transitions: set[tuple[str, str, str, str]] = set()

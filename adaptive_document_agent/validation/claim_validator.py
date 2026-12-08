@@ -1699,8 +1699,9 @@ def _series_category_in_text(series: dict[str, Any], text: str) -> bool:
 class ClaimValidator:
     """Validates directional and numeric claims across presentation slides."""
 
-    def __init__(self, relative_tolerance: float = 0.10) -> None:
+    def __init__(self, relative_tolerance: float = 0.10, *, result=None) -> None:
         self.relative_tolerance = relative_tolerance
+        self.result = result
 
     def validate_plan(
         self,
@@ -1762,7 +1763,8 @@ class ClaimValidator:
                     continue
 
             from .presentation_direction_evidence import validate_displayed_claims
-            slide_issues = validate_displayed_claims(self, slide, slide_obs, evidence_plan or plan, chart_by_id)
+            slide_issues = validate_displayed_claims(self, slide, slide_obs, evidence_plan or plan, chart_by_id,
+                                                     result=self.result)
             issues.extend(slide_issues)
 
         return issues
@@ -2613,6 +2615,7 @@ def _bind_topic_endpoint_claims(
     charts: list[ChartPlan] | None,
     insight_observation_ids: dict[str, list[str]] | None,
     evidence_plan: PresentationPlan | None,
+    *, result=None,
 ) -> list[str]:
     """Carry an explicit question range into its ambiguous takeaway copy.
 
@@ -2623,7 +2626,7 @@ def _bind_topic_endpoint_claims(
     candidate_ids = [slide.id for slide in plan.slides if slide.slide_type == "analysis"]
     if not candidate_ids:
         return []
-    validator = ClaimValidator()
+    validator = ClaimValidator(result=result)
 
     def validate(candidate: PresentationPlan) -> list[ValidationIssue]:
         return validator.validate_plan(
@@ -2691,6 +2694,7 @@ def repair_presentation_plan(
     charts: list[ChartPlan] | None = None,
     *, insight_observation_ids: dict[str, list[str]] | None = None,
     evidence_plan: PresentationPlan | None = None,
+    result=None,
 ) -> tuple[PresentationPlan, list[str]]:
     """Execute claim repairs across all slides using structured validation issues."""
     from .presentation_evidence_alignment import align_redundant_slide_evidence
@@ -2707,9 +2711,9 @@ def repair_presentation_plan(
                     setattr(slide, field, new)
                     alignment_repairs.append(f"Slide {slide.id}: removed duplicate period bounds in {field}")
     scope_repairs = _bind_topic_endpoint_claims(
-        plan, observations, charts, insight_observation_ids, evidence_plan,
+        plan, observations, charts, insight_observation_ids, evidence_plan, result=result,
     )
-    validator = ClaimValidator()
+    validator = ClaimValidator(result=result)
     before = plan.model_copy(deep=True)
     issues = validator.validate_plan(plan, observations, charts, insight_observation_ids=insight_observation_ids,
                                      evidence_plan=evidence_plan)

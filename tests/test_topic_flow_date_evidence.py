@@ -60,6 +60,37 @@ def test_annual_comparison_does_not_infer_a_calendar_year_end():
     assert normalize_bound_comparisons(expanded, rows, result) == expanded
 
 
+def test_automatic_direction_repairs_read_proven_endpoints_without_rewriting_display_copy(monkeypatch):
+    from adaptive_document_agent.models import PresentationPlan, PresentationSlide
+    from adaptive_document_agent.validation.claim_validator import ClaimValidator, repair_presentation_plan
+    from adaptive_document_agent.validation.flow_date_notation import expand_bound_flow_captions
+    result, rows, _ = case()
+    for row in rows:
+        row.value = float(row.raw_value)
+        row.period_type, row.period_basis = 'interim_flow', '9M'
+    ids = [row.id for row in rows]
+    compact = 'Calculated increase in Programme fees was 18% from 9M2023 to 9M2024.'
+    displayed = expand_bound_flow_captions(compact, rows, result)
+    assert displayed != compact
+    plan = PresentationPlan(title='Assessment', slides=[PresentationSlide(id='fees', slide_type='analysis',
+        title='Programme fees', message=displayed, bullets=[displayed],
+        observation_ids=ids, bullet_observation_ids=[ids])])
+    seen = []
+    validate = ClaimValidator.validate_slide
+    def observe(self, part, selected):
+        seen.extend([part.message, *part.bullets])
+        return validate(self, part, selected)
+    monkeypatch.setattr(ClaimValidator, 'validate_slide', observe)
+    updated, repairs = repair_presentation_plan(plan, rows, result=result)
+    assert not repairs
+    assert compact in seen and displayed not in seen
+    assert updated.slides[0].bullets == [displayed] and updated.slides[0].message == displayed
+    seen.clear()
+    rows[0].evidence[0].table_id = 'unrelated'
+    ClaimValidator(result=result).validate_plan(plan, rows)
+    assert displayed in seen and compact not in seen
+
+
 def case():
     result, _ = geometry_alias_case()
     table = result.document.pages[0].tables[0]
