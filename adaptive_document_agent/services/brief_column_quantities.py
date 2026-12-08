@@ -15,7 +15,9 @@ _SCALES = {1000: 'thousand', 1_000_000: 'million', 1_000_000_000: 'billion', 1_0
 
 
 def _contains_line(text, line):
-    return re.search(r'(?<!\S)' + re.escape(normalize_quote(line)) + r'(?!\S)', text) is not None
+    # Both sides are normalized to single spaces. Compare complete tokens
+    # without compiling a new regular expression for every literal PDF line.
+    return ' ' + normalize_quote(line) + ' ' in ' ' + text + ' '
 
 
 def column_quantities(page):
@@ -98,7 +100,12 @@ def column_quantities(page):
 
 def quoted_column_quantities(page, quote, source):
     from .brief_table_evidence import canonical_quantity, _number
-    quoted, original = normalize_quote(quote), normalize_quote(source)
+    quoted = normalize_quote(quote)
+    # Every accepted _HEADER contains one of these literal scale words,
+    # including when the currency and scale occupy separate physical lines.
+    if not re.search(r'\b(?:thousand|million|billion|trillion)s?\b', quoted):
+        return set()
+    original = normalize_quote(source)
     return {canonical_quantity(v['currency'], _number(parse_number(v['raw_value'].replace('−', '-')).value), v['unit'])
             for v in column_quantities(page)
             if all(_contains_line(quoted, line) and _contains_line(original, line)

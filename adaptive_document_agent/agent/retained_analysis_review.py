@@ -256,7 +256,7 @@ def review_retained_analysis(gateway, result, *, progress=None, repair_copy=Fals
                 from .report_audit_scope import refresh_report_audit_scope, require_report_audit_scope
                 refresh_report_audit_scope(gateway, result, progress=progress)
                 require_report_audit_scope(result)
-                deck, _ = measure(result)
+                deck, counts = measure(result)
                 try:
                     require_exported_budgets(deck, result)
                 except ValueError:
@@ -265,9 +265,12 @@ def review_retained_analysis(gateway, result, *, progress=None, repair_copy=Fals
                     # decide whole-finding value, then remeasure and earn a new
                     # full source/omission verdict with the complete audience.
                     from .retained_budget_refinement import refine_retained_budget
-                    refine_retained_budget(gateway, result, progress=progress)
-                    deck, _ = measure(result)
-                    require_exported_budgets(deck, result)
+                    # An accepted proposal has already been fully composed and
+                    # checked against every limit inside refine_retained_budget.
+                    # Only an unhandled selection needs the outer gate again.
+                    if not refine_retained_budget(gateway, result, progress=progress, measured=(deck, counts)):
+                        deck, _ = measure(result)
+                        require_exported_budgets(deck, result)
 
 
 def _review_retained_analysis(gateway, result, *, progress=None, rejected_review=None):

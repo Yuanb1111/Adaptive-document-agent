@@ -28,8 +28,10 @@ def selected_rate(result, insight, primary):
         return None
     calc = matches[0]
     first, last = calc['periods'][0], calc['periods'][-1]
+    from adaptive_document_agent.services.presentation_labels import table_row_heading
+    metric = table_row_heading(calc['metric'], rows, result.observations, separator=') (')
     if calc['kind'] == 'cagr':
-        return calc['id'], f"Calculated CAGR: {calc['display']} from {first} to {last}."
+        return calc['id'], f"Calculated CAGR for {metric} was {calc['display']} from {first} to {last}."
     amounts = {o.id: o.value for o in rows}
     change = amounts[calc['observation_ids'][-1]] - amounts[calc['observation_ids'][0]]
     label, display = 'percentage change', calc['display']
@@ -38,8 +40,6 @@ def selected_rate(result, insight, primary):
     if value * change > 0:
         label = 'increase' if change > 0 else 'decrease'
         display = display.removeprefix('-')
-    from adaptive_document_agent.services.presentation_labels import table_row_heading
-    metric = table_row_heading(calc['metric'], rows, result.observations, separator=') (')
     return calc['id'], f"Calculated {label} in {metric} was {display} from {first} to {last}."
 
 

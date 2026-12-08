@@ -49,6 +49,24 @@ def native_fixture(monkeypatch):
     monkeypatch.setattr(module, 'require_exported_budgets', require)
 
 
+def test_rejected_native_measurement_is_used_once_and_changed_selection_measured_again(monkeypatch):
+    from adaptive_document_agent.agent import presentation_budget_refinement as native
+    result = prepared()
+    native_fixture(monkeypatch)
+    calls = []
+    compose = native.measure
+    def measure(candidate):
+        calls.append(sum(s.slide_type == 'analysis' for s in candidate.presentation_plan.slides))
+        return compose(candidate)
+    monkeypatch.setattr(native, 'measure', measure)
+    llm = gateway([proposal(result)])
+    failed = measure(result)
+    assert refine_retained_budget(llm, result, measured=failed)
+    assert calls == [2, 1]
+    assert not refine_retained_budget(llm, result, require_fit=True)
+    assert calls == [2, 1, 1]
+
+
 def test_deferred_retained_brief_reaches_whole_finding_selection_before_the_cap(monkeypatch):
     from adaptive_document_agent.agent import executive_brief, presentation_budget_refinement
     from adaptive_document_agent.agent.brief_budget_schedule import complete_deferred_brief

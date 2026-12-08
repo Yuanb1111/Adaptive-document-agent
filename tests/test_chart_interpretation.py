@@ -241,6 +241,19 @@ def test_scope_and_description_repairs_bind_each_original_field(overlong_reply):
             {**page['drivers'][0], 'scope':'Collections'}, {**page['drivers'][1], 'description':description}]
 
 
+def test_compound_rate_names_its_verified_metric_and_both_periods():
+    from adaptive_document_agent.agent.chart_series_context import selected_rate
+    from adaptive_document_agent.services.presentation_evidence import calculation_catalog
+    from tests.test_scoped_presentation_recovery import _linked_result
+    case = _linked_result()
+    insight = case.insights[0].model_copy(update={'kind':'calculated_result'})
+    case.analysis_plan[0].analysis_type = 'cagr'
+    calc = next(v for v in calculation_catalog(case.observations).values() if v['kind'] == 'cagr')
+    case.analysis_results[0].result = calc['value']
+    matched = selected_rate(case, insight, set(case.analysis_results[0].input_observation_ids))
+    assert matched == (calc['id'], f"Calculated CAGR for Revenue was {calc['display']} from FY2023 to FY2025.")
+
+
 def test_selected_calculation_requires_the_original_task_complete_input_series_and_recomputed_value():
     from adaptive_document_agent.agent.chart_series_context import selected_rate
     from adaptive_document_agent.services.presentation_evidence import calculation_catalog

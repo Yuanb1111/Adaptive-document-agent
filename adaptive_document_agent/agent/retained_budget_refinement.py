@@ -140,12 +140,17 @@ def project_retained_budget(result, proposal, before_counts):
     return candidate
 
 
-def refine_retained_budget(gateway, result, *, progress=None, required=(), omission_reason=''):
+def refine_retained_budget(gateway, result, *, progress=None, required=(), omission_reason='',
+                           require_fit=False, measured=None):
+    """Use one native composition per draft, and always measure a changed selection afresh."""
+    from .presentation_budget_refinement import measure
     record, requirement = selected_record(result), report_budget(result)
     if not record or requirement is None or result.presentation_topics:
+        if require_fit:
+            deck, _ = measure(result)
+            require_exported_budgets(deck, result)
         return False
-    from .presentation_budget_refinement import measure
-    deck, counts = measure(result)
+    deck, counts = measured if measured is not None else measure(result)
     try:
         require_exported_budgets(deck, result)
         if record.get('physical_budget'):

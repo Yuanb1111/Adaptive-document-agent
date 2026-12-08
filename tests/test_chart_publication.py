@@ -13,6 +13,7 @@ def test_scope_prefix_and_repeated_direction_preserve_literal_dates():
          'From the year ended March 31, 2022 to the year ended March 31, 2023'),
         ('For Five months ended 2023-05-31', 'For the five months ended 2023-05-31'),
         ('For Income from operations', 'For Income from operations'),
+        ('For Track Record Period', 'During the Track Record Period'),
     ]:
         tail = ', the source reports activity.'
         assert reader_comparisons(raw + tail) == reader_comparisons(expected + tail) == expected + tail
@@ -20,6 +21,8 @@ def test_scope_prefix_and_repeated_direction_preserve_literal_dates():
             'March 31, 2023, and further decreased to the year ended March 31, 2024.')
     expected = text.replace('further decreased to', 'further decreased from the year ended March 31, 2023 to')
     assert reader_comparisons(text) == reader_comparisons(expected) == expected
+    previous = 'For Track Record Period, the source reports activity.'
+    assert reader_comparisons(previous, named_periods=False) == previous
     for bad in [text.replace('March 31, 2024', 'March 30, 2024'), text.replace('2024', '2021'),
                 text.replace('further decreased', 'increased'), text.replace('2023', '2022')]:
         assert reader_comparisons(bad) == bad

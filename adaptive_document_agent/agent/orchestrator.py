@@ -925,15 +925,20 @@ class DocumentOrchestrator:
                 if selected_record(final_result) is not None:
                     final_stage = 'presentation_budget'
                     from .retained_budget_refinement import refine_retained_budget
-                    if refine_retained_budget(self.gateway, final_result, progress=notify):
+                    if refine_retained_budget(self.gateway, final_result, progress=notify, require_fit=True):
                         final_stage = 'report_audit_scope'
-                        refresh_report_audit_scope(self.gateway, final_result, progress=notify)
+                        scope_changed = refresh_report_audit_scope(self.gateway, final_result, progress=notify)
                         require_report_audit_scope(final_result)
                         final_stage = 'presentation_budget'
-                    from .presentation_budget_refinement import measure
-                    from adaptive_document_agent.services.slide_budgets import require_exported_budgets
-                    deck, _ = measure(final_result)
-                    require_exported_budgets(deck, final_result)
+                        if scope_changed:
+                            from .presentation_budget_refinement import measure
+                            from adaptive_document_agent.services.slide_budgets import require_exported_budgets
+                            deck, _ = measure(final_result)
+                            require_exported_budgets(deck, final_result)
+                    # This exact post-integration brief was just included in
+                    # the native budget check. Later edits still need a new one.
+                    original_brief = (final_result.executive_brief.model_copy(deep=True)
+                                      if final_result.executive_brief is not None else None)
                 final_stage = 'presentation_coverage'
                 from .retained_analysis_review import review_retained_analysis
                 with record_timing(final_result.stage_details_ms, 'retained_analysis_review'):

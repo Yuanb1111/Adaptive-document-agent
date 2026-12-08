@@ -138,7 +138,9 @@ def reader_copy(message, paragraphs, drivers, observations, source_rows, *, resu
     message=expand_bound_flow_captions(message,observations,result)
     parts = [complete_attribution(reader_periods(part, drivers)) for part in paragraphs]
     displayed = reader_driver_windows(parts, drivers, observations, result)
-    return message, [reader_comparisons(part) for part in displayed]
+    # Calls without a result reconstruct the exact earlier publication in
+    # order to check existing plan bindings. Only current copy gets new scope wording.
+    return message, [reader_comparisons(part, named_periods=result is not None) for part in displayed]
 
 
 def distinct_table_rows(observations):

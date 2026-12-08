@@ -17,9 +17,12 @@ _REPEATED_LEG = re.compile(
     rf'(?P<link>,? (?:and |then |and then )(?:further )?(?P=verb)) to the (?P=window) (?P<end>{_DATE})\b', re.I)
 
 
-def reader_comparisons(text):
+def reader_comparisons(text, *, named_periods=True):
     """Remove a duplicate introductory preposition and repeat an explicit shared endpoint."""
     text = _AS_OF_RANGE.sub(r'From \g<first> \g<link> \g<last>', text)
+    if named_periods:
+        text = re.sub(r'^For ((?:Track Record|Review|Reporting|Forecast|Reference) Period)(?=, )',
+                      r'During the \1', text, flags=re.I)
     text = re.sub(r'^For (from|as of|as at|between|since|throughout|during|within)\s+',
                   lambda m: m[1].capitalize() + ' ', text, flags=re.I)
 

@@ -10,6 +10,16 @@ from adaptive_document_agent.extraction.source_geometry import rotate_box
 from adaptive_document_agent.services.brief_column_quantities import column_quantities, quoted_column_quantities
 
 
+def test_literal_column_evidence_keeps_token_boundaries_and_rejects_partial_amounts():
+    from adaptive_document_agent.services.brief_column_quantities import _contains_line
+    from adaptive_document_agent.services.source_quotes import normalize_quote
+    original = normalize_quote('USD  millions\n110.4 Other text')
+    assert _contains_line(original, 'USD millions')
+    assert _contains_line(original, '110.4')
+    assert not _contains_line(original, '10.4')
+    assert not _contains_line(original, '110')
+
+
 def page(rotation=0):
     lines = [('(HK$ in', [100, 20, 130, 26]), ('million)', [100, 30, 130, 36]),
              ('12.5', [108, 44, 122, 50]), ('Other project', [180, 44, 230, 50]),
