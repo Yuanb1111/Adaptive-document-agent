@@ -177,3 +177,22 @@ def test_late_review_requires_distinct_grounded_objections_for_every_reopened_po
     assert not _new_source_objections({0: ['No source.']}, history, blocks)
     history[1].insert(0, feedback[1])
     assert not _new_source_objections(feedback, history, blocks)
+
+
+@pytest.mark.parametrize('max_pages,minimum,expected', [(3, 2, True), (2, 2, False), (3, 3, False)])
+def test_physical_budget_preserves_reviewed_links_only_when_they_fit(max_pages, minimum, expected):
+    from adaptive_document_agent.agent.retained_budget_refinement import preserve_brief_links, budget_references
+    rows = [dict(insight_id=key, physical_slide_numbers=numbers, native_chart_slide_numbers=numbers[:1])
+            for key, numbers in [('first', [1, 2]), ('other', [3]), ('required', [4])]]
+    slides = [SimpleNamespace(id='slide-' + r['insight_id'], insight_ids=[r['insight_id']], chart_ids=['c'])
+              for r in rows]
+    brief = SimpleNamespace(items=[SimpleNamespace(analysis_slide_ids=['slide-first'])])
+    context = dict(candidates=rows, minimum_feasible_chart_pages=minimum, required_insight_ids=['required'],
+                   measured_chart_options={'combinations_at_maximum': []})
+    linked = preserve_brief_links(context, slides, brief, [(set(range(1, 5)), max_pages)], ['required'], 0)
+    assert linked == ({'first'} if expected else set())
+    budget_references(context)
+    assert context['required_insight_ids'] == (['F1', 'F3'] if expected else ['F3'])
+    if expected:
+        assert context['measured_chart_options']['combinations_at_maximum'] == [
+            dict(insight_ids=['F1', 'F3'], physical_analysis_pages=3)]
