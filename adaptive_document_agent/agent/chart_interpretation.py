@@ -376,14 +376,19 @@ def revise_chart_pages(gateway, result, context, selection, linked, issues):
             except AuthoredPageErrors as retry:
                 if not retry.by_insight.keys() <= revised.keys():
                     raise
-                if (attempt == 2 and not problems and retry.source_context_errors
+                if (attempt in (0, 2) and not problems and retry.source_context_errors
                         and retry.source_context_errors.keys() == retry.by_insight.keys()
                         and all(ref in scoped for ref, iid in owners.items() if iid in retry.by_insight)):
                     # Re-author only the failed declarations against their fixed
                     # original proofs. Do not ask for another full-page rewrite.
                     from .chart_driver_binding_repair import repair_driver_bindings
-                    fixed = repair_driver_bindings(gateway, scoped, candidate, retry.source_context_errors,
-                                                   owners, context, source, result, requirements)
+                    try:
+                        fixed = repair_driver_bindings(gateway, scoped, candidate, retry.source_context_errors,
+                                                       owners, context, source, result, requirements)
+                    except LLMStructuredOutputError:
+                        if attempt == 2:
+                            raise
+                        fixed = None
                     if fixed:
                         for ref, iid in owners.items():
                             if iid in retry.by_insight:
@@ -392,8 +397,13 @@ def revise_chart_pages(gateway, result, context, selection, linked, issues):
                         for decision in candidate.decisions:
                             if decision.insight_id in revised:
                                 decision.page = revised[decision.insight_id]
-                        validate_authored_pages(candidate, context, result)
-                        return revised
+                        try:
+                            validate_authored_pages(candidate, context, result)
+                        except AuthoredPageErrors:
+                            if attempt == 2:
+                                raise
+                        else:
+                            return revised
                 problems.update({ref:retry.by_insight[iid] for ref,iid in owners.items() if iid in retry.by_insight})
         if not problems:
             return revised
@@ -469,8 +479,10 @@ def chart_interpretation_selection(gateway, result, context, exhibits):
         'Do not expand an annual label into a month and day without the exact date in its cited evidence. '
         'Cite the original paragraph or the table header, years and rows '
         'supporting that driver. The top-level passages list holds one to eight references; references '
-        'inside drivers already remain bound to the page. Keep each driver description within 600 characters. '
-        'Aim for one or two short drivers when material. Avoid '
+        'inside drivers already remain bound to the page. Target 25–40 words per driver, well below '
+        '600 characters. Separate distinct explanations by period or cause across up to four drivers. '
+        'Each must stand alone. Keep amounts, rates, counts and thresholds in the quoted evidence. '
+        'Explain the mechanism and counterevidence qualitatively. Avoid '
         'repeating driver narratives in the judgment or qualification.')
     def wire(data):
         return untrusted_document_message(json.dumps(data, ensure_ascii=False, separators=(',', ':')))

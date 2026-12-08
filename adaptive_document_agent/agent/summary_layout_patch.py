@@ -45,6 +45,14 @@ def layout_patch_messages(draft, catalog, record, instruction, *, audience_selec
         errors=record['errors'], compression_round=record['compression_round'],
         compression_round_limit=record['compression_round_limit'],
         audience_scope='accepted_required_meanings' if audience_selected else 'complete_authored_claims')
+    if audience_selected:
+        owners = {}
+        for fact in facts:
+            owners.setdefault(fact['part_id'], []).append(fact['id'])
+        payload['fact_ids_by_owner'] = owners
+        instruction += (' For every meaning reference on a paragraph, put its own supporting fact ID '
+                        'from fact_ids_by_owner on that same paragraph. Moving or merging paragraphs '
+                        'must carry each meaning with its evidence. Never borrow another owner’s ID.')
     if 'authored_meaning_coverage' in record:
         payload['authored_coverage_diagnostics'] = {key: deepcopy(value)
             for key, value in record['authored_meaning_coverage'].items() if key != 'references'}

@@ -60,6 +60,15 @@ _SIMPLE_OPERATIONS = frozenset({("presentation", "IntroductionPages"), ("report"
                               # Reviewed priorities, owned copy spans and frozen inputs;
                               # fresh full-source publication review still uses defaults.
                               ("presentation", "PriorityPagePatch"),
+                              # Scoped edits still face independent full-source review.
+                              ("presentation", "ChartDecisionContextEdits"),
+                              ("presentation", "ChartDriverBindingAlternatives"),
+                              ("presentation", "ExhibitDriverDescriptions"),
+                              ("presentation", "ShorterDriverFields"),
+                              ("presentation", "ExhibitDecisionFields"),
+                              ("presentation", "ExhibitPageCorrections"),
+                              ("report", "DecisionTextAmendment"),
+                              ("report", "CompactDecisionEdits"),
                               ("presentation", "RetainedPageRevisions"),
                               ("presentation", "RetainedDescriptionRevision"),
                               ("presentation", "RetainedDescriptionLengthRepair"),

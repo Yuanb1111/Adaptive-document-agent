@@ -149,6 +149,7 @@ def _read_batch_impl(gateway, result, blocks, cancelled: Event) -> ReadOutcome:
              'operation': 'SummaryReadBatch', 'attempts': []}
     messages = [{'role': 'system', 'content': _RULES}, untrusted_document_message(json.dumps([
         {'block_id': b.id, 'page': b.page, 'char_start': b.char_start, 'char_end': b.char_end,
+         'last_line': len(b.text.splitlines(keepends=True)),
          'lines': [[i, line] for i, line in enumerate(b.text.splitlines(keepends=True), 1)]}
         for b in blocks], ensure_ascii=False))]
     try:
@@ -252,18 +253,23 @@ def _read_missing(gateway, result, blocks, parts, ranges, source_messages, cance
     try:
         from adaptive_document_agent.services.summary_layout_evidence import layout_line_evidence
         by_id = {b.id: b for b in blocks}
-        layout_hints = []
+        layout_hints, missing_blocks = [], []
         for span in ranges:
             block = by_id[span['block_id']]
             lines = block.text.splitlines(keepends=True)[span['start_line']-1:span['end_line']]
+            missing_blocks.append(dict(**span, page=block.page,
+                lines=[[i, line] for i, line in enumerate(lines, span['start_line'])]))
             proof = layout_line_evidence(''.join(lines), block.page, result)
             layout_hints.append(dict(**span, layout_permitted_on=[
                 span['start_line'] + row['line'] - 1 for row in proof if row['proved']]))
         record['layout_constraints'] = layout_hints
         response = reading_request(gateway, [
             *source_messages,
+            untrusted_document_message(json.dumps({'only_writable_ranges': missing_blocks}, ensure_ascii=False)),
             {'role': 'user', 'content': 'Read ONLY the unassigned inclusive line ranges below. '
-             'The original blocks are context. Return parts that partition these ranges exactly once; '
+             'The full original blocks are read-only context. The only_writable_ranges repeat the '
+             'only lines to partition on this pass. Keep their absolute line numbers. Never renumber. '
+             'Return parts that partition these ranges exactly once; '
              'do not return or modify any already assigned lines. Decide from the source whether '
              'each range is substantive content, a heading, or layout. Every substantive range '
              'still needs supported facts. If its table headers or required context lie outside '

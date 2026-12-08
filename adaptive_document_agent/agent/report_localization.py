@@ -12,6 +12,20 @@ from adaptive_document_agent.services.llm.exceptions import PrivacyViolationErro
 from .prompting import untrusted_document_message
 
 
+def summary_reflow_footers(pages):
+    """Inventory citations for every contiguous run of items before translated reflow."""
+    from adaptive_document_agent.services.source_citations import source_footer
+    for page in pages:
+        # Each logical summary page has at most four items. Reflow can split
+        # the items onto separate slides, changing the union of cited pages.
+        for start in range(len(page.items)):
+            cited = set()
+            for item in page.items[start:]:
+                cited.update(item.source_pages)
+                if cited:
+                    yield source_footer(cited)
+
+
 class CopyTranslation(BaseModel):
     id: int = Field(ge=0)
     text: str = Field(min_length=1, max_length=8000)
@@ -86,6 +100,8 @@ def prepare_report_language(gateway, result, *, progress=None, source_pdf: bytes
             # Exclude by actual bound shape role, never by shared text value:
             # the same paragraph may also appear in an ordinary briefing box
             # and needs its own reviewed display-copy binding there.
+            if result.presentation_plan:
+                display_strings.extend(summary_reflow_footers(result.presentation_plan.company.summary_pages))
             strings = list(dict.fromkeys([*display_strings,
                                          *[text for page in (result.presentation_plan.company.summary_pages
                                              if result.presentation_plan else []) for text in

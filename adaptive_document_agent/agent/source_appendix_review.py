@@ -308,7 +308,12 @@ def integrate_source_appendix(gateway, result, brief, checks, context, audit, pr
             'copy while addressing the reviewer; edit existing conclusions before adding new ones. '
             'Preserve the concrete differences between material alternatives with their respective '
             'conditions. Avoid merely saying that terms vary. Distinguish stated terms from observed results. '
-            'Do not generalize a time interval or threshold into an unspecified period or limit.'},
+            'Do not generalize a time interval or threshold into an unspecified period or limit. '
+            'For material alternative arrangements name each party or population, trigger, direction, '
+            'timing and restriction separately. Distinguish reciprocal flows and effective dates. '
+            'State any limitation on treating contractual schedules as observed performance. '
+            'Do not introduce numbered list markers in a conclusion. Check every numeral against '
+            'the exact passages cited by that conclusion before returning it.'},
             *requirements, untrusted_document_message(json.dumps(dict(context={**context, 'available_new_items': remaining},
                 requested=sorted(pending), previous={sid: row.model_dump() for sid, row in sections.items()},
                 feedback=feedback, protocol_error=protocol_error),

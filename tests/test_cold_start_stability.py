@@ -1,0 +1,88 @@
+"""Cold-start failures must be corrected within their own source and review boundaries."""
+from types import SimpleNamespace
+
+import pytest
+
+from adaptive_document_agent.agent.decision_text_amendment import amend_linked_decision
+from adaptive_document_agent.agent.introduction_audience import (
+    IntroductionAudienceSelection, coalesce_identical_meanings,
+)
+from adaptive_document_agent.agent.linked_decision_brief import DecisionDraft
+from adaptive_document_agent.agent.report_localization import summary_reflow_footers
+from adaptive_document_agent.agent.source_context_periods import mask_source_periods
+from adaptive_document_agent.services.source_day_count import (
+    literal_day_count_conventions, mask_day_count_conventions,
+)
+from tests.test_source_coverage import gateway
+
+
+@pytest.mark.parametrize('sentence', [
+    'Financing inflows in 2021 and 2022 included contributions.',
+    'Attributes 2022 inventory and trade-payables increases to purchases.',
+])
+def test_source_owned_coordinated_years(sentence):
+    proof = 'In 2021, owners contributed. In 2022, owners contributed again.'
+    assert '2022' not in mask_source_periods(sentence, proof)
+    assert '2022' in mask_source_periods(sentence, proof.replace('In 2022,', 'The amount was 2022 units,'))
+    assert '2022' in mask_source_periods('The company invested in 2021 and 2022 units.', proof)
+    assert '2022' in mask_source_periods('Attributes 2022 units to purchases.', proof)
+
+
+def test_reverse_day_basis_keeps_each_window_and_measurement_separate():
+    source = ('Days are calculated by multiplying by the number of days in the period. '
+              'The number of days for the years ended December 31 is 365 days, and the number '
+              'of days for the nine months ended September 30, 2024 is 270 days.')
+    parameters = literal_day_count_conventions(source)
+    annual = '365 days for the years ended December 31'
+    interim = '270 days for the nine months ended September 30, 2024'
+    assert parameters == {annual, interim}
+    copy = f'Specifies {annual} and {interim}.'
+    assert not any(c.isdigit() for c in mask_day_count_conventions(copy, parameters))
+    for wrong in ('Reports a measured turnover of ' + annual, copy.replace('365', '360'),
+                  copy.replace('270', '365'), copy.replace('September 30', 'September 29')):
+        assert any(c.isdigit() for c in mask_day_count_conventions(wrong, parameters))
+    assert not literal_day_count_conventions(source.split('. ', 1)[1])
+
+
+@pytest.mark.parametrize('size', [470, 510])
+def test_compact_decision_revalidates_both_field_and_composed_length(size):
+    draft = DecisionDraft(title='Demand', points=[
+        dict(heading=h, judgment='Growth depends on demand.', source_block_ids=['p'], exhibit_ids=['a'])
+        for h in ('Business', 'Sales')])
+    packet = dict(original_blocks={'p':dict(page=1, text='Repeat orders matter.')},
+                  exhibits={'a':dict(title='Orders', pdf_pages=[1])})
+    gw = gateway([dict(edit=dict(before='on demand', after='x' * size)),
+                  dict(alternatives=['a' * 480, 'on repeat orders'])])
+    gw.cache_enabled = False
+    generate = gw.client.generate_text
+    def stopped(*args, **kwargs):
+        response = generate(*args, **kwargs)
+        response.usage.finish_reason = 'stop'
+        return response
+    gw.client.generate_text = stopped
+    fixed = amend_linked_decision(gw, draft, 0, [['Clarify demand']], packet)
+    assert fixed.points[0].judgment == 'Growth depends on repeat orders.'
+    assert fixed.points[0].source_block_ids == ['p'] and fixed.points[0].exhibit_ids == ['a']
+    assert draft.points[0].judgment == 'Growth depends on demand.' and draft.points[1] == fixed.points[1]
+    assert len(gw.client.calls) == 2
+    assert 'Repeat orders matter.' in str(gw.client.calls[1])
+
+
+def test_identical_claims_collapse_only_within_the_same_owner_before_review():
+    claim = dict(meaning='Approval is conditional.')
+    other = dict(**claim, source_quote='A different passage.')
+    proposal = IntroductionAudienceSelection(decisions=[
+        dict(part_id=p, include=True, reason='Explain applicable limits',
+             required_meanings=[claim, claim, other, other]) for p in ('A', 'B')])
+    compact = coalesce_identical_meanings(proposal, {'A': 'Approval needed.', 'B': 'Permit required.'})
+    assert [len(d.required_meanings) for d in compact.decisions] == [3, 3]
+    assert len(proposal.decisions[0].required_meanings) == 4
+
+
+def test_reflow_subsets_are_sent_to_review_without_inventing_new_source_pages():
+    page = SimpleNamespace(items=[SimpleNamespace(source_pages=[p]) for p in (11, 13, 14)])
+    labels = set(summary_reflow_footers([page]))
+    assert 'Source: Document disclosures (p. 11)' in labels
+    assert 'Source: Document disclosures (p. 13)' in labels
+    assert 'Source: Document disclosures (p. 13-14)' in labels
+    assert 'Source: Document disclosures (p. 11, 14)' not in labels

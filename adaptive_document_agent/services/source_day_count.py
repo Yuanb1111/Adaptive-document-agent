@@ -10,6 +10,12 @@ _SOURCE_CONTEXT = re.compile(r'\b(?:multiply\w*|multipli\w*|convention|formula|d
 _PAIRED_BASIS = re.compile(
     r'\b(?:conventions for annual and (?P<months>[a-z]+)-month periods'
     r'|annual and (?P<other>[a-z]+)-month conventions)\b', re.I)
+_EXPLICIT_BASIS = re.compile(
+    r'\b(?:the\s+)?number of days for (?P<window>the (?:years? ended [a-z]+ \d{1,2}'
+    r'|(?:[a-z]+|\d+) months? ended [a-z]+ \d{1,2}, \d{4})) '
+    r'(?:is|was|are|were) (?P<days>\d+ days?)\b(?=\s*(?:[.,;]|$))', re.I)
+_BASIS_CLAUSE = re.compile(r'\b(?:specifies|defines|uses?|applies|multiplied by|calculated using)\s+'
+                           r'(?:a day[- ]count of\s+)?$', re.I)
 
 
 def expand_day_count_basis(description, quotes):
@@ -40,12 +46,33 @@ def expand_day_count_basis(description, quotes):
 def literal_day_count_conventions(text):
     """Read explicit parameters, never derive a duration or a measurement."""
     text = ' '.join(text.split())
-    return {match[0] for match in _COUNT.finditer(text)
-            if _SOURCE_CONTEXT.search(text[max(0, match.start() - 180):match.start()])}
+    phrases = {match[0] for match in _COUNT.finditer(text)
+               if _SOURCE_CONTEXT.search(text[max(0, match.start() - 180):match.start()])}
+    # Keep each parameter tied to its own printed period. Never infer either
+    # endpoint or derive a day count by calendar arithmetic.
+    for match in _EXPLICIT_BASIS.finditer(text):
+        before = text[max(0, match.start()-550):match.start()].split('[Separate literal source passage]')[-1]
+        if _SOURCE_CONTEXT.search(before) and _DEFINITION.search(before):
+            phrases.add(f"{match['days']} for {match['window']}")
+    return phrases
 
 
 def mask_day_count_conventions(text, phrases):
     """Mask only the same literal parameter in a calculation-definition clause."""
+    # Match coordinated definitions before masking their first clause. A
+    # measured 'turnover was ... days' cannot borrow this parameter.
+    ended = [p for p in phrases if ' ended ' in p.casefold() and not _COUNT.fullmatch(p)]
+    if ended:
+        pattern = re.compile(r'(?<!\w)(?:' + '|'.join(
+            r'\s+'.join(map(re.escape, p.split())) for p in sorted(phrases, key=len, reverse=True)) + r')(?!\w)', re.I)
+        spans = []
+        for m in pattern.finditer(text):
+            if (_BASIS_CLAUSE.search(text[:m.start()]) or
+                    (spans and text[spans[-1][1]:m.start()].strip().casefold() in ('and', ', and'))):
+                spans.append(m.span())
+        for start, end in reversed(spans):
+            text = text[:start] + ' ' * (end-start) + text[end:]
+        phrases = set(phrases) - set(ended)
     for phrase in sorted(set(phrases), key=len, reverse=True):
         pattern = re.compile(r'(?<!\w)' + r'\s+'.join(re.escape(part) for part in phrase.split()) + r'(?!\w)', re.I)
         spans = [m.span() for m in pattern.finditer(text)

@@ -39,6 +39,13 @@ _YEAR_EVENT=re.compile(rf'\b(?:the|links?|attributes?|describes?|explains?)\s+(?
     r'slowdowns?|lengthening|prolongation|shortening)\b)',re.I)
 _YEAR_REPORT=re.compile(rf'\bthe\s+(?P<years>{_YEAR})\s+'
     r'(?=(?:balance|level|result|figure|position|reporting\s+period)\b|discussion\s*(?:[.,;:]|$))',re.I)
+_COORDINATED_TIME = re.compile(
+    rf'\b(?:in|during|for)\s+(?P<years>{_YEAR}(?:,\s*{_YEAR})*,?\s+and\s+{_YEAR})'
+    r'(?=\s+(?:included|comprised|reflected|consisted|related|arose|resulted|were|had|came)\b)', re.I)
+_COORDINATED_EVENT = re.compile(
+    rf'\b(?:attributes?|explains?|describes?|links?)\s+(?P<years>{_YEAR})\s+'
+    r'(?=[a-z]+(?:-[a-z]+)*\s+and\s+[a-z]+(?:-[a-z]+)*\s+'
+    r'(?:increases|decreases|movements|declines|changes)\s+(?:to|in|as|from)\b)', re.I)
 _REPORTING_ENDED=re.compile(r'\b(?P<count>\d+)\s+(?P<unit>months?|weeks?|days?|years?)\s+'
     r'ended\s+(?P<date>(?:19|20)\d{2}-\d{2}-\d{2})\b',re.I)
 _REPORTING_REFERENCE=re.compile(r'\b(?:during|within|over|for)\s+(?:the\s+)?'
@@ -209,7 +216,7 @@ def mask_source_periods(text,proof,*,scope=False,periods=()):
     if scope and words.casefold().startswith('each year of '):
         words = 'in ' + words
     words = _EACH_YEAR_OF.sub(lambda match: ' ' if listed_years(match) in year_lists else match[0], words)
-    source_references=list(_REFERENCE.finditer(source))
+    source_references=[*_REFERENCE.finditer(source), *_COORDINATED_TIME.finditer(source)]
     years={year for match in source_references
            for year in re.findall(_YEAR,match['years'])}
     years.update(value[:4] for value in dates)
@@ -259,6 +266,10 @@ def mask_source_periods(text,proof,*,scope=False,periods=()):
     # Mask the complete leading range before the general reference rule can
     # consume only its second endpoint after "to".
     if scope:words=_LEADING.sub(year_ref,words)
+    # Consume an owned list before the more general reference pattern can
+    # consume its first year alone. A quantity followed by a noun stays visible.
+    words=_COORDINATED_TIME.sub(year_ref,words)
+    words=_COORDINATED_EVENT.sub(year_ref,words)
     words=_REFERENCE.sub(year_ref,words)
     words=_YEAR_EVENT.sub(year_ref,words)
     words=_YEAR_REPORT.sub(year_ref,words)

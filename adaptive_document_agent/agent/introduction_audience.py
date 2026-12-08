@@ -84,6 +84,22 @@ class IntroductionAudienceSelection(BaseModel):
     decisions: list[AudienceDecision]
 
 
+def coalesce_identical_meanings(selection, originals):
+    """Collapse literal repeats within one owner before indexing the independent review."""
+    decisions = []
+    for decision in selection.decisions:
+        seen, unique = set(), []
+        for item in decision.required_meanings:
+            key = item.meaning, item.source_quote
+            if (key in seen and item.meaning.strip() and
+                    item.source_quote in ('', originals.get(decision.part_id))):
+                continue
+            seen.add(key)
+            unique.append(item)
+        decisions.append(decision.model_copy(update={'required_meanings': unique}))
+    return selection.model_copy(update={'decisions': decisions})
+
+
 def select_introduction_audience(gateway, result, review, *, cancelled=None):
     """Keep all read parts; allow omission only through explicit reviewed importance decisions."""
     parts = [p for p in review.parts if p.role=='content']
@@ -216,11 +232,12 @@ def select_introduction_audience(gateway, result, review, *, cancelled=None):
             selection = repair_selection_inventory(gateway, source, selection, rules, review,
                 available=not inventory_correction_used, cancelled=cancelled)
             inventory_correction_used = True
+        originals = {p.id: p.source_text for p in parts}
+        selection = coalesce_identical_meanings(selection, originals)
         values = [d.model_dump() for d in selection.decisions]
         # Models choose claims and their owning parts, never reconstruct the
         # source evidence string. A full owned passage is literal evidence;
         # independent semantic review must still prove the claim from it.
-        originals = {p.id: p.source_text for p in parts}
         for decision in values:
             for meaning in decision['required_meanings']:
                 proposed = meaning['source_quote']
