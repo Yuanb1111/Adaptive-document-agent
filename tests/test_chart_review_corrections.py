@@ -9,6 +9,59 @@ from adaptive_document_agent.agent.reported_source_context import QualifiedSourc
 from adaptive_document_agent.models.executive_brief import BriefQuote
 
 
+@pytest.mark.parametrize('capacity', [2, 3])
+def test_later_edits_preserve_previous_review_sources_and_recheck_every_link(monkeypatch, capacity):
+    import adaptive_document_agent.agent.brief_decision_compression as compression
+    exhibits = {name: dict(title=name, pdf_pages=[i]) for i, name in enumerate(['sales', 'orders', 'costs'], 1)}
+    blocks = {f'p{i}_b1': dict(page=i, text=f'Original disclosure for {name}.')
+              for i, name in enumerate(exhibits, 1)}
+    points = [dict(heading=name, judgment='Monitor the original disclosure closely.',
+                   exhibit_ids=[name], source_block_ids=[f'p{i}_b1']) for i, name in enumerate(exhibits, 1)]
+    result = SimpleNamespace(validation_warnings=[], profile=None)
+    monkeypatch.setattr(decisions, 'instruction_messages', lambda _: [])
+    monkeypatch.setattr(decisions, 'validate_executive_brief', lambda *args, **kwargs: [])
+    monkeypatch.setattr(compression, 'validate_executive_brief', lambda *args, **kwargs: [])
+    monkeypatch.setattr(decisions, 'context_key', lambda *args: 'case')
+    monkeypatch.setattr(decisions, 'save_checks', lambda *args: None)
+    objections = ['Check the observed cost in p3_b1.', 'Explain the forecast assumptions in p1_b1.']
+    checks = []
+
+    class Gateway:
+        def generate_structured(self, messages, schema, **kwargs):
+            packet = json.loads(messages[-1]['content'].split('\n', 1)[1].rsplit('\n', 1)[0])
+            if schema is decisions.DecisionDraft:
+                return schema(title='Assessment', points=points[:2])
+            if schema is decisions.DecisionReview:
+                if checks:
+                    assert packet['previous_review_questions']['0'] == [[q] for q in objections[:len(checks)]]
+                checks.append(packet['reader_links'])
+                issue = (objections + [''])[len(checks)-1]
+                return schema(verdicts=[dict(point=i, issue=issue if i == 0 else '')
+                                        for i in range(len(checks[-1]))])
+            if schema.__name__ == 'DecisionTextAmendment':
+                assert capacity == 2 and packet['earlier_review_questions'] == [[objections[0]]]
+                return schema(edit=None)
+            if schema.__name__ == 'CondensedDecisionFinding':
+                assert packet['point_0']['prior_review_questions'] == [[objections[0]]]
+                assert set(packet['point_0']['source']) == {'p1_b1'}
+                return schema(point_0=['Check the forecast against sales.'])
+            assert schema.__name__ == 'DecisionRevisions'
+            assert 'p3_b1' in packet['original_blocks']
+            if len(checks) == 1:
+                assert 'additional_point' not in schema.model_fields
+                return schema(point_0={**points[0], 'judgment':'Compare the sales forecast. ' * 15})
+            assert ('additional_point' in schema.model_fields) == (capacity > 2)
+            extra = dict(additional_point=points[2]) if capacity > 2 else {}
+            return schema(point_0={**points[0], 'judgment':'Compare the sales forecast. ' * 20}, **extra)
+
+    brief = decisions.linked_decision_brief(Gateway(), result, dict(user_focus='Assess trends',
+        output_limits=dict(maximum_findings=capacity), evidence_blocks=blocks), {}, [], exhibits)
+    assert [len(check) for check in checks] == [2, 2, capacity]
+    assert len(brief.items) == capacity and brief.items[1].label == 'orders'
+    if capacity == 3:
+        assert checks[-1][2] == dict(point=2, chart_links=['costs'], evidence_link_blocks_and_pdf_pages={'p3_b1':3})
+
+
 def test_brief_includes_literal_qualifications_from_the_active_exhibit_only():
     from adaptive_document_agent.agent.brief_companion_context import add_exhibit_evidence
     from adaptive_document_agent.agent.brief_evidence_blocks import evidence_blocks

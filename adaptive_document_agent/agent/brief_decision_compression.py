@@ -10,7 +10,7 @@ from .presentation_budget_output import complete_budget_output
 from .prompting import untrusted_document_message
 
 
-def fit_decisions(gateway, result, patches, feedback, blocks, *, cancelled=None):
+def fit_decisions(gateway, result, patches, feedback, blocks, *, prior_review_questions=None, cancelled=None):
     pending = {}
     output = dict(patches)
     for i, patch in patches.items():
@@ -18,6 +18,7 @@ def fit_decisions(gateway, result, patches, feedback, blocks, *, cancelled=None)
             continue
         refs = list(dict.fromkeys(patch.source_block_ids))
         pending[f'point_{i}'] = dict(index=i, heading=patch.heading, draft=patch.judgment,
+            prior_review_questions=(prior_review_questions or {}).get(i, []),
             issue=feedback[i], source={key:blocks[key] for key in refs if key in blocks})
     for attempt in range(2):
         if not pending:
@@ -25,9 +26,11 @@ def fit_decisions(gateway, result, patches, feedback, blocks, *, cancelled=None)
         schema = create_model('CondensedDecisionFinding', __config__=ConfigDict(extra='forbid'),
             **{key:(list[str], Field(min_length=1, max_length=3)) for key in pending})
         messages = [dict(role='system', content=
-            'Return two independent complete alternatives per finding in preference order. Use 200–360 '
-            'characters, maximum 475. Preserve its stance, material counterevidence, source attribution, '
-            'qualifications and decision-changing assumptions. Address its issue. Cite facts only from '
+            'Return two independent complete alternatives per finding in preference order. Use up to '
+            '475 characters. Preserve its stance, material counterevidence, source attribution, '
+            'qualifications and decision-changing assumptions. Resolve the issue without losing any '
+            'supported corrections to prior review questions relevant to this judgment. Check actual '
+            'results against any conditional estimate. Cite facts only from '
             'that point’s own source. Keep every year in four digits, including both ends of a range. '
             'Never shorten dates, round, calculate or change units. In the second alternative, describe '
             'the decision in words and leave nonessential figures on the linked evidence page. Preserve '

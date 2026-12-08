@@ -27,6 +27,14 @@ def _policy(settings=None, *, model='gpt-6-luna', stage='presentation', operatio
     return request_reasoning_policy(settings or _settings(), model=model, stage=stage, operation=operation)
 
 
+@pytest.mark.parametrize('operation', ['DecisionRevisions', 'CondensedDecisionFinding', 'CondensedDecisionHeading'])
+def test_scoped_decision_writing_keeps_independent_review_at_provider_default(operation):
+    assert _policy(stage='report', operation=operation)['options'] == {'reasoning_effort':'low'}
+    assert _policy(_settings(simple_task_reasoning='provider_default'), stage='report', operation=operation)['options'] == {}
+    assert _policy(stage='report', operation='DecisionReview')['options'] == {}
+    assert _policy(stage='presentation', operation='RetainedAnalysisReview')['options'] == {}
+
+
 def _sdk(monkeypatch, catalog=None, text='{"pages":[2]}', finish_reason='stop'):
     module = ModuleType('litellm')
     module.model_cost = catalog
