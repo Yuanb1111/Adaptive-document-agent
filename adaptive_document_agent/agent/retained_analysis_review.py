@@ -225,7 +225,8 @@ def review_retained_analysis(gateway, result, *, progress=None, repair_copy=Fals
                 if attempt >= 2 and not focused:
                     # A complete recheck can identify a material defect on a
                     # different chart for the first time.
-                    if (not review.omissions_accepted or not rejected_ids - previously_rejected
+                    if (not review.omissions_accepted or not rejected_ids
+                            or (attempt > 2 and not rejected_ids - previously_rejected)
                             or not (selected_record(result) or {}).get('chart_interpretation')):
                         raise
                 previously_rejected.update(rejected_ids)
@@ -326,7 +327,11 @@ def _review_retained_analysis(gateway, result, *, progress=None, rejected_review
         'from that slide rather than attributing source text or a candidate narrative to it. '
         'Read explicit limitations together with the sentence they qualify; a dated discussion '
         'scope does not assert measurement endpoints when the copy expressly disclaims them. '
-        'Return exactly one verdict per supplied slide ID. Check every title, message, bullet, '
+        'Return exactly one verdict per supplied slide ID. In the FIRST review enumerate ALL material '
+        'defects per slide together, including missing definitions, counterevidence, incorrect period '
+        'scope, attribution and broken grammar. Identify the exact affected words, source page and '
+        'what would resolve each issue. Distinguish material defects from preferences for extra detail. '
+        'Check every title, message, bullet, '
         'chart, theme and calculation against the complete original source pages and row/header '
         'geometry. Verify raw values, signs, scale, currency, period endpoints, entity, definitions, '
         'audit ownership and arithmetic inputs. Python calculations are supplied; never invent '

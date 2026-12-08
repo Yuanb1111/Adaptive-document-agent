@@ -138,3 +138,30 @@ def test_bounded_inventory_effort_preserves_explicit_policy_and_final_review():
     assert discovery(simple_task_reasoning='provider_default') == {}
     assert discovery(base_url='https://proxy.example/v1') == {}
     assert _policy(operation='RetainedAnalysisReview')['options'] == {}
+
+
+@pytest.mark.parametrize('change', [{}, {'row_id': 3}, {'table_id': 'b'}, {'period': '9M2025'},
+                                    {'period': '5M2026'}, {'entity': 'other'}, {'raw_value': '41'},
+                                    {'unit': 'days'}, {'unit_scale': 100}, {'anomaly_notes': ['conflict']}])
+def test_direction_only_for_selected_comparable_source_cells(change):
+    from adaptive_document_agent.agent.chart_series_context import companion_directions
+    base = dict(id='a', table_id='t', row_id=2, metric_original='Component share', unit='percent',
+                period='5M2024', value=42.6, raw_value='42.6', category_dimensions={}, dimensions={},
+                entity='issuer', currency=None, unit_scale=1, anomaly_notes=[])
+    rows = [SimpleNamespace(**base), SimpleNamespace(**{**base, 'id': 'b', 'period': '5M2025',
+            'value': 39.5, 'raw_value': '39.5', **change})]
+    result = SimpleNamespace(observations=rows)
+    expected = [] if change else ['Component share decreased from 5M2024 to 5M2025.']
+    assert companion_directions(result, ['b', 'a']) == expected
+    assert not companion_directions(result, ['a'])
+
+
+def test_chart_reporting_clause_keeps_subject_and_raw_wording():
+    from adaptive_document_agent.agent.chart_publication import complete_attribution
+    from adaptive_document_agent.agent.reported_source_context import QualifiedSourceCopy, qualified_source_statement
+    text = 'For Orders, the source reports a change; attributes this to demand.'
+    assert complete_attribution(text) == text.replace('; attributes', '; the source attributes')
+    explicit = 'The company attributed this to demand.'
+    item = QualifiedSourceCopy(scope='Orders', description=explicit, quote=dict(page=1, text=explicit))
+    assert qualified_source_statement(item) == 'For Orders, the company attributed this to demand.'
+    assert item.description == explicit

@@ -121,11 +121,19 @@ def reader_driver_windows(paragraphs, drivers, observations, result):
     return [render(p) for p in paragraphs]
 
 
+def complete_attribution(text):
+    """Keep the same reporting subject when a second predicate starts its own clause."""
+    if not re.match(r'^For .+?, the source (?:reports|states|notes|describes|explains|attributes)\b', text):
+        return text
+    return re.sub(r';\s+(?=(?:attributes|describes|reports|notes|explains|identifies|states)\b)',
+                  '; the source ', text)
+
+
 def reader_copy(message, paragraphs, drivers, observations, source_rows, *, result=None):
     from adaptive_document_agent.validation.flow_date_notation import expand_bound_flow_captions
     message=reader_balance(reader_periods(message,drivers),observations,source_rows)
     message=expand_bound_flow_captions(message,observations,result)
-    parts = [reader_periods(part, drivers) for part in paragraphs]
+    parts = [complete_attribution(reader_periods(part, drivers)) for part in paragraphs]
     return message, reader_driver_windows(parts, drivers, observations, result)
 
 

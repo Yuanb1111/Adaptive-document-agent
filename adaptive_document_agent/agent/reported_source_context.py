@@ -36,7 +36,7 @@ _COMPANY_ATTRIBUTED_SENTENCE=re.compile(rf'^(?P<speaker>the company|it)\s+'
     rf'(?P<verb>{_REPORTING_VERB})\s+(?P<predicate>.+[.!?])$',re.I)
 _EXPLICIT_SOURCE_SPEAKER=re.compile(
     rf"^(?:(?:the|an?|our|their|its)\s+(?:[\w’'-]+\s+){{1,8}}|management\s+)"
-    rf"(?:{_REPORTING_VERB}|reported|stated|said|says?|found|finds?|saw|sees?|"
+    rf"(?:{_REPORTING_VERB}|attributed|described|explained|noted|reported|stated|said|says?|found|finds?|saw|sees?|"
     r"consider(?:s|ed)?|believ(?:es?|ed)|judg(?:es?|ed)|assess(?:es|ed)?|conclud(?:es?|ed))\b", re.I)
 _SOURCE_SENTENCE_BOUNDARY=re.compile(r'(?<=[.!?])\s+')
 _AMBIGUOUS_QUOTING=re.compile(r'["“”‘]|(?<!\w)[\'’]')

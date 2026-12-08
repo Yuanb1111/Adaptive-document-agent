@@ -93,6 +93,34 @@ def _source_literal(row, observation):
     return number+suffix
 
 
+def companion_directions(result, selected):
+    """Describe comparable, model-selected percentage cells without inferring a new series."""
+    from adaptive_document_agent.services.presentation_labels import table_row_heading
+    groups = defaultdict(list)
+    ids = set(selected)
+    for o in result.observations:
+        if (o.id not in ids or not o.table_id or o.row_id is None or o.unit != 'percent'
+                or o.anomaly_notes or o.dimensions.get('chart_reported_cagr') or not _source_literal({}, o)):
+            continue
+        period = re.fullmatch(r'(FY|(?:[1-9]|1[0-2])M)(\d{4})', o.period or '')
+        if not period:
+            continue
+        address = (o.table_id, o.row_id, o.metric_original, o.entity, o.dimensions.get('column_role'),
+                   tuple(sorted(o.category_dimensions.items())), period[1])
+        groups[address].append((int(period[2]), o))
+    captions = []
+    for entries in groups.values():
+        if len(entries) != 2:
+            continue
+        (a, first), (b, last) = sorted(entries, key=lambda row: row[0])
+        if b != a + 1 or first.value == last.value:
+            continue
+        label = table_row_heading(first.metric_original, [first, last], result.observations)
+        direction = 'increased' if last.value > first.value else 'decreased'
+        captions.append(f'{label} {direction} from {first.period} to {last.period}.')
+    return captions
+
+
 def interim_comparison(result, primary, source_rows):
     rows = [o for o in result.observations if o.id in primary]
     if not rows or any(not re.fullmatch(r'FY\d{4}', o.period or '') for o in rows):

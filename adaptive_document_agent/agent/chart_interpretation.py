@@ -201,7 +201,7 @@ def exhibit_assurance(rows):
 
 def revise_chart_pages(gateway, result, context, selection, linked, issues):
     """Revise only rejected interpretations and compile their display data from bound rows."""
-    from .chart_series_context import interim_comparison, review_companions, selected_rate
+    from .chart_series_context import companion_directions, interim_comparison, review_companions, selected_rate
     from .chart_decision_context import (ChartDecisionContext, bind_chart_drivers, edit_chart_context,
                                          expanded_source_page)
     from .report_requirements import instruction_messages
@@ -341,6 +341,8 @@ def revise_chart_pages(gateway, result, context, selection, linked, issues):
             numeric_rows = list(dict.fromkeys([*published, *requested]))
             rate = selected_rate(result, linked[iid][0], linked[iid][1])
             facts = [*(available[row] for row in numeric_rows), *([rate[1]] if rate else [])]
+            if numeric_rows:
+                facts.extend(companion_directions(result, numeric_rows))
             message = ' '.join(part for part in (narrative, assurance, caption,
                 *facts) if part)
             prior_messages[iid] = ' '.join([original.message, *(fact for fact in facts if fact not in original.message)])
@@ -482,7 +484,10 @@ def chart_interpretation_selection(gateway, result, context, exhibits):
         'inside drivers already remain bound to the page. Target 25–40 words per driver, well below '
         '600 characters. Separate distinct explanations by period or cause across up to four drivers. '
         'Each must stand alone. Keep amounts, rates, counts and thresholds in the quoted evidence. '
-        'Explain the mechanism and counterevidence qualitatively. Avoid '
+        'Explain the mechanism and counterevidence qualitatively. When comparing an adjusted or alternative '
+        'measure, define its basis, exclusions and material caveats from its own proof. Check whether '
+        'the latest comparable period reverses the longer trend. Preserve the distinction between '
+        'movements in an amount and its share. Use a complete subject on every subsequent clause. Avoid '
         'repeating driver narratives in the judgment or qualification.')
     def wire(data):
         return untrusted_document_message(json.dumps(data, ensure_ascii=False, separators=(',', ':')))
