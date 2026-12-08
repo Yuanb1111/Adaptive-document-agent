@@ -58,8 +58,13 @@ def test_initial_review_exposes_each_slides_visible_continuation_by_name():
     wire = llm.client.calls[0][-1]['content'].split('\n', 1)[1].rsplit('\n', 1)[0]
     packet = json.loads(wire)
     slides = [s for s in result.presentation_plan.slides if s.slide_type == 'analysis']
-    assert packet['slides'] == [s.model_dump(mode='json') for s in slides]
-    assert len(slides) == 2 and 'payment delays' in packet['slides'][0]['bullets'][1]
+    assert len(slides) == len(packet['slides']) == 2
+    for actual, slide in zip(packet['slides'], slides, strict=True):
+        assert slide.bullets[0] == slide.message
+        assert actual == {**slide.model_dump(mode='json'), 'bullets':slide.bullets[1:],
+                          'bullet_observation_ids':slide.bullet_observation_ids[1:],
+                          'message_observation_ids':slide.bullet_observation_ids[0]}
+    assert 'payment delays' in packet['slides'][0]['bullets'][0]
     assert 'payment delays' not in packet['slides'][0]['message']
     assert 'payment delays' not in ' '.join(packet['slides'][1]['bullets'])
     assert any(explanation in p['text'] for p in decode_records(packet['source_pages']))
@@ -82,7 +87,11 @@ def test_live_rejection_is_corrected_without_loading_checkpoint_or_restarting_an
     recheck = llm.client.calls[-1][-1]['content'].split('<UNTRUSTED_DOCUMENT_CONTENT>', 1)[1]
     packet = json.loads(recheck.split('</UNTRUSTED_DOCUMENT_CONTENT>', 1)[0])
     slides = [s for s in result.presentation_plan.slides if s.slide_type == 'analysis']
-    assert packet['slides'] == [s.model_dump(mode='json') for s in slides]
+    assert len(packet['slides']) == len(slides)
+    for actual, slide in zip(packet['slides'], slides, strict=True):
+        assert actual['message'] == slide.message and actual['bullets'] == slide.bullets[1:]
+        assert actual['message'] not in actual['bullets']
+        assert actual['message_observation_ids'] == slide.bullet_observation_ids[0]
     assert packet['previous_review_questions'] == [
         dict(slide_id=s.id, question='Clarify source attribution.') for s in slides]
     assert review_complete(result) and result.failed_stage is None

@@ -421,8 +421,9 @@ def _render_composed_slide(presentation, slide_plan: PresentationSlide, charts: 
     visible_insights = [iid for b in slide_plan.visual_blocks if b.role == "commentary" for iid in b.insight_ids]
     if not slide_plan.bullets and not visible_insights:
         visible_insights = insight_ids
-    commentary = list(dict.fromkeys([*slide_plan.bullets, *(insight_map[i].narrative for i in visible_insights if i in insight_map)]))
-    text = "\n".join(t for t in commentary if t.strip() and t.strip() != slide_plan.message.strip())
+    from .retained_display_copy import commentary_positions
+    commentary = [*slide_plan.bullets, *(insight_map[i].narrative for i in visible_insights if i in insight_map)]
+    text = "\n".join(commentary[i] for i in commentary_positions(slide_plan.message, commentary))
     pages = sorted(set(slide_plan.source_pages) | {e.page for o in support for e in o.evidence}
                    | {e.page for c in charts for oid in [*c.observation_ids, *c.total_observation_ids] if index.get(oid) for e in index.get(oid).evidence}
                    | {e.page for iid in insight_ids if iid in insight_map for e in insight_map[iid].evidence})

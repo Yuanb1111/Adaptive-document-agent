@@ -127,6 +127,8 @@ def complete_attribution(text):
     """Keep the same reporting subject when a second predicate starts its own clause."""
     if not re.match(r'^For .+?, the source (?:reports|states|notes|describes|explains|attributes)\b', text):
         return text
+    text = re.sub(r'\.\s+Attributes (?=(?:the|this|that|its|an?|both|these|those) [^.]+?\bto\b)',
+                  '. The source attributes ', text)
     return re.sub(r';\s+(?=(?:attributes|describes|reports|notes|explains|identifies|states)\b)',
                   '; the source ', text)
 

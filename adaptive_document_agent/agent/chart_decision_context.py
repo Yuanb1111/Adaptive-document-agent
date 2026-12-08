@@ -160,6 +160,8 @@ def edit_chart_context(gateway, problems, catalog, by_ref, earlier, source, requ
             displayed_assurance=catalog[ref].get('displayed_assurance',''),
             displayed_table=catalog[ref].get('displayed_table',[]),
             eligible_counterpoint_rows=owner.get('eligible_counterpoint_rows', {}),
+            published_counterpoint_rows=owner.get('published_counterpoint_rows', []),
+            matching_interim_cells=owner.get('matching_interim_cells', []),
             displayed_driver_text=catalog[ref].get('displayed_driver_text',[]),
             review=catalog[ref]['issue'], error=error, draft=item,
             published_heading=old.get('title'),
@@ -185,7 +187,12 @@ def edit_chart_context(gateway, problems, catalog, by_ref, earlier, source, requ
         'actual plotted measure and population. Keep the meaning of any contrary numeric disclosure in '
         'words and select its original passage so its exact cutoff is traceable. For material exact values '
         'requested in the review, select their matching eligible_counterpoint_rows IDs in counterpoint_rows. '
-        'Use both periods of a comparative series when available. Python prints the corresponding labeled '
+        'Return the complete counterpoint_rows list for publication. Keep earlier material counterpoints. '
+        'For matching_interim_cells the same table already displays the period and value in displayed_interim. '
+        'Check the actual row meanings against the original before selecting. Omit a redundant second '
+        'display of the same measure, including a previously published duplicate. Retain distinct material '
+        'measures even when their amounts coincide. Use both periods of a comparative series when available. '
+        'Python prints the corresponding labeled '
         'values and units. A qualitative qualification must retain management attribution, the population '
         'and the basis of its judgment when they affect interpretation. Leave percentages, '
         'amounts, and counts out of the description even when the reviewer mentions them. To explain '

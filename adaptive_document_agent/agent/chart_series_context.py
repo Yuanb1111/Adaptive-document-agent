@@ -43,6 +43,23 @@ def selected_rate(result, insight, primary):
     return calc['id'], f"Calculated {label} in {metric} was {display} from {first} to {last}."
 
 
+def interim_matches(result, available, displayed):
+    """Flag co-located matching cells for model review without inferring measure equivalence."""
+    def key(o):
+        return (o.table_id, o.period, o.entity, o.currency, o.unit, o.unit_scale, o.audited_status,
+                o.raw_value, o.value)
+    shown = {key(o) for o in result.observations if o.id in displayed and o.table_id and o.value is not None}
+    return [o.id for o in result.observations if o.id in available and key(o) in shown]
+
+
+def revised_counterpoints(published, edit, matching):
+    """Only a new, explicit model selection can withdraw an overlapping printed cell."""
+    if edit is None or 'counterpoint_rows' not in edit.model_fields_set:
+        return list(published)
+    kept = [row for row in published if row not in matching]
+    return list(dict.fromkeys([*kept, *edit.counterpoint_rows]))
+
+
 def review_companions(result, primary, source_rows, issue, page, displayed):
     """Offer exact same-table cells named in a review and preserve earlier published selections."""
     from adaptive_document_agent.services.presentation_labels import table_row_heading

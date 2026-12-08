@@ -3,6 +3,16 @@ from types import SimpleNamespace
 from adaptive_document_agent.agent.chart_publication import distinct_table_rows, reader_balance, reader_periods
 
 
+def test_separate_reporting_predicate_retains_subject_without_changing_source_nouns():
+    from adaptive_document_agent.agent.chart_publication import complete_attribution
+    text = 'For sales, the source reports stable demand. Attributes the increase primarily to new stores.'
+    assert complete_attribution(text) == text.replace('. Attributes', '. The source attributes')
+    assert complete_attribution('Attributes the increase to timing.') == 'Attributes the increase to timing.'
+    other = 'For sales, the source reports higher volume. Attributes vary by category.'
+    assert complete_attribution(other) == other
+
+
+
 def test_scope_prefix_and_repeated_direction_preserve_literal_dates():
     from adaptive_document_agent.agent.chart_comparison_copy import reader_comparisons
     for raw, expected in [

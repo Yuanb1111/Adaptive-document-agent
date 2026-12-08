@@ -1,6 +1,28 @@
 """Recognize exact source-authored copy before applying legacy chart captions."""
 
 
+def commentary_positions(message, bullets):
+    """Keep the first occurrence of each displayed paragraph outside the headline."""
+    seen = set()
+    for i, text in enumerate(bullets):
+        if text.strip() and text.strip() != message.strip() and text not in seen:
+            seen.add(text)
+            yield i
+
+
+def audience_slide(slide):
+    """Project the compositor's exact commentary while retaining the full plan for audit."""
+    positions = list(commentary_positions(slide['message'], slide['bullets']))
+    displayed = {**slide, 'bullets':[slide['bullets'][i] for i in positions]}
+    bindings = slide.get('bullet_observation_ids')
+    if bindings and len(bindings) == len(slide['bullets']):
+        displayed['bullet_observation_ids'] = [bindings[i] for i in positions]
+        displayed['message_observation_ids'] = list(dict.fromkeys(
+            oid for text, ids in zip(slide['bullets'], bindings, strict=True)
+            if text.strip() == slide['message'].strip() for oid in ids))
+    return displayed
+
+
 def is_source_authored_message(result, slide):
     """Keep the selected draft visible; publication gates still review it.
 

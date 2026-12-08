@@ -177,3 +177,25 @@ def test_numeric_counterpoints_require_an_eligible_cell_from_the_same_table_and_
     page.companion_ids, page.message = ['a','b'], options['a']
     _, prior = review_companions(result, {'base'}, eligible, 'Review the qualification.', page, [])
     assert prior == ['a']
+
+
+def test_only_an_explicit_separate_display_choice_can_remove_matching_interim_counterpoints():
+    from types import SimpleNamespace
+    from adaptive_document_agent.agent.chart_series_context import interim_matches, revised_counterpoints
+    from adaptive_document_agent.agent.chart_decision_context import ChartDecisionContext
+    def obs(key, **kw):
+        base = dict(table_id='t', period='5M2024', entity='A', currency='USD', unit='amount',
+                    unit_scale=1000, audited_status='unaudited', raw_value='(30)', value=-30)
+        return SimpleNamespace(id=key, **{**base, **kw})
+    rows = [obs('interim'),obs('also'),obs('period',period='FY2024'),obs('sign',value=30),
+            obs('currency',currency='EUR'),obs('audit',audited_status='unknown'),obs('other',table_id='u')]
+    published = [row.id for row in rows[1:]]
+    matches = interim_matches(SimpleNamespace(observations=rows),published,['interim'])
+    assert matches == ['also']
+    def edit(**kw):
+        return ChartDecisionContext(decision='Confirm the assumptions.',drivers=[dict(
+            scope='The business',description='describes a change in the market',passages=['a'])], **kw)
+    assert revised_counterpoints(published,None,matches) == published
+    assert revised_counterpoints(published,edit(),matches) == published
+    assert revised_counterpoints(published,edit(counterpoint_rows=[]),matches) == published[1:]
+    assert set(revised_counterpoints(published,edit(counterpoint_rows=['also']),matches)) == set(published)
