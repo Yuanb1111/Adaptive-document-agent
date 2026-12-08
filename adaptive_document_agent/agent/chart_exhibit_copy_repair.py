@@ -118,6 +118,25 @@ def repair_direction_fields(gateway, authored, error, owners, catalog, source, r
     return type(authored).model_validate(revised.model_dump())
 
 
+def repair_mixed_fields(gateway, authored, selection, error, owners, catalog, context, source, result, requirements):
+    """Compose disjoint field edits and return to the full, unchanged page validator."""
+    from .chart_driver_binding_repair import repair_driver_bindings
+    from .retained_page_sources import AuthoredPageErrors
+
+    drivers, directions = error.source_context_errors, error.message_directions
+    if (not drivers or not directions or drivers.keys() & directions.keys()
+            or drivers.keys() | directions.keys() != error.by_insight.keys()
+            or not error.by_insight.keys() <= set(owners.values())):
+        return None
+    revised = repair_driver_bindings(gateway, authored, selection, drivers, owners,
+                                     context, source, result, requirements)
+    if revised is None:
+        return None
+    issues = AuthoredPageErrors({key: error.by_insight[key] for key in directions},
+                                message_directions=directions)
+    return repair_direction_fields(gateway, revised, issues, owners, catalog, source, requirements)
+
+
 def complete_exhibit_copy(gateway, messages, schema, token_limits):
     from adaptive_document_agent.services.llm.exceptions import LLMStructuredOutputError
     from .presentation_budget_output import complete_budget_output

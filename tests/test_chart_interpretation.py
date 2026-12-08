@@ -293,6 +293,55 @@ def test_long_chart_driver_keeps_qualifications_and_original_citations():
         ExhibitCopy.model_validate({**page, 'drivers': [driver] * 4})
 
 
+@pytest.mark.parametrize('fault', ['none', 'unrelated', 'overlap', 'invalid_repair'])
+def test_mixed_exhibit_errors_preserve_evidence_and_apply_only_complementary_edits(fault):
+    from adaptive_document_agent.agent.chart_decision_context import bind_source_drivers
+    from adaptive_document_agent.agent.chart_exhibit_copy_repair import repair_mixed_fields
+    from adaptive_document_agent.agent.retained_page_sources import AuthoredPageErrors
+    from adaptive_document_agent.models import DocumentPage
+
+    quote = BriefQuote(page=1, text='The supplier extended credit. Bills mature after 90 days.')
+    source = {'p1.1': quote}
+    bad = 'Reports that bills mature after 90 days.'
+    good = 'Reports that the supplier offered extended credit.'
+    pages = [ChartInterpretation(finding='f1', judgment='Monitor supplier terms.',
+        qualification='Renewal is uncertain.', passages=['p1.1'],
+        drivers=[dict(scope='Supplier terms', description=bad, passages=['p1.1'])]),
+        ChartInterpretation(finding='f2', judgment='Require sustained improvement in profitability.',
+        qualification='Costs remain uncertain.', passages=['p1.1'])]
+    draft = InterpretedExhibits(pages=pages, omissions={'f3': 'Other topic.'})
+    before = draft.model_dump()
+    bound = bind_source_drivers(pages[0].drivers, source, pages={1:quote.text})
+    page = SimpleNamespace(title='Supplier terms', source_context=bound, companion_ids=[])
+    selection = SimpleNamespace(decisions=[SimpleNamespace(insight_id='one', page=page)])
+    result = SimpleNamespace(observations=[], document=SimpleNamespace(pages=[DocumentPage(page_number=1, text=quote.text)]))
+    context = dict(findings=[dict(insight=dict(id='one'), observation_ids=[])],
+                   source_pages=[dict(page=1, text=quote.text)])
+    issues = {'one': ['Unbound term'], 'two': ['Direction lacks periods']}
+    if fault == 'unrelated':
+        issues['third'] = ['Unrelated defect']
+    error = AuthoredPageErrors(issues, source_context_errors={'one':[dict(index=0)]},
+        message_directions={'one' if fault == 'overlap' else 'two':['improvement']})
+    calls = []
+    def reply(messages, schema, **kwargs):
+        calls.append(schema.__name__)
+        if schema.__name__ == 'ChartDriverBindingAlternatives':
+            return schema(edit_1=[dict(scope='Supplier terms', description=bad if fault == 'invalid_repair' else good)])
+        assert schema.__name__ == 'ExhibitDecisionFields'
+        return schema(edit_1='Test whether earnings can sustain operations.')
+    repaired = repair_mixed_fields(SimpleNamespace(generate_structured=reply), draft, selection, error,
+        {'f1':'one','f2':'two'}, {'f2':{}}, context, source, result, [])
+    assert before == draft.model_dump()
+    if fault != 'none':
+        assert repaired is None
+        assert len(calls) == int(fault == 'invalid_repair')
+        return
+    assert calls == ['ChartDriverBindingAlternatives', 'ExhibitDecisionFields']
+    before['pages'][0]['drivers'][0]['description'] = good
+    before['pages'][1]['judgment'] = 'Test whether earnings can sustain operations.'
+    assert repaired.model_dump() == before
+
+
 @pytest.mark.parametrize('valid',[True,False])
 def test_driver_binding_alternatives_keep_original_proof_and_reject_an_invented_flow_window(valid):
     from adaptive_document_agent.agent.chart_driver_binding_repair import repair_driver_bindings

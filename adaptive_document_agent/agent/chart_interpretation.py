@@ -461,7 +461,8 @@ def chart_interpretation_selection(gateway, result, context, exhibits):
         'numbers, dates, rankings or comparisons into judgment or qualification. Explain what the exhibit '
         'means for the requested decision and what limits that inference. State the measure neutrally in '
         'a prospective judgment. Comparative adjectives and nouns such as higher spending, a declining '
-        'balance or revenue expansion also assert a historical movement. In date-free copy, explain '
+        'balance, improvement, deterioration or revenue expansion also assert a historical movement. '
+        'For a forward test state the condition that must hold without a trend noun. In date-free copy, explain '
         'what the reader should test without asserting such a movement. Distinguish an inference from a '
         'reported fact. Be specific to the economics or subject of this finding. For each factual driver '
         'or attributed qualification, select the exact supplied passage IDs supporting it. Use conditions '
@@ -483,7 +484,8 @@ def chart_interpretation_selection(gateway, result, context, exhibits):
         'supporting that driver. The top-level passages list holds one to eight references; references '
         'inside drivers already remain bound to the page. Target 25–40 words per driver, well below '
         '600 characters. Separate distinct explanations by period or cause across up to four drivers. '
-        'Each must stand alone. Keep amounts, rates, counts and thresholds in the quoted evidence. '
+        'Each must stand alone. Keep amounts, rates, counts, maturity lengths and thresholds in the quoted evidence. '
+        'A payment term is not a reporting period. Describe its financing mechanism and limitations in words. '
         'Explain the mechanism and counterevidence qualitatively. When comparing an adjusted or alternative '
         'measure, define its basis, exclusions and material caveats from its own proof. Check whether '
         'the latest comparable period reverses the longer trend. Preserve the distinction between '
@@ -606,6 +608,18 @@ def chart_interpretation_selection(gateway, result, context, exhibits):
             try:
                 validate_authored_pages(selection, context, result)
             except AuthoredPageErrors as exc:
+                if (attempt < 4 and not tried_driver_bindings and exc.source_context_errors
+                        and exc.message_directions):
+                    from .chart_exhibit_copy_repair import repair_mixed_fields
+                    tried_driver_bindings = True
+                    try:
+                        revised = repair_mixed_fields(gateway, authored, selection, exc,
+                            dict(zip(refs, ids, strict=True)), catalog, context, source, result, requirements)
+                    except LLMStructuredOutputError:
+                        revised = None
+                    if revised is not None:
+                        authored = revised
+                        continue
                 if attempt >= 3:
                     if attempt == 3:
                         from .chart_exhibit_copy_repair import repair_direction_fields
