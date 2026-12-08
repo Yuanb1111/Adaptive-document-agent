@@ -86,3 +86,24 @@ def test_reflow_subsets_are_sent_to_review_without_inventing_new_source_pages():
     assert 'Source: Document disclosures (p. 13)' in labels
     assert 'Source: Document disclosures (p. 13-14)' in labels
     assert 'Source: Document disclosures (p. 11, 14)' not in labels
+
+
+def test_budget_ids_are_exact_even_when_two_long_identifiers_share_fragments():
+    from adaptive_document_agent.agent.retained_budget_refinement import (
+        RetainedPhysicalBudgetSelection, budget_references, bind_budget_references,
+    )
+    first, other = 'insight_task_dc149adc92de794f', 'insight_task_f2ce09be68f4afc5'
+    context = dict(candidates=[dict(insight_id=i) for i in (first, other)],
+                   required_insight_ids=[other], measured_chart_options=dict(
+                       combinations_at_maximum=[dict(insight_ids=[other, first])]))
+    refs = budget_references(context)
+    assert context['required_insight_ids'] == ['F2']
+    assert context['measured_chart_options']['combinations_at_maximum'][0]['insight_ids'] == ['F2', 'F1']
+    def bind(ids):
+        value = RetainedPhysicalBudgetSelection(decisions=[
+            dict(insight_id=i, include=i == 'F2', reason='Scope and relevance') for i in ids])
+        return bind_budget_references(value, refs).decisions
+    assert [(d.insight_id, d.include) for d in bind(['F2', 'F1'])] == [(other, True), (first, False)]
+    for ids in (['F1'], ['F1', 'F1'], ['F1', other], [first, 'insight_task_f2ce09be92de794f']):
+        with pytest.raises(ValueError, match='exactly once'):
+            bind(ids)
