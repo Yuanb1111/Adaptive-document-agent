@@ -61,7 +61,12 @@ def fit_driver_fields(gateway, messages, schema, error, *, named_fields=None):
         choices, {}, audit_key='shorter_fields', token_limits=(10000, 20000))
     for key, (parent, address, limit) in targets.items():
         minimum = 1 if packet[key]['field'] == 'scope' else 10
-        fitted = next((v.strip() for v in getattr(reply, key) if minimum <= len(v.strip()) <= limit), None)
+        choices = [v.strip() for v in getattr(reply, key) if minimum <= len(v.strip()) <= limit]
+        # Prefer the qualitative alternative. Retain full page validation
+        # for dates, source-defined terms and all measurements.
+        if packet[key]['field'] == 'description':
+            choices.sort(key=lambda text: bool(re.search(r'%|\b(?:USD|RMB|HKD|EUR)\s*\d', text, re.I)))
+        fitted = next(iter(choices), None)
         if not fitted:
             raise error
         parent[address] = fitted

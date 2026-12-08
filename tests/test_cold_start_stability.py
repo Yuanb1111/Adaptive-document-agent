@@ -107,3 +107,34 @@ def test_budget_ids_are_exact_even_when_two_long_identifiers_share_fragments():
     for ids in (['F1'], ['F1', 'F1'], ['F1', other], [first, 'insight_task_f2ce09be92de794f']):
         with pytest.raises(ValueError, match='exactly once'):
             bind(ids)
+
+
+def test_final_wording_repairs_the_disputed_quantity_without_changing_proof():
+    from adaptive_document_agent.agent.chart_driver_wording import repair_wording_quantities
+    from tests.test_retained_description_revision import source_page
+    page, source = source_page()
+    page.source_context[0].description = 'Reports that 54% of orders arrived early.'
+    old = page.model_dump()
+    value = 'Reports that a larger share of orders arrived early.'
+    mock = gateway([{'context-0': value}])
+    revised = repair_wording_quantities(mock, page,
+        [dict(index=0, unbound_quantity_in_description='54%')], [], source, None, 'Preserve the trend.')
+    assert revised.source_context[0].description == value
+    assert revised.source_context[0].proof_quotes == page.source_context[0].proof_quotes
+    assert revised.source_context[1:] == page.source_context[1:]
+    assert page.model_dump() == old and len(mock.client.calls) == 1
+    with pytest.raises(ValueError, match='supported scope'):
+        repair_wording_quantities(mock, page, [dict(index=0, invalid_scope=True)], [], source, None, 'Bad')
+    assert len(mock.client.calls) == 1
+
+
+def test_bounded_inventory_effort_preserves_explicit_policy_and_final_review():
+    from tests.test_luna_reasoning_v140 import _settings, _policy
+    def discovery(**changes):
+        return _policy(_settings(**changes), stage='discovery', operation='ChunkDiscovery')['options']
+    assert discovery() == {'reasoning_effort': 'low'}
+    assert discovery(discovery_thinking='provider_default') == {}
+    assert discovery(discovery_thinking='enabled') == {}
+    assert discovery(simple_task_reasoning='provider_default') == {}
+    assert discovery(base_url='https://proxy.example/v1') == {}
+    assert _policy(operation='RetainedAnalysisReview')['options'] == {}

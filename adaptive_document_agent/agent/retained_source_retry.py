@@ -12,7 +12,7 @@ from .retained_analysis import (
 def repair_retained_source_copy(gateway, result, previous=None, *, driver_wording_only=False):
     from .retained_selection_feedback import retain_selection_feedback
     from .retained_page_sources import (
-        writer_context, source_row_assurance, validate_authored_pages,
+        writer_context, source_row_assurance, validate_authored_pages, AuthoredPageErrors,
         page_bindings, context_evidence_pages,authored_message,
     )
     from .retained_page_revision import revise_retained_pages
@@ -88,7 +88,27 @@ def repair_retained_source_copy(gateway, result, previous=None, *, driver_wordin
             raise ValueError('A local publication-copy correction cannot remove retained numeric inputs.')
         decision.page = page
     _validate_selection(selection, context)
-    validate_authored_pages(selection, context, result)
+    try:
+        validate_authored_pages(selection, context, result)
+    except AuthoredPageErrors as failure:
+        rejected = failure.source_context_errors
+        if (not driver_wording_only or not rejected or rejected.keys() != failure.by_insight.keys()
+                or not rejected.keys() <= revised.keys() or any(
+                    not p.get('unbound_quantity_in_description') or p.get('invalid_scope')
+                    for problems in rejected.values() for p in problems)):
+            raise
+        from .chart_driver_wording import repair_wording_quantities
+        for decision in selection.decisions:
+            iid = decision.insight_id
+            if iid not in rejected:
+                continue
+            ids = linked[iid][1] | set(decision.page.companion_ids)
+            decision.page = repair_wording_quantities(gateway, decision.page, rejected[iid],
+                [o for o in result.observations if o.id in ids], context['source_pages'],
+                result.profile.report_requirements, issues[iid])
+            revised[iid] = decision.page
+        _validate_selection(selection, context)
+        validate_authored_pages(selection, context, result)
     updated = {**record, 'input_fingerprint': fingerprint(context),
                'selection': selection.model_dump(mode='json', exclude_none=True)}
     result.validation_warnings.extend([issue, ValidationIssue(code=SELECTION_CODE,

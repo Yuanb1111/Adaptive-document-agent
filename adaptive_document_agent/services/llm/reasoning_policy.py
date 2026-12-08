@@ -62,6 +62,8 @@ _SIMPLE_OPERATIONS = frozenset({("presentation", "IntroductionPages"), ("report"
                               ("presentation", "PriorityPagePatch"),
                               # Scoped edits still face independent full-source review.
                               ("presentation", "ChartDecisionContextEdits"),
+                              ("presentation", "SelectedExhibitCopy"),
+                              ("presentation", "ChartDriverWording"),
                               ("presentation", "ChartDriverBindingAlternatives"),
                               ("presentation", "ExhibitDriverDescriptions"),
                               ("presentation", "ShorterDriverFields"),
@@ -212,6 +214,12 @@ def request_reasoning_policy(settings: LLMSettings, *, stage: str | None,
         intent = settings.discovery_thinking
         if direct_deepseek(settings, model):
             options = {"extra_body": {"thinking": {"type": intent}}}
+        elif (operation == "ChunkDiscovery" and intent == "disabled"
+              and settings.simple_task_reasoning == "reduced" and _supports_low_effort(settings, model)):
+            # Only the per-chunk inventory is parallel, bounded extraction.
+            # Keep routing, cross-chunk synthesis and final reviews at their own policy.
+            options = {"reasoning_effort": "low"}
+            intent = "reduce"
         status = "requested" if options else "unsupported"
     result = {"version": REASONING_POLICY_VERSION, "operation": operation,
             "intent": intent, "status": status, "requested": reasoning_parameters(options),
