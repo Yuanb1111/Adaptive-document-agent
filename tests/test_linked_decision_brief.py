@@ -3,6 +3,43 @@ import pytest
 from adaptive_document_agent.agent.linked_decision_brief import DecisionDraft, _bind
 
 
+@pytest.mark.parametrize('fault', ['short_year', 'foreign', 'all_invalid'])
+def test_condensing_decisions_validates_each_alternative_with_its_own_passages(fault):
+    import json
+    from adaptive_document_agent.agent.brief_decision_compression import fit_decisions
+    from adaptive_document_agent.agent.linked_decision_brief import ProposedPoint
+    from tests.test_compact_summary_v111 import fixture
+    result, _, _ = fixture(2)
+    page = result.document.pages[0]
+    proof = 'In 2024, staff needed training before scheduling.'
+    other = 'Training covers 24 staff.'
+    page.text = proof + '\n' + other
+    blocks = {name:dict(page=page.page_number, text=value) for name,value in [('a',proof),('b',other)]}
+    patch = ProposedPoint(heading='Scheduling', judgment=proof * 11, exhibit_ids=['training'], source_block_ids=['a'])
+    kept = ProposedPoint(heading='Training', judgment=other, exhibit_ids=['training'], source_block_ids=['b'])
+    bad = 'In FY24, staff needed training before scheduling.' if fault == 'short_year' else other
+    calls = []
+    class Client:
+        def generate_structured(self, messages, schema, **kwargs):
+            calls.append(schema.__name__)
+            assert list(schema.model_fields) == ['point_0']
+            if len(calls) == 1:
+                assert other not in messages[-1]['content']
+            return schema(point_0=[bad, proof] if fault == 'short_year' or
+                          (fault == 'foreign' and len(calls) == 2) else [bad])
+    args = Client(), result, {0:patch,1:kept}, {0:['Confirm timing.']}, blocks
+    if fault == 'all_invalid':
+        with pytest.raises(ValueError, match='unsupported numeric'):
+            fit_decisions(*args)
+    else:
+        amended = fit_decisions(*args)
+        assert amended[0].judgment == proof and amended[0].source_block_ids == ['a']
+        assert amended[1] is kept and patch.judgment == proof * 11
+    assert len(calls) == (1 if fault == 'short_year' else 2)
+    first = json.loads(result.validation_warnings[0].message)
+    assert first['rejected'][0]['text'] == bad and first['semantic_approval'] is False
+
+
 def test_localization_keeps_original_source_spelling_and_hyperlink_runs():
     from pptx import Presentation
     from pptx.util import Inches
