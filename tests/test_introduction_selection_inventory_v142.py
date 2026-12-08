@@ -11,6 +11,46 @@ from tests.test_compact_summary_v111 import fixture
 from tests.test_introduction_meaning_inventory_v139 import context
 
 
+@pytest.mark.parametrize('repeat', [False, True])
+def test_same_page_percentage_needs_its_own_part_and_independent_review(repeat):
+    result, reading, _ = fixture(3)
+    reading.parts[0].source_text = 'Bookings grew 22.2% in the year. Training is required.'
+    reading.parts[1].source_text = 'Service fees accounted for less than 2% of revenue.'
+    reading.parts[1].source_page = reading.parts[0].source_page
+    rows = SelectionClient.valid()
+    rows[0]['required_meanings'] = [dict(meaning='Training is required.'),
+                                   dict(meaning='Service fees accounted for less than 2% of revenue.')]
+    calls = []
+    class Client:
+        def generate_structured(self, messages, schema, **kwargs):
+            calls.append(schema.__name__)
+            if schema.__name__ == 'IntroductionAudienceSelection':
+                return schema(decisions=rows)
+            data = context(messages)
+            if schema.__name__ == 'IntroductionAudienceInventoryCorrection':
+                assert data['repair_part_ids'] == ['part-0', 'part-1']
+                assert data['inventory_diagnostics']['misplaced_rates'] == [dict(part_id='part-0',
+                    meaning_index=1, rate='2%', candidate_part_ids=['part-1'])]
+                patch = deepcopy(rows[:2])
+                if not repeat:
+                    patch[1].update(include=True, reason='Material share of revenue.',
+                                    required_meanings=[patch[0]['required_meanings'].pop()])
+                return schema(decisions=patch)
+            assert schema.__name__ == 'IntroductionAudienceReview'
+            assert data['inventory_revision_base']['decisions'][0]['required_meanings'][1]['meaning'].endswith('2% of revenue.')
+            return review_response(schema, messages, accepted=True, reason='Both statements match their own passages.')
+    if repeat:
+        with pytest.raises(ValueError, match='percentage is absent'):
+            select_introduction_audience(Client(), result, reading)
+        assert not reading.audience_selection and len(calls) == 2
+    else:
+        select_introduction_audience(Client(), result, reading)
+        assert len(calls) == 3 and calls[-1] == 'IntroductionAudienceReview'
+        decisions = reading.audience_selection['decisions']
+        assert decisions[1]['required_meanings'][0]['source_quote'] == reading.parts[1].source_text
+        assert not decisions[2]['include']
+
+
 class SelectionClient:
     def __init__(self, *, fault='missing', correction_fault=None, review_mode='accept'):
         self.fault = fault
