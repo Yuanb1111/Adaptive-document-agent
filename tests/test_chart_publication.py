@@ -70,6 +70,29 @@ def test_reader_windows_require_the_same_duration_and_physical_date():
     assert reader_periods(copy,[])==copy
 
 
+def test_display_driver_scopes_preserves_each_window_and_the_bound_topic_verbatim():
+    from adaptive_document_agent.agent.chart_comparison_copy import display_driver_scopes
+    tail = ', the source reports activity.'
+    years = ['Year ended December 31, 2022', 'year ended December 31, 2023', 'year ended December 31, 2024']
+    cases = [
+        ('For ' + '; '.join(years), 'For the year ended December 31, 2022, the year ended December 31, 2023, and the year ended December 31, 2024'),
+        ('For Five months ended May 31, 2024; five months ended May 31, 2025',
+         'For the five months ended May 31, 2024 and the five months ended May 31, 2025'),
+        ('As of 2024-03-31; as at 2024-09-30', 'For the reporting dates 2024-03-31 and 2024-09-30'),
+        ('For Upon Listing', 'Upon Listing'),
+    ]
+    drivers = [SimpleNamespace(scope='Upon Listing'), SimpleNamespace(scope='The ABC market')]
+    incoming = [prefix + tail for prefix,_ in cases] + ['For The ABC market' + tail]
+    expected = [prefix + tail for _,prefix in cases] + ['The ABC market — The source reports activity.']
+    assert display_driver_scopes(incoming, drivers) == display_driver_scopes(expected, drivers) == expected
+    unchanged = ['For An unrelated heading' + tail, 'For complex qualifications' + tail,
+                 'For Year ended May 31, 2024; restated' + tail,
+                 'As of 2024-02-30; as of 2024-03-31' + tail,
+                 'As of 2024-01-31; as of 2024-03-31 (unaudited)' + tail,
+                 'For The ABC market, management disagreed.']
+    assert display_driver_scopes(unchanged, drivers) == unchanged
+
+
 def test_reader_balance_binds_only_one_dated_amount_and_its_actual_assurance():
     o=observation('A','2024-06-30','90');o.audited_status='unaudited'
     source=[dict(id=o.id,amount_literal='USD 90 thousand')]

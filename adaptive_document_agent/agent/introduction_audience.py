@@ -34,8 +34,8 @@ QUALIFIED_ASSERTION_RULE = (
     'Give a ranking and an adjacent market share separate meanings. Bind geography, year and '
     'measurement basis to each claim only where the source establishes that scope. The ranking '
     'criterion and the market-share denominator may differ. When attachment is ambiguous, report '
-    'the attributed rank and share without assigning the ambiguous basis to either. Preserve any '
-    'explicit measurement language as a separate source qualification with its uncertainty. Check '
+    'the attributed rank and share without assigning the ambiguous basis to either. Assess the '
+    'materiality of that uncertainty under the shared qualifier rules below. Check '
     'each affirmative clause alone: a later caveat cannot undo a definite basis asserted earlier. '
     'When keeping a reported comparison, retain the relationship itself and every necessary '
     'source-supported element: both measures and units, any expressly stated ratio or magnitude, '
@@ -47,7 +47,7 @@ QUALIFIED_ASSERTION_RULE = (
     'capability and its concurrent setting together in one meaning. If a different comparison '
     'has its own named test sample or measurement basis, keep it in the comparison meaning. '
     'When that basis is unclear for the capability, state the capability as reported under its '
-    'stated setting and disclose that its separate basis is not explicit. Do not split the '
+    'stated setting, preserving any limitation needed to interpret the capability. Do not split the '
     'concurrent setting off, apply the comparison’s sample to both, or imply general applicability. '
     'Preserve the exact qualified category names used by the source instead of replacing them with '
     'broader parent categories. Prefer the source’s own qualified phrases over a shorter paraphrase. '
@@ -103,8 +103,8 @@ def coalesce_identical_meanings(selection, originals):
 def select_introduction_audience(gateway, result, review, *, cancelled=None):
     """Keep all read parts; allow omission only through explicit reviewed importance decisions."""
     parts = [p for p in review.parts if p.role=='content']
-    source = {'purpose':'Introduce the actual subject/business, products or scope and essential limitations '
-              'needed to understand the later analysis within this audience section.',
+    source = {'purpose':'Introduce the actual subject/business, products or scope and the essential limitations '
+              'of the subject or its source evidence that readers need to interpret the later analysis.',
               'document_purpose':result.profile.document_purpose, 'maximum_slides':review.max_intro_slides,
               'audience_prose_target_words':70 * review.max_intro_slides if review.max_intro_slides else None,
               'parts':[p.model_dump(exclude={'facts'}) for p in parts]}
@@ -282,8 +282,24 @@ def select_introduction_audience(gateway, result, review, *, cancelled=None):
             # their owners remain exact; prior meaning-only baselines are history.
             meaning_revision_base = inventory_revision_base = meaning_resolution = None
             continue
-        if not recovery.allow_repair(values, verdict, review, attempt=attempt):
+        if not recovery.allow_repair(values, verdict, review, attempt=attempt, resolution=meaning_resolution):
             break
+        # A missing assertion has a part address but no existing meaning ID.
+        # The all-meaning editor can only replace existing IDs. Route additions
+        # and mixed findings to the editor that can account for each finding.
+        kinds = {f.kind for f in verdict.findings}
+        basis_repair = (len(verdict.findings) == 1 and verdict.findings[0].kind == 'meaning'
+                        and verdict.findings[0].issue_type == 'unsupported_assertion' and verdict.findings[0].uncertain_basis)
+        from .introduction_basis_clarification import shared_basis_findings
+        basis_repair = basis_repair or shared_basis_findings([f.model_dump() for f in verdict.findings])
+        if basis_repair or 'included_part' in kinds or {'omitted_part', 'meaning'} <= kinds:
+            from .introduction_meaning_resolution import resolve_meaning_findings
+            if meaning_revision_base is None:
+                meaning_revision_base = values
+            selection, meaning_resolution = resolve_meaning_findings(
+                gateway, source, selection, values, verdict, review, cancelled=cancelled,
+                contested_exclusion=recovery.contested_exclusion)
+            continue
         if not meaning_repair_used and verdict.repair_scope == 'meanings':
             from .introduction_meaning_repair import repair_meanings
             # A mixed omission/meaning correction already establishes a
@@ -296,16 +312,6 @@ def select_introduction_audience(gateway, result, review, *, cancelled=None):
             feedback = json.dumps(verdict.model_dump(mode='json'), ensure_ascii=False)
             selection = repair_meanings(gateway, source, selection, feedback, review,
                                         cancelled=cancelled)
-            continue
-        if (any(f.kind == 'omitted_part' for f in verdict.findings)
-                and any(f.kind != 'omitted_part' for f in verdict.findings)):
-            # The targeted correction must own every mixed finding. A pure
-            # omission addition protects included copy and cannot repair it.
-            from .introduction_meaning_resolution import resolve_meaning_findings
-            if meaning_revision_base is None:
-                meaning_revision_base = values
-            selection, meaning_resolution = resolve_meaning_findings(
-                gateway, source, selection, values, verdict, review, cancelled=cancelled)
             continue
         if (attempt >= 1 and meaning_revision_base is not None
                 and any(f.kind == 'omitted_part' for f in verdict.findings)):

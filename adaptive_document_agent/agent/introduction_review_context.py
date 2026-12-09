@@ -1,8 +1,56 @@
 """Separate historical drafts and mechanical binding feedback from current copy."""
 from collections import Counter
 from copy import deepcopy
+import re
 
 from adaptive_document_agent.services.source_quotes import normalize_quote
+
+
+def _copied_part_id(ref, owner):
+    """Recognize only a short contiguous insertion/deletion in a stable ID's hex suffix."""
+    if ref == owner:
+        return True
+    prefix, _, digest = owner.rpartition('_')
+    p, _, copied = ref.rpartition('_')
+    if (not prefix or p != prefix or not re.fullmatch('[0-9a-f]{16}', digest)
+            or not re.fullmatch('[0-9a-f]{14,18}', copied)):
+        return False
+    short, long = sorted((copied, digest), key=len)
+    diff = len(long) - len(short)
+    return 1 <= diff <= 2 and any(long[:i] + long[i + diff:] == short for i in range(len(short) + 1))
+
+
+def bind_copied_meaning_ids(verdict, payload):
+    """Use unique verbatim current copy and its exact ordinal, never a nearest text or source."""
+    bound = verdict.model_copy(deep=True)
+    edits = []
+    if bound.accepted or bound.selection_digest != payload['current_selection_digest']:
+        return bound, edits
+    parts = {p['id']: p for p in payload['source']['parts']}
+    owners = Counter(p['id'] for p in payload['source']['parts'])
+    included = Counter(d['part_id'] for d in payload['decisions'] if d['include'])
+    for i, f in enumerate(bound.findings):
+        if f.kind != 'meaning' or not f.current_meaning:
+            continue
+        matches = [r for r in payload['current_meanings'] if r['meaning'] == f.current_meaning]
+        if len(matches) != 1:
+            continue
+        row, = matches
+        owner = row['part_id']
+        prefix, sep, ordinal = f.meaning_id.rpartition(':')
+        if (owners[owner] != 1 or included[owner] != 1 or not sep
+                or row['meaning_id'] != f'{owner}:{ordinal}'
+                or (f.part_id, f.meaning_id) == (owner, row['meaning_id'])
+                or any((ref in parts and ref != owner) or not _copied_part_id(ref, owner)
+                       for ref in (f.part_id, prefix))):
+            continue
+        if f.source_quote and (not normalize_quote(f.source_quote)
+                or normalize_quote(f.source_quote) not in normalize_quote(parts[owner]['source_text'])):
+            continue
+        edits.append(dict(finding_index=i, returned_part_id=f.part_id, returned_meaning_id=f.meaning_id,
+                          part_id=owner, meaning_id=row['meaning_id'], semantic_approval=False))
+        f.part_id, f.meaning_id = owner, row['meaning_id']
+    return bound, edits
 
 
 def bind_finding_sources(verdict, payload):

@@ -4,7 +4,7 @@ import json
 from typing import Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_serializer
 
 from adaptive_document_agent.services.introduction_audience import selection_digest
 from adaptive_document_agent.services.llm.exceptions import LLMError
@@ -23,15 +23,28 @@ class IntroductionReviewFinding(BaseModel):
     part_id: str
     meaning_id: str = ''
     current_meaning: str = ''
+    uncertain_basis: bool = Field(default=False,
+        description='True for an unsupported meaning that assigns a definite measurement basis, '
+                    'denominator or population where the owning source leaves its attachment unclear.')
     # Canonical source parts have no text-length cap; preserve them on audit reload.
     source_quote: str = Field(default='',
         description='Leave empty to reference the complete source part by part_id. Python attaches its exact text. '
                     'If supplied, it must be one continuous literal quotation from that part.')
     reason: str = Field(min_length=1, max_length=2000)
 
+    @model_serializer(mode='wrap')
+    def _legacy_fields(self, handler):
+        value = handler(self)
+        if not self.uncertain_basis:
+            value.pop('uncertain_basis', None)
+        return value
+
 
 class IntroductionAudienceReview(BaseModel):
     model_config = ConfigDict(extra='forbid')
+    rejected_exclusion_id: str = Field(default='', description='Only when reaffirming one missing assertion in '
+        'an included part after reviewing its outside_selected_scope disposition, copy that prior finding_id. '
+        'Otherwise leave empty.')
     accepted: bool
     reason: str = Field(min_length=1, max_length=2000)
     repair_scope: Literal['selection', 'meanings'] = 'selection'
@@ -54,6 +67,8 @@ def binding_errors(verdict, payload):
         errors.append('Review selection_digest does not identify the exact current draft')
     if verdict.accepted and verdict.findings:
         errors.append('An accepted review cannot contain unresolved findings')
+    if verdict.accepted and verdict.rejected_exclusion_id:
+        errors.append('An accepted review cannot dispute an unresolved exclusion')
     if not verdict.accepted and not verdict.findings:
         errors.append('A rejected review must identify its current source-bound findings')
     parts = {p['id']: p for p in payload['source']['parts']}
@@ -149,6 +164,8 @@ _BINDING_RULES = (
     'source.parts[].source_text by part_id instead of repeating those full passages per meaning. '
     'If meaning_resolution is supplied, independently adjudicate EVERY finding disposition against '
     'the complete owned source and CURRENT union. It is a proposal, never an acceptance. '
+    'If your sole remaining finding rejects an outside_selected_scope decision for a missing assertion '
+    'in an included part, use rejected_exclusion_id to identify that exact prior disposition. '
     'Disposition source_part_ref identifies the complete canonical evidence copied by Python from '
     'that exact finding-owned source.parts[].source_text; omitted repeated source_quote fields are '
     'not absent evidence. Any model-proposed disposition quotations retained in the audit are '
@@ -227,7 +244,7 @@ def review_current_selection(gateway, source, values, rules, review, *, attempt,
     from .introduction_audience import complete_response
     from .introduction_review_history import (
         decision_references, prior_bound_history, review_context_identity, resolution_wire)
-    from .introduction_review_context import historical_context, binding_recheck, bind_finding_sources
+    from .introduction_review_context import historical_context, binding_recheck, bind_finding_sources, bind_copied_meaning_ids
     from .introduction_review_scope import bind_finding_scope
     inventory = [{key: value for key, value in row.items() if key != 'source_quote'}
                  for row in current_meanings(values)]
@@ -271,6 +288,9 @@ def review_current_selection(gateway, source, values, rules, review, *, attempt,
                           error_type=type(exc).__name__)
             raise
         record['raw_review'] = verdict.model_dump(mode='json')
+        verdict, copied_ids = bind_copied_meaning_ids(verdict, payload)
+        if copied_ids:
+            record['copied_meaning_ids'] = copied_ids
         verdict, source_bindings = bind_finding_sources(verdict, payload)
         record['finding_source_bindings'] = source_bindings
         verdict, scope_binding = bind_finding_scope(verdict, payload)

@@ -53,8 +53,12 @@ def selection_context(result, *, source_authoring=None):
     profile['report_requirements'] = requirements.model_dump(mode='json', include={
         'original_request', 'items', 'conflicts', 'interpretation_error'}) if requirements else {
             'original_request': '', 'items': [], 'conflicts': [], 'interpretation_error': ''}
+    source_data = page_sources(result, linked) if source_authoring else {}
+    if source_authoring and (located := (selected_record(result) or {}).get('review_located_sources')):
+        from .review_located_pages import extend_review_sources
+        source_data['source_pages'] = extend_review_sources(result, source_data['source_pages'], located)
     return {
-        **(page_sources(result, linked) if source_authoring else {}),
+        **source_data,
         'scope': 'Previously model-selected analysis; not exhaustive extracted-series coverage',
         'selection_capacity': min([MAX_RETAINED_FINDINGS, *analysis_limits]),
         'profile': profile,

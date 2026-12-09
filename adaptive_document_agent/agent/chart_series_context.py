@@ -26,7 +26,18 @@ def selected_rate(result, insight, primary):
                and isclose(c['value'], value, rel_tol=1e-12, abs_tol=1e-12)]
     if len(matches) != 1:
         return None
-    calc = matches[0]
+    return _rate_sentence(result, rows, matches[0])
+
+
+def available_chart_rates(result, primary):
+    """Offer only calculated rates from the exhibit's original bound observations."""
+    from adaptive_document_agent.services.presentation_evidence import calculation_catalog
+    rows = [o for o in result.observations if o.id in primary]
+    return dict(_rate_sentence(result, rows, calc) for calc in calculation_catalog(rows).values()
+                if calc['kind'] in {'cagr', 'percentage_change'} and calc['unit'] == 'percent')
+
+
+def _rate_sentence(result, rows, calc):
     first, last = calc['periods'][0], calc['periods'][-1]
     from adaptive_document_agent.services.presentation_labels import table_row_heading
     metric = table_row_heading(calc['metric'], rows, result.observations, separator=') (')
@@ -37,10 +48,10 @@ def selected_rate(result, insight, primary):
     label, display = 'percentage change', calc['display']
     # Ratios calculated on a negative base can have the opposite sign from
     # the movement of the plotted values. Keep those explicitly signed.
-    if value * change > 0:
+    if calc['value'] * change > 0:
         label = 'increase' if change > 0 else 'decrease'
         display = display.removeprefix('-')
-    return calc['id'], f"Calculated {label} in {metric} was {display} from {first} to {last}."
+    return calc['id'], f"The calculated {label} in {metric} was {display} from {first} to {last}."
 
 
 def interim_matches(result, available, displayed):
@@ -173,4 +184,18 @@ def interim_comparison(result, primary, source_rows):
         amounts.append(f'{o.period}{status}: {_source_literal(eligible[o.id],o)}')
     from adaptive_document_agent.services.presentation_labels import table_row_heading
     label=table_row_heading(rows[0].metric_original, rows, result.observations)
+    if len(pair) == 2 and getattr(result, 'document', None) and all(o.value is not None for o in pair):
+        from adaptive_document_agent.validation.flow_date_notation import _column_closing
+        pages = {p.page_number:p for p in result.document.pages}
+        cache = {}
+        ends = [_column_closing(o, int(o.period.split('M')[0]), o.period[-4:], pages, cache) for o in pair]
+        if all(ends) and ends[0][5:] == ends[1][5:]:
+            first, last = pair
+            if last.value == first.value:
+                move = 'was unchanged'
+            elif max(first.value, last.value) < 0:
+                move = 'became more negative' if last.value < first.value else 'became less negative'
+            else:
+                move = 'increased' if last.value > first.value else 'decreased'
+            label += f' {move} from {first.period} to {last.period}'
     return [o.id for o in pair], f'{label} — ' + '; '.join(amounts) + '.'

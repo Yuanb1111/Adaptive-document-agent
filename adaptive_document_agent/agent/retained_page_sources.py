@@ -228,7 +228,7 @@ _PERIOD_ASSURANCE = re.compile(
     r'\(\s*(?P<status>unaudited|audited)\s*\)', re.I)
 
 
-def _check_explicit_period_assurance(text, observations):
+def _check_explicit_period_assurance(text, observations, *, result=None):
     """Reject an adjacent label that has no matching row for the named period."""
     from adaptive_document_agent.services.calendar_claims import bound_period_dates
     by_period = {}
@@ -238,6 +238,12 @@ def _check_explicit_period_assurance(text, observations):
             by_period.setdefault(period.upper(), set()).add(observation.audited_status)
     for match in _PERIOD_ASSURANCE.finditer(text):
         period, status = match['period'].upper(), match['status'].lower()
+        from adaptive_document_agent.validation.flow_date_notation import flow_assurance_owners
+        if (owners := flow_assurance_owners(text[:match.start()], period, observations, result)) is not None:
+            if owners == {status}:
+                continue
+            raise ValueError(f'{period} has no unambiguous bound flow window explicitly marked {status}. '
+                             'Keep the source window and remove the unsupported qualifier.')
         if status not in by_period.get(period, ()):
             raise ValueError(f'{period} has no bound row explicitly marked {status}. '
                              'Keep the exact period and value and remove the unsupported qualifier.')
@@ -434,9 +440,12 @@ def bound_authored_context(result, plan):
             from .chart_publication import reader_balance, reader_copy, reader_periods
             title, message, ids, paragraphs = original
             rows = [o for o in result.observations if o.id in ids]
+            from .chart_comparison_copy import display_driver_scopes
             current, current_parts = reader_copy(message, paragraphs, decision.page.source_context,
-                rows, context['source_rows'], result=result)
+                rows, context['source_rows'], result=result, legacy_scopes=True)
             bound[decision.insight_id].append((title, current, ids, current_parts))
+            bound[decision.insight_id].append((title, current, ids,
+                display_driver_scopes(current_parts, decision.page.source_context)))
             visible, parts = reader_copy(message, paragraphs, decision.page.source_context,
                 rows, context['source_rows'])
             bound[decision.insight_id].append((title, visible, ids, parts))
@@ -666,7 +675,7 @@ def page_bindings(page, insight, primary, context, result, *, _copy_errors=None,
                 if _copy_errors is None:raise ValueError(error)
                 _copy_errors.append(error)
         try:
-            _check_explicit_period_assurance(full_copy if field=='message' else text, obs)
+            _check_explicit_period_assurance(full_copy if field=='message' else text, obs, result=result)
         except ValueError as exc:
             if _copy_errors is None:
                 raise ValueError(f'{insight.id}.{field}: {exc}') from exc

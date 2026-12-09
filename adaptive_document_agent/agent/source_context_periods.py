@@ -54,6 +54,8 @@ _REPORTING_REFERENCE=re.compile(r'\b(?:during|within|over|for)\s+(?:the\s+)?'
 _REPORTING_COMPARISON=re.compile(r'\b(?:in|during|within|over|for)\s+(?:this|the)\s+'
     r'(?P<count>[A-Za-z]+)'
     r'[\s-]+(?P<unit>months?|weeks?|days?|years?)[\s-]+comparison\b',re.I)
+_BETWEEN_PERIODS = re.compile(r'\bbetween the (?P<count>[A-Za-z]+|\d+)[ -]'
+    r'(?P<unit>month|week|day|year) periods\b', re.I)
 _LATEST_MONTHS_PERIOD=re.compile(r'\b(?:in|during|within|over|for)\s+(?:the\s+)?latest\s+'
     r'(?P<count>[A-Za-z]+)[\s-]+(?P<unit>months?)\s+period\b',re.I)
 _FISCAL_LABEL=re.compile(r'\b(?:FY|\d{1,2}M|Q[1-4]-?|[12]H-?)(?:19|20)\d{2}E?\b',re.I)
@@ -173,6 +175,10 @@ def mask_reporting_period_references(text,proof,scope,*,labels=()):
             text = adjective.sub(lambda m:'comparable ' + m['metric'] if duration(m) in paired else m[0], text)
     text=_REPORTING_COMPARISON.sub(lambda m:' ' if
         len(compared_ends.get(duration(m),()))==2 else m[0],text)
+    # Both explicitly dated windows must support this reference. Any remaining
+    # measured change or count must still pass the independent quantity guard.
+    text = _BETWEEN_PERIODS.sub(lambda m: ' ' if
+        len(compared_ends.get(duration(m), ())) == 2 else m[0], text)
     # "latest six-month period" is only a reference to an explicitly owned
     # full window when this item's exact scope selects one complete window and
     # that window is the latest matching duration stated in its own proof.

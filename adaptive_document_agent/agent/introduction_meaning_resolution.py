@@ -163,6 +163,21 @@ def apply_meaning_resolution(selection, response, findings, source, *, transport
     seen_additions = set()
     for addition in response.additions:
         if addition.part_id in seen_additions or not addition.required_meanings:
+            if addition.part_id in addition_parts and addition.part_id in additions and addition.required_meanings:
+                items = [*additions[addition.part_id], *addition.required_meanings]
+                original = normalize_quote(parts[addition.part_id]['source_text'])
+                texts = {normalize_quote(item.meaning) for item in items}
+                previous = {normalize_quote(item.meaning) for item in decisions[addition.part_id].required_meanings}
+                if (len(texts) == len(items) and '' not in texts and texts.isdisjoint(previous)
+                        and all(item.source_quote == '' or (normalize_quote(item.source_quote)
+                            and normalize_quote(item.source_quote) in original) for item in items)):
+                    # An array of additions can carry one group per finding on
+                    # the same part. Keep every distinct assertion in order.
+                    additions[addition.part_id] = items
+                    if transport_audit is not None:
+                        transport_audit.setdefault('grouped_additions', []).append(dict(
+                            part_id=addition.part_id, appended_count=len(addition.required_meanings)))
+                    continue
             raise ValueError('Meaning resolution addition must identify each affected included part at most once')
         seen_additions.add(addition.part_id)
         if addition.part_id in included_parts:
@@ -290,7 +305,7 @@ def apply_meaning_resolution(selection, response, findings, source, *, transport
 
 
 def resolve_meaning_findings(gateway, source, selection, values, verdict, review, *,
-                             cancelled=None, recurring_meaning=False):
+                             cancelled=None, recurring_meaning=False, contested_exclusion=None):
     """Correct exact current findings within the caller's bounded review budget."""
     findings = finding_inventory(verdict)
     editable_meaning_ids = sorted({finding['meaning_id'] for finding in findings
@@ -338,7 +353,8 @@ def resolve_meaning_findings(gateway, source, selection, values, verdict, review
         'addresses explicitly. Do not echo unchanged meanings in edits, or claim to remove them '
         'when adding their qualifiers to an editable assertion. An included_part finding permits only owned '
         'additions, not rewriting existing copy. If supplementing an unchanged existing assertion, '
-        'put ONLY the new assertions in additions for its exact part_id; do not return the original '
+        'put ONLY the new assertions in additions for its exact part_id. Group all additions to '
+        'that part in one ordered required_meanings list; do not return the original '
         'assertion plus new items as a replacement edit. Additions target currently included parts only. '
         'Never repeat an inclusion in additions. For an omitted_part finding, an explicit inclusion '
         'may select ONLY its exact eligible_inclusions part_id, with include=true, a substantive '
@@ -364,17 +380,45 @@ def resolve_meaning_findings(gateway, source, selection, values, verdict, review
                   'preserving necessary attribution and source limitations. '
                   'For a missing qualification, retain previously restored conditions and check all '
                   'parallel clauses in the same passage for other material limits on this assertion.')
+    packet = dict(source=source, current_meanings=meanings, findings=findings,
+                  editable_meaning_ids=editable_meaning_ids, eligible_inclusions=eligible_inclusions)
+    if contested_exclusion:
+        # The full independent reviewer explicitly reconsidered the exclusion.
+        # Only the addressed part may acquire new copy; keep the rest of the
+        # selected meaning inventory visible without retransmitting every page.
+        owner = findings[0]['part_id']
+        packet['source'] = {**source, 'parts':[p for p in source['parts'] if p['id'] == owner]}
+        packet['rejected_exclusion'] = {k:contested_exclusion[k] for k in ('finding_id', 'reason')}
+        record['rejected_exclusion'] = packet['rejected_exclusion']
+        rules += (' The independent reviewer considered the supplied exclusion rationale and still found '
+                  'this assertion necessary. Draft only a concise, source-supported addition on that specific '
+                  'part. Preserve every existing assertion. If the evidence cannot support an addition, '
+                  'say so in the disposition; publication will remain blocked.')
     try:
         def validate(response):
             bound_response = _bind_disposition_evidence(selection, response, findings, source)
             record['bound_finding_dispositions'] = bound_response.model_dump(mode='json')['finding_dispositions']
-            return apply_meaning_resolution(selection, bound_response, findings, source, transport_audit=record)
+            draft = apply_meaning_resolution(selection, bound_response, findings, source, transport_audit=record)
+            if contested_exclusion and (draft == selection or any(
+                    d.action != 'corrected' for d in bound_response.finding_dispositions)):
+                raise ValueError('The independently rejected exclusion still has no corrected source-owned addition')
+            return draft
 
-        response, draft = resolution_with_feedback(gateway, [{'role': 'system', 'content': rules},
-            untrusted_document_message(json.dumps(dict(source=source, current_meanings=meanings,
-                findings=findings, editable_meaning_ids=editable_meaning_ids,
-                eligible_inclusions=eligible_inclusions), ensure_ascii=False))],
-            IntroductionMeaningResolution, validate, record, cancelled=cancelled)
+        from .introduction_basis_clarification import shared_basis_findings, clarify_split_basis
+        if shared_basis_findings(findings):
+            response = clarify_split_basis(gateway, source, findings, meanings, record, cancelled)
+            record.update(response=response.model_dump(mode='json'), response_source_quotes_status='untrusted_diagnostic_only')
+            draft = validate(response)
+        elif (len(findings) == 1 and findings[0].get('uncertain_basis') and findings[0]['kind'] == 'meaning'
+              and findings[0]['issue_type'] == 'unsupported_assertion'):
+            from .introduction_basis_clarification import clarify_basis
+            response = clarify_basis(gateway, source, findings[0], meanings, record, cancelled)
+            record.update(response=response.model_dump(mode='json'), response_source_quotes_status='untrusted_diagnostic_only')
+            draft = validate(response)
+        else:
+            response, draft = resolution_with_feedback(gateway, [{'role': 'system', 'content': rules},
+                untrusted_document_message(json.dumps(packet, ensure_ascii=False))],
+                IntroductionMeaningResolution, validate, record, cancelled=cancelled)
     except Exception as exc:
         record.update(status='cancelled' if isinstance(exc, CancelledError) else 'failed',
                       error_type=type(exc).__name__, error=str(exc))

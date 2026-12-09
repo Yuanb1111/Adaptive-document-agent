@@ -165,7 +165,7 @@ def test_source_date_feedback_distinguishes_fiscal_years_from_exact_cited_dates(
 
 
 def test_exhibit_overflow_preserves_all_standalone_and_driver_proof():
-    refs = [f'p{i}.1' for i in range(10)]
+    refs = [f'p{i}.1' for i in range(1,11)]
     driver = dict(scope='Sales', description='Demand affected sales.', passages=refs[-2:])
     values = dict(judgment='Review demand.', qualification='Timing can vary.', passages=refs, drivers=[driver])
     exhibit = ExhibitCopy.model_validate(values)
@@ -176,10 +176,44 @@ def test_exhibit_overflow_preserves_all_standalone_and_driver_proof():
     all_nested = ExhibitCopy.model_validate({**values, 'drivers': [{**driver, 'passages': refs}]})
     assert all_nested.passages == refs[:1]
     assert all_nested.drivers[0].passages == refs
-    with pytest.raises(ValidationError, match='passages'):
-        ExhibitCopy.model_validate({**values, 'drivers': [{**driver, 'passages': refs[-1:]}]})
+    from adaptive_document_agent.agent.chart_passages import ExhibitPassages
+    dispersed = ExhibitCopy.model_validate({**values, 'drivers': [{**driver, 'passages': refs[-1:]}]})
+    catalog = ExhibitPassages([dict(page=i, text=f'Original evidence item {i}.') for i in range(1,11)])
+    with pytest.raises(ValueError, match='eight distinct'):
+        catalog.citations(dispersed.passages)
     with pytest.raises(ValidationError, match='description'):
         ExhibitCopy.model_validate({**values, 'drivers': [{**driver, 'description': ''}]})
+
+
+def test_chart_citations_join_only_selected_adjacent_source_offsets():
+    from adaptive_document_agent.agent.chart_passages import ExhibitPassages
+    chunks = ['Source segment.'] * 3 + [f'Item {i} from the original.' for i in range(3,12)]
+    text = '\r\n  \r\n'.join(chunks)
+    catalog = ExhibitPassages([dict(page=7, text=text), dict(page=8, text=text)])
+    chosen = [f'p7.{i}' for i in [1,3,4,5,6,7,8,9,11]] + ['p8.1']
+    proof = catalog.citations(chosen)
+    assert [(q.page,q.text) for q in proof] == [
+        (7,chunks[0]), (7,'\r\n  \r\n'.join(chunks[2:9])), (7,chunks[10]), (8,chunks[0])]
+    assert catalog.citations(chosen[:8]) == [catalog[k] for k in chosen[:8]]
+    with pytest.raises(ValueError, match='exact supplied'):
+        catalog.citations([*chosen,'p8.99'])
+    long_blocks = ['x'*950+str(i) for i in range(9)]
+    catalog = ExhibitPassages([dict(page=1,text='\n\n'.join(long_blocks))])
+    with pytest.raises(ValueError, match='eight distinct'):
+        catalog.citations(list(catalog))
+
+
+def test_unique_verbatim_citation_retains_original_span_without_borrowing_nearby_text():
+    from adaptive_document_agent.agent.chart_passages import ExhibitPassages
+    catalog = ExhibitPassages([
+        dict(page=2, text='Terms apply. Loss was\n  (250). Demand is seasonal. Demand is seasonal.'),
+        dict(page=9, text='Terms apply. The unit is USD.')])
+    assert catalog.citations(['Loss was (250).']) == [BriefQuote(page=2, text='Loss was\n  (250).')]
+    assert catalog.citations(['p9.1', 'Terms apply. The unit is USD.']) == [catalog['p9.1']]
+    for bad in ('Terms apply.', 'Demand is seasonal.', 'Loss was 250.', 'loss was (250).',
+                'oss was (250).', 'Loss was (250', 'Loss was (250). The unit is USD.', 'p9.99'):
+        with pytest.raises(ValueError, match='exact supplied'):
+            catalog.citations([bad])
 
 
 @pytest.mark.parametrize('invalid_source', [False, True])
@@ -265,7 +299,7 @@ def test_selected_calculation_requires_the_original_task_complete_input_series_a
     calc = next(c for c in catalog.values() if c['kind']=='percentage_change')
     case.analysis_results[0].result = calc['value']
     assert selected_rate(case, insight, primary) == (calc['id'],
-        f"Calculated increase in Revenue was {calc['display']} from {calc['periods'][0]} to {calc['periods'][-1]}.")
+        f"The calculated increase in Revenue was {calc['display']} from {calc['periods'][0]} to {calc['periods'][-1]}.")
     assert selected_rate(case, insight, set()) is None
     assert selected_rate(case, insight.model_copy(update={'kind':'reported_fact'}), primary) is None
     case.analysis_results[0].result += .01
@@ -486,7 +520,7 @@ def test_split_duration_geometry_and_stale_annual_labels():
 def test_exhibit_assurance_only_labels_periods_with_unanimous_explicit_marks():
     rows = [dict(period=p, assurance=s) for p, s in [('FY2022','audited'), ('FY2022','unknown'),
                    ('2024-09-30','unknown'), ('2024-12-31','unaudited'), ('2024-12-31','unaudited')]]
-    assert exhibit_assurance(rows) == '2024-12-31 (unaudited)'
+    assert exhibit_assurance(rows) == 'The figures for 2024-12-31 are unaudited.'
 
 
 @pytest.mark.parametrize(('clause','term','expected'), [
@@ -517,3 +551,31 @@ def test_same_named_rows_in_different_table_sections_keep_their_own_label():
     assert table_row_heading('Borrowings', [current], [current, later]) == 'Borrowings (Current)'
     assert table_row_heading('Borrowings', [later], [current, later]) == 'Borrowings (Non-current)'
     assert table_row_heading('Borrowings', [later], [later]) == 'Borrowings'
+def test_first_rejected_chart_draft_can_resume_only_against_its_exact_unapproved_packet():
+    import json
+    from types import SimpleNamespace
+    from adaptive_document_agent.agent.chart_interpretation import DRAFT_CODE, retry_draft_issue, saved_draft
+    from adaptive_document_agent.models import ValidationIssue
+
+    signature='a'*64
+    draft=dict(pages=[dict(finding='f1',judgment='Check available capacity.',qualification='Timing matters for capacity.',
+                           passages=['p1.1'])],omissions={})
+    def issue(**updates):
+        payload=dict(signature=signature,draft=draft,error='insight_x: unsupported wording',final_presentation_approval=False)
+        return ValidationIssue(code='chart_interpretation_draft_rejected',severity='warning',stage='presentation',
+                               message=json.dumps({**payload,**updates}))
+    def resume(*items):
+        return retry_draft_issue(SimpleNamespace(validation_warnings=items))
+    checkpoint=resume(issue())
+    assert checkpoint.code==DRAFT_CODE and json.loads(checkpoint.message)['final_presentation_approval'] is False
+    source=SimpleNamespace(validation_warnings=[checkpoint])
+    assert saved_draft(source,signature).pages[0].finding=='f1'
+    assert saved_draft(source,'b'*64) is None
+    assert resume(issue(signature=None)) is None and resume(issue(signature='')) is None
+    assert resume(issue(final_presentation_approval=True)) is None and resume(issue(draft={})) is None
+    assert resume(issue(error='Unknown exhibit ID')) is None
+    legacy=issue()
+    payload=json.loads(legacy.message)
+    del payload['signature']
+    legacy=legacy.model_copy(update=dict(message=json.dumps(payload)))
+    assert resume(legacy) is None and resume(checkpoint,legacy).message==checkpoint.message

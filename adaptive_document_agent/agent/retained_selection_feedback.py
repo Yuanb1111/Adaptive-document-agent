@@ -6,6 +6,27 @@ from adaptive_document_agent.models import PipelineResult, ValidationIssue
 CODE = 'retained_selection_retry_feedback'
 
 
+def publication_copy_questions(result, feedback):
+    """Carry prior objections only to current target findings with the same source context."""
+    current = {iid:list(reasons) for iid,reasons in feedback.get('earlier_page_issues', {}).items()}
+    for w in reversed(result.validation_warnings):
+        if w.code != CODE:
+            continue
+        try:
+            earlier = json.loads(w.message)
+        except (TypeError, ValueError):
+            continue
+        if (not isinstance(earlier, dict) or earlier.get('source_review') is not True
+                or not feedback.get('context_fingerprint')
+                or earlier.get('context_fingerprint') != feedback['context_fingerprint']):
+            continue
+        for iid, questions in current.items():
+            for reason in earlier.get('earlier_page_issues', {}).get(iid, []):
+                if isinstance(reason, str) and reason not in questions:
+                    questions.append(reason)
+    return current
+
+
 def feedback_fingerprint(context):
     from .retained_analysis import fingerprint
     # A regenerated provisional outline may change its title/order even when

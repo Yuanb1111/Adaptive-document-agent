@@ -41,9 +41,12 @@ class IntroductionRepairBudget:
         self.meaning_origins = {}
         self.audit_cursor = audit_cursor
         self.last_finding_origins = []
+        self.last_atomicity_origins = []
         self.last_qualification = None
         self.recurrence_repair_used = False
         self.repair_recurring_meaning = False
+        self.exclusion_repair_used = False
+        self.contested_exclusion = None
 
     def _track_revisions(self, review):
         """Follow validated edit addresses; wording and semantic judgments stay with the model."""
@@ -65,7 +68,7 @@ class IntroductionRepairBudget:
             self.meaning_origins = origins
         self.audit_cursor = len(review.plan_audits)
 
-    def allow_repair(self, values, verdict, review, *, attempt: int) -> bool:
+    def allow_repair(self, values, verdict, review, *, attempt: int, resolution=None) -> bool:
         self._track_revisions(review)
         # This is called only AFTER the independent verdict passes binding.
         # Different phrasing of a reason is not a new source-owned finding.
@@ -123,22 +126,40 @@ class IntroductionRepairBudget:
             recurrence = any(origins_now & old_origins and old != target
                 for old_key, entries in self.seen_findings.items() if old_key[2] == finding.part_id
                 for old_origins, old, _ in entries)
+        from .introduction_basis_clarification import shared_basis_findings
+        split_basis = (not self.recurrence_repair_used and len(origins_now) == 1
+            and all(set(group) == origins_now for group in finding_origins)
+            and origins_now in self.last_atomicity_origins
+            and shared_basis_findings([f.model_dump() for f in verdict.findings]))
+        self.last_atomicity_origins = [set(group) for f,group in zip(verdict.findings, finding_origins)
+                                      if f.issue_type == 'atomicity' and f.kind == 'meaning']
         self.last_finding_origins = [set(group) for group in finding_origins]
         round_number = attempt + 1
+        self.contested_exclusion = None
         if round_number >= MAX_SEMANTIC_REVIEWS:
             reason = 'semantic_review_budget_exhausted'
+        elif (repeated and not self.exclusion_repair_used and
+              (disposition := _rejected_exclusion(values, verdict, resolution))):
+            self.exclusion_repair_used = True
+            self.contested_exclusion = disposition
+            reason = 'reviewer_rejected_specific_exclusion'
         elif repeated:
             reason = 'unchanged_rejected_candidate_and_findings'
         elif round_number < BASE_SEMANTIC_REVIEWS:
             reason = 'standard_repair_budget'
         elif novel:
             reason = 'new_bound_source_findings'
+        elif split_basis:
+            reason = 'split_assertions_with_uncertain_basis'
+            self.recurrence_repair_used = True
         elif recurrence:
             reason = 'isolated_recurring_meaning'
             self.recurrence_repair_used = True
         else:
             reason = 'no_new_bound_source_findings'
-        allowed = reason in {'standard_repair_budget', 'new_bound_source_findings', 'isolated_recurring_meaning'}
+        allowed = reason in {'standard_repair_budget', 'new_bound_source_findings', 'isolated_recurring_meaning',
+                             'split_assertions_with_uncertain_basis',
+                             'reviewer_rejected_specific_exclusion'}
         self.repair_recurring_meaning = reason == 'isolated_recurring_meaning'
         if round_number >= BASE_SEMANTIC_REVIEWS or repeated:
             review.plan_audits.append({'introduction_recovery_budget': dict(
@@ -147,3 +168,21 @@ class IntroductionRepairBudget:
                 finding_origin_ids=finding_origins,
                 repair_allowed=allowed, reason=reason, semantic_approval=False)})
         return allowed
+
+
+def _rejected_exclusion(values, verdict, resolution):
+    """Match a fresh reviewer's explicit objection to an unchanged, previously excluded assertion."""
+    ref = verdict.rejected_exclusion_id
+    if (not ref or verdict.repair_scope != 'meanings' or len(verdict.findings) != 1 or not resolution
+            or resolution.get('decisions_before') != values):
+        return None
+    current = verdict.findings[0]
+    if current.kind != 'included_part' or current.issue_type != 'new_assertion':
+        return None
+    prior = next((f for f in resolution['findings'] if f['finding_id'] == ref), None)
+    if (not prior or prior['kind'] != current.kind or prior['issue_type'] != current.issue_type
+            or prior['part_id'] != current.part_id
+            or normalize_quote(prior['source_quote']) != normalize_quote(current.source_quote)):
+        return None
+    return next((d for d in resolution['finding_dispositions'] if d['finding_id'] == ref
+                 and d['action'] == 'outside_selected_scope' and d['classification'] == 'new_assertion'), None)

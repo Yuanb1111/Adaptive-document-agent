@@ -109,6 +109,43 @@ def test_binding_validator_does_not_itself_trust_unmaterialized_references():
     assert binding_errors(response(payload), payload)
 
 
+@pytest.mark.parametrize('variant', ['extra', 'missing', 'owner_exact', 'unknown', 'known_other',
+    'duplicate_text', 'wrong_ordinal', 'different_text', 'foreign_quote', 'stale'])
+def test_copied_hash_must_identify_one_verbatim_current_assertion_and_ordinal(variant):
+    from adaptive_document_agent.agent.introduction_review_context import bind_copied_meaning_ids
+    _, payload = review_context()
+    raw = response(payload)
+    f = raw.findings[0]
+    row = next(r for r in payload['current_meanings'] if r['meaning_id'] == f.meaning_id)
+    owner = 'summary_part_0123456789abcdef'
+    copied = 'summary_part_0123456789ab0cdef' if variant == 'extra' else 'summary_part_0123456789cdef'
+    for p in payload['source']['parts']:
+        if p['id'] == f.part_id: p['id'] = owner
+    for d in payload['decisions']:
+        if d['part_id'] == f.part_id: d['part_id'] = owner
+    ordinal = f.meaning_id.rpartition(':')[2]
+    row.update(part_id=owner, meaning_id=f'{owner}:{ordinal}')
+    f.part_id = owner if variant == 'owner_exact' else copied
+    f.meaning_id = f'{copied}:{ordinal}'
+    if variant == 'unknown': f.part_id = 'unrelated'
+    if variant == 'known_other': payload['source']['parts'].append(dict(id=copied,source_text='Unrelated.'))
+    if variant == 'duplicate_text': payload['current_meanings'].append({**row,'part_id':'other'})
+    if variant == 'wrong_ordinal': f.meaning_id = f'{copied}:meaning-99'
+    if variant == 'different_text': f.current_meaning += ' Different.'
+    if variant == 'foreign_quote': f.source_quote = 'No source contains these words.'
+    if variant == 'stale': raw.selection_digest = 'stale'
+    snapshot = raw.model_dump()
+    bound, audit = bind_copied_meaning_ids(raw, payload)
+    assert raw.model_dump() == snapshot and not bound.accepted
+    if variant in {'extra','missing','owner_exact'}:
+        assert len(audit) == 1 and not audit[0]['semantic_approval']
+        assert (bound.findings[0].part_id, bound.findings[0].meaning_id) == (owner, row['meaning_id'])
+        complete, _ = bind_finding_sources(bound, payload)
+        assert not binding_errors(complete, payload)
+    else:
+        assert not audit and bound.model_dump() == snapshot
+
+
 def test_complete_source_survives_serialization_without_the_old_quote_length_cap():
     _, payload = review_context()
     text = 'Complete source evidence with necessary qualifications.\n' * 400

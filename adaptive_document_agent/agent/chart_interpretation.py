@@ -10,7 +10,7 @@ from adaptive_document_agent.services.llm.exceptions import LLMStructuredOutputE
 from .chart_planner import ChartPlanner
 from .chart_decision_context import ChartDrivers, SourceDriver, bind_source_drivers
 from .prompting import untrusted_document_message
-from .retained_literal_proof_references import literal_proof_catalog
+from .chart_passages import ExhibitPassages, MAX_EXHIBIT_PASSAGES, proof_aliases
 
 
 DRAFT_CODE = 'presentation_chart_interpretation_draft'
@@ -22,14 +22,19 @@ def retry_draft_issue(previous):
     for issue in previous.validation_warnings:
         if issue.code == DRAFT_CODE:
             draft = issue
-        elif draft is not None and issue.code == 'chart_interpretation_draft_rejected':
+        elif issue.code == 'chart_interpretation_draft_rejected':
             try:
-                earlier = json.loads(draft.message)
                 correction = json.loads(issue.message)
-                if correction.get('error','').startswith('insight_'):
-                    replacement = InterpretedExhibits.model_validate(correction['draft'])
-                    earlier.update(draft=replacement.model_dump(), final_presentation_approval=False)
-                    draft = draft.model_copy(update={'message': json.dumps(earlier, ensure_ascii=False)})
+                if not correction.get('error','').startswith('insight_') or correction.get('final_presentation_approval') is not False:
+                    continue
+                # Old diagnostics had no source signature and need a preceding checkpoint.
+                signature = (correction['signature'] if 'signature' in correction
+                             else json.loads(draft.message)['signature'] if draft is not None else None)
+                if not isinstance(signature, str) or not re.fullmatch('[0-9a-f]{64}',signature):
+                    continue
+                replacement = InterpretedExhibits.model_validate(correction['draft'])
+                record = dict(signature=signature, draft=replacement.model_dump(), final_presentation_approval=False)
+                draft = issue.model_copy(update=dict(code=DRAFT_CODE,severity='info',message=json.dumps(record,ensure_ascii=False)))
             except (KeyError, TypeError, ValueError):
                 continue
     return draft
@@ -48,23 +53,13 @@ def saved_draft(result, signature):
     return None
 
 
-def proof_aliases(passages):
-    counts = {}
-    aliases = {}
-    for quote in passages.values():
-        counts[quote.page] = counts.get(quote.page, 0) + 1
-        aliases[f'p{quote.page}.{counts[quote.page]}'] = quote
-    return aliases
-
-
-MAX_EXHIBIT_PASSAGES = 8
-
-
 class ExhibitCopy(BaseModel):
     model_config = ConfigDict(extra='forbid')
     judgment: str = Field(min_length=10, max_length=600)
     qualification: str = Field(min_length=10, max_length=870)
-    passages: list[str] = Field(min_length=1, max_length=MAX_EXHIBIT_PASSAGES)
+    passages: list[str] = Field(min_length=1, max_length=16, description=
+        'Return only keys from original_passages (for example p12.3), never the passage text. '
+        'Choose evidence fitting eight quotations. Adjacent fragments can share one quotation.')
     drivers: ChartDrivers = Field(default_factory=list, max_length=4,
         description='Concise source-attributed explanations with their original scope and passage IDs.')
 
@@ -189,14 +184,21 @@ def _raw_rows(result, ids):
             for o in result.observations if o.id in ids]
 
 
-def exhibit_assurance(rows):
+def exhibit_assurance(rows, *, legacy=False):
     by_period = {}
     for row in rows:
         if row['period']:
             by_period.setdefault(row['period'], set()).add(row['assurance'])
-    labels = [f'{period} ({next(iter(statuses))})' for period, statuses in by_period.items()
+    marked = [(period, next(iter(statuses))) for period, statuses in by_period.items()
               if len(statuses) == 1 and statuses <= {'audited', 'unaudited'}]
-    return ', '.join(labels)
+    if legacy:
+        return ', '.join(f'{period} ({status})' for period,status in marked)
+    groups = {}
+    for period,status in marked:
+        groups.setdefault(status, []).append(period)
+    def periods(values):
+        return ', '.join(values[:-1])+' and '+values[-1] if len(values)>1 else values[0]
+    return ' '.join(f'The figures for {periods(values)} are {status}.' for status,values in groups.items())
 
 
 def revise_chart_pages(gateway, result, context, selection, linked, issues):
@@ -207,7 +209,7 @@ def revise_chart_pages(gateway, result, context, selection, linked, issues):
                                          expanded_source_page)
     from .report_requirements import instruction_messages
     from .retained_page_sources import AuthoredPageErrors, RetainedPage, validate_authored_pages
-    source = proof_aliases(literal_proof_catalog(context['source_pages'])[0])
+    source = ExhibitPassages(context['source_pages'])
     decisions = {d.insight_id:d for d in selection.decisions if d.page}
     if not issues.keys() <= decisions.keys():
         raise ValueError('Final chart review names an unavailable page.')
@@ -329,11 +331,15 @@ def revise_chart_pages(gateway, result, context, selection, linked, issues):
                 continue
             else:
                 item = prior_copy[ref]
-                if re.search(r'\d', item['judgment']+' '+item['qualification']) or any(k not in source for k in item['passages']):
-                    problems[ref] = 'Leave numerical facts to the exhibit and use original passage IDs.'
+                if re.search(r'\d', item['judgment']+' '+item['qualification']):
+                    problems[ref] = 'Leave numerical facts to the exhibit.'
                     continue
                 narrative = item['judgment'] + ' ' + item['qualification']
-                proofs = [source[k] for k in dict.fromkeys(item['passages'])]
+                try:
+                    proofs = source.citations(item['passages'])
+                except ValueError as exc:
+                    problems[ref] = str(exc)
+                    continue
             original = decisions[iid].page
             extra, caption, assurance = displays[ref]
             available, published = counterpoints[ref]
@@ -427,8 +433,7 @@ def chart_interpretation_selection(gateway, result, context, exhibits):
     from .retained_page_sources import AuthoredPageErrors, validate_authored_pages
     from .report_requirements import instruction_messages
     entries = {f'f{n}': f for n, f in enumerate(context['findings'], 1)}
-    source, _ = literal_proof_catalog(context['source_pages'])
-    source = proof_aliases(source)
+    source = ExhibitPassages(context['source_pages'])
     source_wire = {k: q.text for k, q in source.items()}
     catalog = {}
     disputed = disputed_period_rows(result)
@@ -478,7 +483,9 @@ def chart_interpretation_selection(gateway, result, context, exhibits):
         'and order are already fixed. Keep the judgment and qualification brief and prospective. Put '
         'material historical explanations in drivers, which will be printed with their scope and sources. '
         'For each, use the literal source discussion period or a bound row period, and a description '
-        'starting with a reporting verb. Preserve primary and additional causes, reconciliation basis, '
+        'starting with a reporting verb. Check which measure the original sentence actually explains. '
+        'Keep causes attached to that measure and its period, including when neighboring statements '
+        'report similar changes in different measures. Preserve primary and additional causes, reconciliation basis, '
         'offsets, exceptions and material remaining concentration. Keep a management characterization '
         'distinct from the plotted result. For a historical comparison repeat the measure and both '
         'exact periods in its clause. If the original comparison names years, use those years. '
@@ -563,16 +570,15 @@ def chart_interpretation_selection(gateway, result, context, exhibits):
                 order = []
                 raise ValueError(f'Choose at least {minimum} distinct available native exhibits. Avoid duplicate series.')
             local_issues = {}
-            drivers = {}
+            drivers, proofs = {}, {}
             originals = {p['page']:p['text'] for p in context['source_pages']}
             for ref, item in selected.items():
                 problems = []
                 try:
+                    proofs[ref] = source.citations(item.passages)
                     drivers[ref] = bind_source_drivers(item.drivers, source, pages=originals)
                 except ValueError as exc:
                     problems.append(str(exc))
-                if any(k not in source for k in item.passages):
-                    problems.append('Use only the exact supplied original passage IDs.')
                 if re.search(r'\d', item.judgment + ' ' + item.qualification):
                     problems.append('Leave numeric facts and dates to the exhibit.')
                 if problems:
@@ -606,7 +612,7 @@ def chart_interpretation_selection(gateway, result, context, exhibits):
                     page=dict(title=title, message=message,
                               companion_ids=companions,
                               source_context=drivers[ref],
-                              context_evidence=[source[k].model_dump() for k in dict.fromkeys(item.passages)])))
+                              context_evidence=proofs[ref])))
             selection = SourceAuthoredAnalysisSelection(decisions=decisions, ordered_insight_ids=ids)
             _validate_selection(selection, context)
             try:
@@ -660,7 +666,7 @@ def chart_interpretation_selection(gateway, result, context, exhibits):
         except ValueError as exc:
             last_error = str(exc)
             result.validation_warnings.append(ValidationIssue(code='chart_interpretation_draft_rejected',
-                stage='presentation', severity='warning', message=json.dumps(dict(attempt=attempt + 1,
+                stage='presentation', severity='warning', message=json.dumps(dict(attempt=attempt + 1, signature=signature,
                     draft=authored.model_dump(), error=last_error, final_presentation_approval=False),ensure_ascii=False)))
             if attempt >= 3:
                 break

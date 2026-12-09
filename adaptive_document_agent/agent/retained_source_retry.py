@@ -10,7 +10,7 @@ from .retained_analysis import (
 
 
 def repair_retained_source_copy(gateway, result, previous=None, *, driver_wording_only=False):
-    from .retained_selection_feedback import retain_selection_feedback
+    from .retained_selection_feedback import retain_selection_feedback, publication_copy_questions
     from .retained_page_sources import (
         writer_context, source_row_assurance, validate_authored_pages, AuthoredPageErrors,
         page_bindings, context_evidence_pages,authored_message,
@@ -21,7 +21,7 @@ def repair_retained_source_copy(gateway, result, previous=None, *, driver_wordin
     if issue is None:
         raise ValueError('The retained source correction has no bound reviewer feedback.')
     feedback = json.loads(issue.message)
-    issues = feedback.get('earlier_page_issues', {})
+    issues = publication_copy_questions(previous if previous is not None else result, feedback)
     if not issues:
         raise ValueError('The source correction must identify rejected retained pages.')
     context = selection_context(result, source_authoring=True)
@@ -68,9 +68,15 @@ def repair_retained_source_copy(gateway, result, previous=None, *, driver_wordin
         # The attempt diagnostic remains in feedback. It is not a new
         # source objection against every page on a resumed writer request.
         previous_contract = 'Original-page review failed'
+    calculation_bindings = {}
     if driver_wording_only:
         from .chart_driver_wording import revise_driver_wording
-        revised = revise_driver_wording(gateway, result, selection, issues)
+        from .review_located_pages import review_page_numbers, keep_used_review_pages
+        located = {iid: review_page_numbers(result, feedback['earlier_page_issues'].get(iid, [])) for iid in issues}
+        revised = revise_driver_wording(gateway, result, selection, issues,
+                                      primary_by_insight={iid:linked[iid][1] for iid in issues},
+                                      calculation_bindings=calculation_bindings, review_pages=located)
+        keep_used_review_pages(result, context, record, revised, located)
     elif record.get('chart_interpretation'):
         from .chart_interpretation import revise_chart_pages
         revised = revise_chart_pages(gateway, result, context, selection, linked, issues)
@@ -141,9 +147,11 @@ def repair_retained_source_copy(gateway, result, previous=None, *, driver_wordin
         if record.get('chart_interpretation'):
             from .chart_publication import distinct_table_rows, reader_copy
             original_observations=[by_id[k] for k in slide.observation_ids]
+            from .chart_comparison_copy import display_driver_scopes
             current_main,current_parts=reader_copy(old[0],old[1],original_drivers[iid],
-                original_observations,context['source_rows'],result=result)
+                original_observations,context['source_rows'],result=result,legacy_scopes=True)
             acceptable.append([current_main,*current_parts])
+            acceptable.append([current_main,*display_driver_scopes(current_parts,original_drivers[iid])])
             prior_main,prior_parts=reader_copy(old[0],old[1],original_drivers[iid],original_observations,context['source_rows'])
             acceptable.append([prior_main,*prior_parts])
             from adaptive_document_agent.validation.flow_date_notation import expand_bound_flow_captions
@@ -167,6 +175,9 @@ def repair_retained_source_copy(gateway, result, previous=None, *, driver_wordin
             rate = selected_rate(result, insight, primary)
             if rate and (rate[1] in copy or rate[1] in page.message) and rate[0] not in slide.calculation_ids:
                 slide.calculation_ids.append(rate[0])
+            slide.calculation_ids = list(dict.fromkeys([*slide.calculation_ids,*calculation_bindings.get(iid, [])]))
+            if len(slide.calculation_ids) > 12:
+                raise ValueError('Retained finding exceeds complete calculation capacity')
         slide.bullets = [copy,*reported,*slide.bullets[owned_count:]]
         slide.observation_ids = sorted(ids)
         slide.bullet_observation_ids = [sorted(ids),*[[] for _ in reported],

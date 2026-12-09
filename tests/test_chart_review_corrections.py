@@ -207,6 +207,31 @@ def test_claim_without_a_repair_span_returns_its_business_error(monkeypatch, cod
     assert not spans
 
 
+@pytest.mark.parametrize('ids,valid', [(['calculated-1'], True), (['foreign'], False),
+                                        (['calculated-1','calculated-1'], False)])
+def test_focused_chart_repair_can_append_only_a_menu_calculation(monkeypatch, ids, valid):
+    from adaptive_document_agent.agent import chart_driver_wording as wording
+    from adaptive_document_agent.agent.retained_analysis import RetainedPage
+    monkeypatch.setattr(wording, 'instruction_messages', lambda _: [])
+    driver = QualifiedSourceCopy(scope='Costs', description='reports stable costs.',
+                                 quote=BriefQuote(page=1,text='Costs remained stable.'))
+    page = RetainedPage.model_construct(title='Costs', message='Analyze the cost growth.',
+                                        source_context=[driver])
+    class Gateway:
+        def generate_structured(self, messages, schema, **kwargs):
+            return schema(edits=[], calculation_ids=ids)
+    rate = 'Calculated CAGR for costs was 10.0% from FY2020 to FY2022.'
+    def run():
+        return wording._revise_page(Gateway(), SimpleNamespace(profile=None,document=SimpleNamespace(pages=[])),
+                                    page, 'Explain the compound change.', {'calculated-1': rate})
+    if valid:
+        edited = run()
+        assert edited.message == page.message + ' ' + rate and edited.source_context == [driver]
+    else:
+        with pytest.raises(ValueError, match='distinct unpublished calculated rates'):
+            run()
+
+
 @pytest.mark.parametrize('phrase, valid', [('mainly reflects', True), ('separate expense', False)])
 def test_wording_revision_is_bound_to_the_same_drivers_original_quote(monkeypatch, phrase, valid):
     from adaptive_document_agent.agent import chart_driver_wording as wording

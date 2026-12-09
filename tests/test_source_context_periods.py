@@ -558,3 +558,29 @@ def test_cited_duration_can_be_named_with_a_definite_article():
     assert not mask_source_periods('the nine months ended September 30, 2024', proof).strip()
     assert 'six months' in mask_source_periods('the six months ended September 30, 2024', proof)
     assert 'nine months' in mask_source_periods('the nine months ended September 30, 2023', proof)
+
+
+@pytest.mark.parametrize('scope_end,description,accepted', [
+    ('Five months ended May 31, 2025', 'between the five-month periods', True),
+    ('Five months ended May 31, 2025', 'between the 5-month periods', True),
+    ('Five months ended May 31, 2025', 'between the four-month periods', False),
+    ('Five months ended May 31, 2025', 'between the five-week periods', False),
+    ('Five months ended May 30, 2025', 'between the five-month periods', False),
+    ('May 31, 2025', 'between the five-month periods', False),
+    ('Five months ended May 31, 2024', 'between the five-month periods', False),
+    ('Five months ended May 31, 2025', 'between the five-month periods by 3%', False),
+    ('Five months ended May 31, 2025', 'between the five-month payment deadlines', False),
+])
+def test_plural_period_comparison_requires_both_owned_windows(scope_end, description, accepted):
+    from adaptive_document_agent.agent.reported_source_context import reported_source_components, qualified_source_statement
+    left, right = 'Five months ended May 31, 2024', 'Five months ended May 31, 2025'
+    proof = BriefQuote(page=5, text=f'{left} and {right}. The source reports a change in gross profit.')
+    item = QualifiedSourceCopy(scope=f'{left} to {scope_end}',
+        description=f'Reports that gross profit changed {description}.', quote=proof)
+    statement = qualified_source_statement(item)
+    # Reader copy uses the canonical bound calendar dates before quantity checks.
+    from adaptive_document_agent.services.calendar_claims import bound_period_dates
+    periods = ['2024-05-31', '2025-05-31']
+    text = 'Examine profitability. ' + bound_period_dates(statement, periods)
+    _, parts = reported_source_components(text, [proof], declared=[item], periods=periods)
+    assert bool(parts) is accepted

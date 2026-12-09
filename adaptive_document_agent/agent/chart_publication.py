@@ -133,8 +133,8 @@ def complete_attribution(text):
                   '; the source ', text)
 
 
-def reader_copy(message, paragraphs, drivers, observations, source_rows, *, result=None):
-    from .chart_comparison_copy import reader_comparisons
+def reader_copy(message, paragraphs, drivers, observations, source_rows, *, result=None, legacy_scopes=False):
+    from .chart_comparison_copy import reader_comparisons, display_driver_scopes
     from adaptive_document_agent.validation.flow_date_notation import expand_bound_flow_captions
     message=reader_balance(reader_periods(message,drivers),observations,source_rows)
     message=expand_bound_flow_captions(message,observations,result)
@@ -142,7 +142,8 @@ def reader_copy(message, paragraphs, drivers, observations, source_rows, *, resu
     displayed = reader_driver_windows(parts, drivers, observations, result)
     # Calls without a result reconstruct the exact earlier publication in
     # order to check existing plan bindings. Only current copy gets new scope wording.
-    return message, [reader_comparisons(part, named_periods=result is not None) for part in displayed]
+    parts = [reader_comparisons(part, named_periods=result is not None) for part in displayed]
+    return message, display_driver_scopes(parts, drivers) if result is not None and not legacy_scopes else parts
 
 
 def distinct_table_rows(observations):

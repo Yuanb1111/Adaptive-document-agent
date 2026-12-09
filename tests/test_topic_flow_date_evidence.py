@@ -16,6 +16,41 @@ def test_caption_expansion_uses_only_the_source_cells_verified_closing():
     assert expand_bound_flow_captions(literal, rows, result).startswith('Fees — 9M2023 (unaudited):')
 
 
+def test_explicit_assurance_stays_with_its_verified_flow_window_and_column():
+    from adaptive_document_agent.agent.retained_page_sources import _check_explicit_period_assurance as check
+    result, rows, _ = case()
+    rows[0].audited_status = 'unaudited'
+    text = 'For the nine months ended 2023-11-15 (unaudited), the source reports activity.'
+    check(text, rows, result=result)
+    for other in (text.replace('nine', 'six'), text.replace('11-15', '11-16'),
+                  text.replace('unaudited','audited'), text.replace('2023','2024'),
+                  text.replace('nine months ended ', 'date ')):
+        with pytest.raises(ValueError):
+            check(other, rows, result=result)
+    mixed = [*rows, rows[0].model_copy(update={'audited_status':'unknown'})]
+    with pytest.raises(ValueError):
+        check(text, mixed, result=result)
+    rows[0].evidence[0].table_id = 'unrelated'
+    with pytest.raises(ValueError):
+        check(text, rows, result=result)
+
+
+def test_interim_caption_states_signed_direction_only_for_two_verified_closings():
+    from adaptive_document_agent.agent.chart_series_context import interim_comparison
+    result, rows, _ = case()
+    for row, value in zip(rows, [-12.,-45.]):
+        row.value = value
+    annual = rows[0].model_copy(update={'id':'annual','period':'FY2023'})
+    result.observations = [annual,*rows]
+    source = [dict(id=o.id,amount_literal=str(o.value)) for o in rows]
+    ids, sentence = interim_comparison(result, {annual.id}, source)
+    assert ids == [o.id for o in rows] and 'became more negative from 9M2023 to 9M2024' in sentence
+    assert '-12.0' in sentence and '-45.0' in sentence
+    rows[1].evidence[0].table_id = 'unrelated'
+    _, unbound = interim_comparison(result, {annual.id}, source)
+    assert 'became more negative' not in unbound
+
+
 def test_both_comparison_endpoints_require_matching_cell_geometry():
     from adaptive_document_agent.validation.flow_date_notation import expand_bound_flow_captions, normalize_bound_comparisons
     result, rows, _ = case()

@@ -1466,6 +1466,14 @@ _ALL_DIRECTIONAL_WORDS: list[str] = [
 _ALL_DIRECTIONAL_WORDS.sort(key=lambda w: -len(w))
 
 
+def _metric_alias_pattern(alias: str) -> str:
+    # A trailing percent sign is part of the original measure name. A word
+    # boundary after it misses the label before whitespace and punctuation,
+    # leaving the shorter amount label to claim the percentage's predicate.
+    suffix = r'(?![\w%])' if alias.endswith('%') else r'\b'
+    return r'\b' + re.escape(alias) + suffix
+
+
 def associate_clause_directions(
     clause: str,
     metric_aliases_map: dict[str, list[str]],
@@ -1560,7 +1568,7 @@ def _associate_clause_direction_spans(
     occupied = [False] * len(clause)
     metric_spans: list[tuple[int, int, str]] = []
     for _, alias, m_name in all_alias_pairs:
-        pattern = r"\b" + re.escape(alias.casefold()) + r"\b"
+        pattern = _metric_alias_pattern(alias.casefold())
         for m in re.finditer(pattern, clause_lower):
             s, e = m.start(), m.end()
             if not any(occupied[s:e]):
@@ -1923,7 +1931,7 @@ class ClaimValidator:
                         continue
                     assocs = ratio_assocs
                 metric_spans = [m.span() for aliases in metric_aliases_map.values() for alias in aliases
-                                for m in re.finditer(r"\b" + re.escape(alias) + r"\b", clause, re.I)]
+                                for m in re.finditer(_metric_alias_pattern(alias), clause, re.I)]
                 for metric, word, start, end in assocs:
                     shared_predicates[(comp_type, bullet_idx, clause_offset + start,
                                        clause_offset + end)].add(metric)
@@ -2263,7 +2271,7 @@ class ClaimValidator:
                         trend_state = info["trend_state"]
 
                         label_spans = [m.span() for aliases in metric_aliases_map.values() for alias in aliases
-                                       for m in re.finditer(r"\b" + re.escape(alias) + r"\b", clause, re.IGNORECASE)]
+                                       for m in re.finditer(_metric_alias_pattern(alias), clause, re.IGNORECASE)]
                         local_start = max((end for start, end in label_spans if end <= direction_start), default=0)
                         local_end = min((start for start, end in label_spans if start >= direction_end), default=len(clause))
                         local_copy = clause[local_start:local_end]

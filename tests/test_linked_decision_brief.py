@@ -3,6 +3,76 @@ import pytest
 from adaptive_document_agent.agent.linked_decision_brief import DecisionDraft, _bind
 
 
+@pytest.mark.parametrize('fault', ['fits', 'overflow', 'missing', 'foreign'])
+def test_oversized_decision_rewrites_both_sentences_within_the_existing_retry(fault):
+    import json
+    from adaptive_document_agent.agent.brief_decision_compression import fit_decisions
+    from adaptive_document_agent.agent.linked_decision_brief import ProposedPoint
+    from tests.test_compact_summary_v111 import fixture
+    result, _, _ = fixture(2)
+    page = result.document.pages[0]
+    lead = 'The delivery forecast depends on training.'
+    condition = 'In 2024, staff needed training before scheduling.'
+    foreign = 'Training covers 24 staff.'
+    page.text = lead + ' ' + condition + '\n' + foreign
+    blocks = {'a':dict(page=page.page_number, text=lead + ' ' + condition),
+              'b':dict(page=page.page_number, text=foreign)}
+    patch = ProposedPoint(heading='Schedule', judgment=lead * 14, exhibit_ids=['delivery'], source_block_ids=['a'])
+    sibling = ProposedPoint(heading='Training', judgment=foreign * 20, exhibit_ids=['training'], source_block_ids=['b'])
+    oversized = ['x' * 624, 'y' * 516]
+    calls = []
+
+    class Client:
+        def generate_structured(self, messages, schema, **kwargs):
+            packet = json.loads(messages[-1]['content'].split('\n', 1)[1].rsplit('\n', 1)[0])
+            calls.append(packet)
+            if len(calls) == 1:
+                return schema(point_0=oversized, point_1=[foreign])
+            assert list(packet) == ['point_0']
+            point = packet['point_0']
+            assert point['oversized_lengths'] == [624, 516] and 'rejected' not in point
+            assert point['source'] == {'a':blocks['a']} and point['draft'] == patch.judgment
+            assert point['prior_review_questions'] == [['Check timing.']]
+            assert point['issue'] == ['Explain the condition.']
+            value = {'fits':condition, 'overflow':'z' * (475 - len(lead)),
+                     'missing':' ', 'foreign':foreign}[fault]
+            return schema(point_0=[dict(judgment=lead, qualification=value)])
+
+    args = Client(), result, {0:patch, 1:sibling}, {0:['Explain the condition.'], 1:[]}, blocks
+    if fault == 'fits':
+        amended = fit_decisions(*args, prior_review_questions={0:[['Check timing.']]})
+        assert amended[0] == patch.model_copy(update={'judgment':lead + ' ' + condition})
+        assert amended[1].judgment == foreign
+    else:
+        with pytest.raises(ValueError, match='No complete condensed decision'):
+            fit_decisions(*args, prior_review_questions={0:[['Check timing.']]})
+    assert len(calls) == 2
+    audit = json.loads(result.validation_warnings[0].message)
+    assert [row['text'] for row in audit['rejected']] == oversized
+    assert audit['semantic_approval'] is False
+
+
+@pytest.mark.parametrize('selected,second,valid', [('basis_1','',True), ('basis_2','b',True),
+                                                  ('basis_3','',False), ('basis_1','missing',False)])
+def test_chart_basis_revision_can_only_use_observations_actually_plotted(selected, second, valid):
+    from adaptive_document_agent.agent.brief_plotted_basis import PlottedDecision,plotted_bases
+    exhibits={'a':{'rows':[dict(measure='Bookings',plotted=True),dict(measure='Bookings',plotted=True),
+                           dict(measure='Forecast',plotted=False)]},'b':{'rows':[dict(measure='Costs',plotted=True)]}}
+    choices=plotted_bases(exhibits)
+    assert list(choices.values()) == [dict(exhibit_id='a',measure='Bookings'),dict(exhibit_id='b',measure='Costs')]
+    draft=PlottedDecision(basis_id=selected,heading='Assess the trend',predicate='warrant a closer look',
+                          qualification='The forecast remains conditional.',supporting_exhibit_id=second,
+                          source_block_ids=['p1_b1'])
+    if not valid:
+        with pytest.raises(ValueError):
+            draft.proposal(choices,exhibits)
+    else:
+        point=draft.proposal(choices,exhibits)
+        assert point.exhibit_ids == [choices[selected]['exhibit_id']]
+        assert point.judgment == choices[selected]['measure']+' warrant a closer look. The forecast remains conditional.'
+        assert point.source_block_ids==['p1_b1']
+
+
 @pytest.mark.parametrize('fault', ['short_year', 'foreign', 'all_invalid'])
 def test_condensing_decisions_validates_each_alternative_with_its_own_passages(fault):
     import json

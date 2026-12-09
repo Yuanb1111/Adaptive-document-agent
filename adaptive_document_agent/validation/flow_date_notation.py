@@ -56,6 +56,24 @@ _FLOW_PAIR = re.compile(r'\bfrom (?P<kind>FY|(?:1[0-2]|[1-9])M)(?P<first>' + _YE
                         + r') to (?P=kind)(?P<last>' + _YEAR + r')(?![\w-])')
 
 
+def flow_assurance_owners(prefix, closing, observations, result):
+    """Identify a spelled flow window only through the original, aligned table cells."""
+    match = re.search(r'\b(?:(?P<count>' + '|'.join(MONTH_COUNTS) +
+                      r'|1[0-2]|[1-9]) months?|(?P<year>year)) ended\s+$', prefix, re.I)
+    if not match or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', closing):
+        return None
+    months = 'FY' if match['year'] else month_count(match['count'].lower())
+    label = ('FY' if months == 'FY' else f'{months}M') + closing[:4]
+    rows = [o for o in observations if o.period == label]
+    if result is None or not rows:
+        return set()
+    pages = {p.page_number:p for p in result.document.pages}
+    cache = {}
+    if any(_column_closing(o, months, closing[:4], pages, cache) != closing for o in rows):
+        return set()
+    return {o.audited_status for o in rows}
+
+
 def expand_bound_flow_captions(text, members, result):
     """Spell out a caption's reporting window only when its original table fixes the closing date."""
     if result is None or not (_CAPTION_PERIOD.search(text) or _FLOW_PAIR.search(text)):

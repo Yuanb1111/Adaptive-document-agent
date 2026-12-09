@@ -32,6 +32,30 @@ def fixture():
     return reading, source, selection, findings, response
 
 
+@pytest.mark.parametrize('fault', [None, 'duplicate', 'wrong_proof', 'protected', 'foreign_owner'])
+def test_multiple_groups_preserve_all_distinct_additions_to_the_same_reviewed_part(fault):
+    _, source, selection, findings, response = fixture()
+    extras = response.edits[0].required_meanings[1:]
+    response.edits = []
+    response.additions = [MeaningResolutionAddition(part_id='part-0', required_meanings=[m]) for m in extras]
+    second = response.additions[1]
+    if fault == 'duplicate': second.required_meanings = [extras[0]]
+    if fault == 'wrong_proof': second.required_meanings[0].source_quote = 'A foreign passage.'
+    if fault == 'protected': second.required_meanings = selection.decisions[0].required_meanings[:1]
+    if fault == 'foreign_owner': second.part_id = 'part-1'
+    snapshot = deepcopy((response,selection))
+    audit = {}
+    if fault:
+        with pytest.raises(ValueError):
+            apply_meaning_resolution(selection, response, findings, source, transport_audit=audit)
+    else:
+        outcome = apply_meaning_resolution(selection, response, findings, source, transport_audit=audit)
+        assert outcome.decisions[0].required_meanings == [*selection.decisions[0].required_meanings,*extras]
+        assert outcome.decisions[1:] == selection.decisions[1:]
+        assert audit['grouped_additions'] == [dict(part_id='part-0',appended_count=1)]
+    assert (response,selection) == snapshot
+
+
 @pytest.mark.parametrize('original_quote', [False, True])
 def test_append_transport_equals_explicit_addition_and_preserves_every_original(original_quote):
     _, source, selection, findings, response = fixture()

@@ -102,7 +102,7 @@ class SourceDriver(BaseModel):
 
 def _partition_driver_copy(drivers):
     from .reported_source_context import split_chart_driver_sentences
-    if not isinstance(drivers, list) or len(drivers) > 4:
+    if not isinstance(drivers, list) or len(drivers) > 8:
         return drivers
     expanded = []
     for driver in drivers:
@@ -114,7 +114,7 @@ def _partition_driver_copy(drivers):
         if not chunks:
             return drivers
         expanded.extend({**driver, 'description': chunk} for chunk in chunks)
-    return expanded if len(expanded) <= 4 else drivers
+    return expanded if len(expanded) <= 8 else drivers
 
 
 ChartDrivers = Annotated[list[SourceDriver], BeforeValidator(_partition_driver_copy)]
@@ -125,7 +125,7 @@ class ChartDecisionContext(BaseModel):
     heading: str | None = Field(default=None, min_length=1, max_length=150,
         description='A corrected, neutral measure and scope label if the reviewer objects to the heading. Otherwise null.')
     decision: str = Field(min_length=10, max_length=450)
-    drivers: ChartDrivers = Field(min_length=1, max_length=4)
+    drivers: ChartDrivers = Field(min_length=1, max_length=8)
     counterpoint_rows: list[str] = Field(default_factory=list, max_length=8,
         description='Exact eligible row IDs needed to display material numeric counterevidence.')
 
@@ -179,8 +179,9 @@ def edit_chart_context(gateway, problems, catalog, by_ref, earlier, source, requ
         'in a sourced driver. Put the historical explanation, '
         'contrary evidence and limitations in drivers. Each driver has a scope (a source period label or '
         'the actual topic or population in the quoted source) and a qualitative description beginning with '
-        'a reporting verb such as "attributes" or "describes". The application supplies "For [scope], the '
-        'source [description]". Select the exact supporting passage IDs for every driver; the application '
+        'a reporting verb such as "attributes" or "describes". The application displays the scope and '
+        'supplies the source attribution. Keep period phrases grammatical, joining complete windows with '
+        '"and". Select the exact supporting passage IDs for every driver; the application '
         'binds the literal originals. For dates taken from a table, cite its period headings and year '
         'row along with the value row. Copy IDs only from this finding’s own supplied passages. '
         'If the existing heading misidentifies the displayed subject, give a neutral heading naming the '
@@ -208,15 +209,18 @@ def edit_chart_context(gateway, problems, catalog, by_ref, earlier, source, requ
         'per-column labels stand. An unmarked column has no confirmed assurance. Preserve a material '
         'assurance caveat about a different source or period that the display does not cover. On a '
         'local validation retry, edit the rejected declarations and keep the other valid drivers. '
-        'Compare the reviewer’s prior concerns with the current displayed table, driver text and labels. '
+        'The first review question for each chart is current. Later entries are earlier questions '
+        'about the same finding, not evidence. Compare them with the current displayed table, '
+        'driver text, labels and original passages so a new change preserves supported earlier fixes. '
         'If formatting already corrects the objection, keep the existing analytical meaning. In each '
         'historical directional clause repeat the exact measure and both endpoints, including after “then”. '
         'Keep materially different populations and timeframes distinct. Preserve source weighting and '
         'attribution in separate clauses: do not place additional factors under a primary cause, or an '
         'offset under an adverse factor. Keep already supported descriptions verbatim when addressing '
         'an objection about another driver. Check the complete sentence following each causal list. '
-        'Aim below 45 words per driver. Use a fourth brief driver if needed to preserve separately '
-        'sourced explanations when the reviewer identifies an additional material qualification. In a '
+        'Aim below 45 words per driver and usually use four or fewer. If a new qualification has its '
+        'own period, evidence or conditions, use an additional brief driver within the existing page '
+        'budget. Keep earlier supported explanations when adding the new one. In a '
         'reconciliation distinguish its starting basis, adjustments and offsets when the source makes '
         'that distinction. Include the actual adverse and '
         'offsetting effects in words. Preserve still-supported published context while fixing the specific '

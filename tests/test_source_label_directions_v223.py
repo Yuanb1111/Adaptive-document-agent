@@ -29,6 +29,14 @@ def observations(label, *, split):
     ('Operations showed sustained improvement before reporting.', 'improvement', False),
     ('Require improvement from FY2021 to FY2023 before deciding.', 'improvement', False),
     ('The company reported expansion only if volumes rose.', 'expansion', False),
+    ('Test whether staffing can support training and expansion without relying on grants.', 'expansion', True),
+    ('Assess whether available hours could fund maintenance and growth.', 'growth', True),
+    ('The group attributes cash use partly to listing and expansion costs.', 'expansion', True),
+    ('Cash showed expansion from FY2022 to FY2024.', 'expansion', False),
+    ('Test whether capacity can support operations and growth from 5% to 8%.', 'growth', False),
+    ('The group attributes expansion to costs.', 'expansion', False),
+    ('The group attributes the result to growth in costs.', 'growth', False),
+    ('The group attributes the result to expansion costs that rose.', 'rose', False),
 ])
 def test_undated_decision_preconditions_keep_historical_predicates(clause, word, expected):
     from adaptive_document_agent.validation.direction_scope import nonhistorical_direction

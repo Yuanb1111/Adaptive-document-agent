@@ -2,6 +2,16 @@ from adaptive_document_agent.agent.chart_decision_context import literal_interim
 from adaptive_document_agent.models.executive_brief import BriefQuote
 
 
+def test_separately_sourced_qualifications_fit_within_the_retained_page_contract():
+    import pytest
+    from adaptive_document_agent.agent.chart_decision_context import ChartDecisionContext
+    rows = [dict(scope=f'Source topic {i}',description='describes the supported qualification.',
+                 passages=[f'p{i}.1']) for i in range(1,10)]
+    assert len(ChartDecisionContext(decision='Assess the source.', drivers=rows[:8]).drivers) == 8
+    with pytest.raises(ValueError):
+        ChartDecisionContext(decision='Assess the source.', drivers=rows)
+
+
 def test_full_passage_requires_model_choice_and_exact_source_continuity():
     from types import SimpleNamespace
     from adaptive_document_agent.agent.chart_decision_context import (

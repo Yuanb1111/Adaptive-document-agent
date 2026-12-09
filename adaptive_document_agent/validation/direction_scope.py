@@ -32,6 +32,19 @@ def nonhistorical_direction(clause: str, start: int, end: int) -> bool:
     # still decides whether the decision condition is supported.
     if re.search(r'[\d;,]|\b(?:was|were|had|reported|previously|historically|last year)\b', clause, re.I):
         return False
+    if word in {'growth', 'expansion'}:
+        # The object of a prospective ability to fund two activities does not
+        # describe a change in the funding source. Do not match a dated target.
+        if (re.search(r'\b(?:whether|if)\s+(?:[\w-]+\s+){1,7}(?:can|could|would|will)\s+'
+                      r'(?:support|fund|finance|sustain)\s+(?:[\w-]+\s+){1,3}and\s+$', prefix, re.I)
+                and re.fullmatch(r'(?:\s+without\s+(?:relying|depending|drawing)\s+on\s+'
+                                 r'[\w-]+(?:\s+[\w-]+){0,5})?[.!?]?\s*', suffix, re.I)):
+            return True
+        # In an attribution to a class of costs, the noun modifies “costs”.
+        # Separate actual movement verbs and unqualified growth claims still bind.
+        if (re.search(r'\battribut(?:e|es|ed)\b[^.;,]*?\bto\s+(?:(?:[\w-]+\s+){1,3}and\s+)?$', prefix, re.I)
+                and re.match(r'\s+(?:costs?|expenses?|expenditures?|spending)\b', suffix, re.I)):
+            return True
     # In a prospective question the attributive modifier describes the purpose
     # of spending. Keep any other predicate in the sentence independently bound.
     if (word in {'expansion', 'growth'} and re.search(r'\b(?:whether|if)\s+(?:[\w-]+\s+){0,5}$', prefix, re.I)

@@ -90,6 +90,26 @@ def repair_driver_bindings(gateway, authored, selection, rejected, owners, conte
     from copy import deepcopy
     revised = deepcopy(authored)
     updated = revised if isinstance(revised, dict) else {p.finding:p for p in revised.pages}
+    from .chart_duration_copy import period_only_duration_comparisons
+    for key, (ref, index, rows, original) in list(edits.items()):
+        if not packet[key]['validation'].get('unbound_quantity_in_description'):
+            continue
+        bound = decisions[owners[ref]].source_context[index]
+        desc = period_only_duration_comparisons(original.description, bound.proof_quotes, rows)
+        if desc == original.description:
+            continue
+        corrected = bound.model_copy(update={'description':desc})
+        periods = [o.period for o in rows if o.period]
+        periods.extend(d for q in corrected.proof_quotes for d in literal_calendar_dates(q.text))
+        statement = bound_period_dates(qualified_source_statement(corrected), periods)
+        _, accepted = reported_source_components('Review the reported evidence. '+statement,
+            corrected.proof_quotes, periods=periods, labels=observation_context_labels(rows),
+            declared=[corrected], source_pages=result.document.pages)
+        if statement in accepted:
+            updated[ref].drivers[index] = original.model_copy(update={'description':desc})
+            del edits[key], packet[key]
+    if not edits:
+        return revised
     chosen = _choose_bound_scopes(gateway, packet, requirements)
     if chosen and all(chosen.values()):
         # Only the model-selected field changes. The enclosing authoring pass

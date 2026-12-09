@@ -43,3 +43,37 @@ def reader_comparisons(text, *, named_periods=True):
         return m[0][:offset] + ' from ' + m['middle'] + m[0][offset:]
 
     return _REPEATED_LEG.sub(repeat, _SCOPE.sub(scope, text))
+
+
+def display_driver_scopes(paragraphs, drivers):
+    """Render a complete list of period labels or a bound topic before its attribution."""
+    from .reported_source_context import qualified_source_scope
+    labels = {qualified_source_scope(driver) for driver in drivers}
+    def render(text):
+        prefix, separator, body = text.partition(', the source ')
+        if not separator:
+            return text
+        scope = prefix.removeprefix('For ')
+        if '; ' in scope:
+            fields = scope.split('; ')
+            windows = [re.fullmatch(rf'(?:the )?({_WINDOW}) ({_DATE})', f, re.I) for f in fields]
+            dates = [re.fullmatch(rf'as (?:of|at) ({_DATE})', f, re.I) for f in fields]
+            if all(windows) and all(literal_calendar_dates(m[2]) for m in windows):
+                parts = [f'the {m[1].lower()} {m[2]}' for m in windows]
+                start = 'For '
+            elif all(dates) and all(literal_calendar_dates(m[1]) for m in dates):
+                parts = [m[1] for m in dates]
+                start = 'For the reporting dates '
+            else:
+                return text
+            joined = ' and '.join(parts) if len(parts) == 2 else ', '.join(parts[:-1]) + ', and ' + parts[-1]
+            return start + joined + separator + body
+        if prefix.startswith('For ') and scope in labels:
+            if re.match(r'^upon\s', scope, re.I):
+                return 'Upon' + scope[4:] + separator + body
+            # A generated heading may be a proper name. Display the exact
+            # label on its own instead of guessing its article or casing.
+            if re.fullmatch(r"[A-Z][a-z][\w’'& ()/-]*", scope) and ' ' in scope:
+                return scope + ' — The source ' + body
+        return text
+    return [render(text) for text in paragraphs]

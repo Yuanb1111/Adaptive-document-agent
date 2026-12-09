@@ -101,6 +101,28 @@ def test_live_rejection_is_corrected_without_loading_checkpoint_or_restarting_an
         assert getattr(result,field)==getattr(before,field)
 
 
+def test_previous_verdicts_follow_the_finding_and_never_approve_a_new_page():
+    from types import SimpleNamespace
+    from adaptive_document_agent.agent.retained_analysis_review import RetainedAnalysisReview
+    from adaptive_document_agent.agent.retained_review_history import displayed_findings, previous_page_assessments
+    rows=[dict(id='old',insight_ids=['one'],title='Heading',message='Judgment',bullets=['Evidence.']),
+          dict(id='other',insight_ids=['two'],title='Second',message='Message',bullets=[])]
+    previous=RetainedAnalysisReview(verdicts=[dict(slide_id=r['id'],accepted=i==0,reason='Original assessment.')
+        for i,r in enumerate(rows)],omissions_accepted=True,omission_reason='Selection covered.')
+    audit=dict(document_sha256='source',review=previous.model_dump(),displayed_findings=displayed_findings(rows))
+    result=SimpleNamespace(document=SimpleNamespace(sha256='source'),
+        validation_warnings=[SimpleNamespace(code='review',message=json.dumps(audit))])
+    def history(slides):
+        return previous_page_assessments(result,previous,displayed_findings(slides),code='review')
+    moved=[{**rows[0],'id':'new'},{**rows[1],'id':'old'}]
+    questions,assessments=history(moved)
+    assert questions==[dict(slide_id='old',question='Original assessment.')]
+    assert assessments==[dict(slide_id='new',prior_assessment='Original assessment.')]
+    assert history([{**moved[0],'bullets':['Revised.']},{**moved[1],'insight_ids':['replacement']}]) == ([],[])
+    result.document.sha256='different'
+    assert history(moved)==([],[])
+
+
 def test_live_repair_is_bounded_to_two_edits_and_fails_closed(monkeypatch):
     measured(monkeypatch); result,iid=ready()
     responses=[verdict(result,False)]
@@ -179,3 +201,41 @@ def test_rejected_omission_repair_without_eligible_candidate_fails_closed(monkey
     assert len(repairs)==1
     assert [u['operation'] for u in llm.usage]==['RetainedAnalysisReview']
     assert not review_complete(result)
+
+
+@pytest.mark.parametrize('repeat_omission', [False, True])
+def test_late_omission_and_new_copy_objection_have_separate_repairs(monkeypatch, repeat_omission):
+    from adaptive_document_agent.agent import retained_omission_repair, retained_source_retry
+    calls = measured(monkeypatch)
+    result, _, selection = fixture()
+    sibling = 'second-finding'
+    result.insights.append(result.insights[0].model_copy(update={'id': sibling}))
+    selection.decisions.append(selection.decisions[0].model_copy(deep=True, update={'insight_id': sibling}))
+    selection.ordered_insight_ids.append(sibling)
+    retained.select_retained_analysis(gateway([selection.model_dump(),
+        dict(accepted=True, reason='Source-backed findings.')]), result)
+    result.presentation_plan = retained.compile_retained_analysis(result)
+    issue = next(w for w in reversed(result.validation_warnings) if w.code == retained.SELECTION_CODE)
+    issue.message = json.dumps({**json.loads(issue.message), 'chart_interpretation':True})
+    edits = []
+    monkeypatch.setattr(retained_source_retry, 'repair_retained_source_copy',
+                        lambda *a, **k: edits.append(('copy',k)))
+    monkeypatch.setattr(retained_omission_repair, 'repair_retained_omission',
+                        lambda *a: edits.append(('swap',{})) or True)
+    first = verdict(result)
+    first['verdicts'][0]['accepted'] = False
+    later = verdict(result, omissions=False)
+    later['verdicts'][1]['accepted'] = False
+    copy_only = {**later, 'omissions_accepted': True}
+    llm = gateway([first, first, later, later if repeat_omission else copy_only, verdict(result)])
+    if repeat_omission:
+        with pytest.raises(ValueError, match='Omitted findings'):
+            review_retained_analysis(llm,result,repair_copy=True)
+        assert not review_complete(result)
+        assert edits == [('copy',{}),('copy',{}),('swap',{})]
+    else:
+        review_retained_analysis(llm,result,repair_copy=True)
+        assert review_complete(result)
+        assert edits == [('copy',{}),('copy',{}),('swap',{}),('copy',{})]
+    assert calls == ['audit','measure'] * len(edits)
+    assert len(llm.usage) == len(edits) + 1

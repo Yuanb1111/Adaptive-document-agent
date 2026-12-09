@@ -109,8 +109,17 @@ def test_recorded_null_field_failure_is_repaired_without_rewriting_content():
     audit = json.loads(next(w.message for w in result.validation_warnings
                            if w.code == 'retained_selection_format_repair'))
     original = json.loads(audit['raw_response'])
+    # This historical response ranked findings without writing the included pages.
+    # Removing its extra null must never make it a valid source-authored selection.
+    from adaptive_document_agent.services.llm.structured import repair_extra_null_fields
+    from pydantic import ValidationError
+    assert repair_extra_null_fields(audit['raw_response'], retained.SourceAuthoredAnalysisSelection) is None
+    with pytest.raises(ValidationError) as caught:
+        retained.SourceAuthoredAnalysisSelection.model_validate(original)
+    assert any(e['type'] == 'missing' and e['loc'][-2:] == ('include', 'page')
+               for e in caught.value.errors())
     mock = gateway([original])
-    repaired = selection_request(mock, [], retained.SourceAuthoredAnalysisSelection, result, 0)
+    repaired = selection_request(mock, [], retained.RetainedAnalysisSelection, result, 0)
     repaired_audit = json.loads(result.validation_warnings[-1].message)
     expected = json.loads(audit['raw_response'])
     for path in repaired_audit['removed_null_paths']:

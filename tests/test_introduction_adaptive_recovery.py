@@ -124,6 +124,37 @@ def assert_source_preserved(reading, original_parts, decisions):
             assert meaning['source_quote'] == sources[decision['part_id']]
 
 
+def test_missing_assertion_uses_owned_addition_before_any_full_inventory_edit():
+    result, reading = adaptive_recovery_fixture()
+    original = deepcopy(reading.parts)
+
+    class Client(SyntheticAdaptiveRecoveryClient):
+        def generate_structured(self, messages, schema, **kwargs):
+            if schema.__name__ != 'IntroductionAudienceReview':
+                return super().generate_structured(messages, schema, **kwargs)
+            self.calls.append(schema.__name__)
+            payload = review_payload(messages)
+            self.reviews.append(payload)
+            if len(self.reviews) == 1:
+                return review_response(schema, messages, accepted=False, repair_scope='meanings',
+                    reason='A deployment restriction is missing.', findings=[self.late_finding()])
+            assert payload['meaning_resolution']['semantic_approval'] is False
+            assert payload['meaning_revision_base'] == self.reviews[0]['decisions']
+            return review_response(schema, messages, accepted=True, reason='The restriction is now explicit.')
+
+    client = Client(reading)
+    select_introduction_audience(client, result, reading)
+    assert client.calls == ['IntroductionAudienceSelection', 'IntroductionAudienceReview',
+                            'IntroductionMeaningResolution', 'IntroductionAudienceReview']
+    assert client.resolutions[0]['editable_meaning_ids'] == []
+    before = client.reviews[0]['decisions']
+    after = reading.audience_selection['decisions']
+    assert after[1:] == before[1:]
+    assert after[0]['required_meanings'][:-1] == before[0]['required_meanings']
+    assert after[0]['required_meanings'][-1]['meaning'] == 'Local deployment requires onsite review.'
+    assert_source_preserved(reading, original, after)
+
+
 @pytest.mark.parametrize('phrase,allowed', [('The source describes', True), ('The source', False),
                                              ('An unrelated excerpt', False)])
 def test_quoted_wording_on_an_edited_meaning_permits_one_bounded_review(phrase, allowed):
@@ -332,3 +363,37 @@ def test_repeated_rejections_stop_without_repairing_again(outcome, reason):
     if outcome == 'unchanged_repeat':
         assert client.reviews[2]['current_selection_digest'] == client.reviews[3]['current_selection_digest']
     assert_source_preserved(reading, original_parts, client.reviews[-1]['decisions'])
+
+
+@pytest.mark.parametrize('ref,decline', [('finding-0', False), ('foreign', False), ('finding-0', True)])
+def test_review_of_an_unchanged_exclusion_binds_one_new_draft_to_its_own_part(ref, decline):
+    result, reading = adaptive_recovery_fixture()
+    class Client(SyntheticAdaptiveRecoveryClient):
+        def generate_structured(self, messages, schema, **kwargs):
+            outcome = super().generate_structured(messages, schema, **kwargs)
+            if schema.__name__ == 'IntroductionAudienceReview' and len(self.reviews) == 4:
+                assert self.reviews[-1]['meaning_resolution']['finding_dispositions'][0]['action'] == 'outside_selected_scope'
+                return outcome.model_copy(update={'rejected_exclusion_id':ref})
+            if schema.__name__ == 'IntroductionMeaningResolution' and len(self.resolutions) == 3:
+                packet = self.resolutions[-1]
+                assert [p['id'] for p in packet['source']['parts']] == ['part-0']
+                assert packet['rejected_exclusion']['finding_id'] == 'finding-0'
+                if not decline:
+                    self.outcome = 'accept'
+                    return schema(additions=[dict(part_id='part-0', required_meanings=[
+                        dict(meaning='Local deployment requires onsite review.')])], finding_dispositions=[
+                        dict(finding_id='finding-0', classification='new_assertion', action='corrected',
+                             reason='Added the source-owned operating condition.')])
+            return outcome
+    client = Client(reading, 'unchanged_repeat')
+    if decline or ref == 'foreign':
+        with pytest.raises(ValueError, match='no corrected source-owned addition|not independently accepted'):
+            select_introduction_audience(client, result, reading)
+        assert not reading.audience_selection and len(client.reviews) == 4
+        assert len(client.resolutions) == (3 if decline else 2)
+    else:
+        select_introduction_audience(client, result, reading)
+        assert len(client.reviews) == 5 and len(client.resolutions) == 3
+        assert client.reviews[-1]['current_selection_digest'] != client.reviews[-2]['current_selection_digest']
+        assert client.reviews[-1]['meaning_resolution']['semantic_approval'] is False
+        assert reading.audience_selection['decisions'][0]['required_meanings'][-1]['meaning'] == 'Local deployment requires onsite review.'
