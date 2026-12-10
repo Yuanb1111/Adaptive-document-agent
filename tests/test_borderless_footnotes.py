@@ -82,3 +82,71 @@ def test_footnote_fix_does_not_resolve_real_missing_columns_without_geometry():
     assert table.rows[-1].cells[1:] == ["(2)", "(4)", None]
     assert table.rows[-1].alignment_status == "ambiguous"
     assert any(i.code == "ambiguous_table_alignment" for i in validate_presentation_data(result_for(table)))
+
+
+def test_numbered_small_print_is_retained_outside_analytical_rows():
+    from io import BytesIO
+    from reportlab.pdfgen.canvas import Canvas
+    from adaptive_document_agent.extraction.table_extractor import TableExtractor
+    stream = BytesIO()
+    pdf = Canvas(stream, pagesize=(600, 800))
+    pdf.setFont('Helvetica', 10)
+    pdf.drawString(30, 760, 'Reported figures for the three periods.')
+    for x, year in zip((300, 390, 490), ('2021', '2022', '2023')):
+        pdf.drawRightString(x, 700, year)
+    pdf.drawString(30, 680, 'Notes receivable')
+    for x, value in zip((300, 390, 490), ('28', '36', '40')):
+        pdf.drawRightString(x, 680, value)
+    pdf.setFont('Helvetica', 8)
+    pdf.drawString(30, 650, 'Notes:')
+    notes = []
+    for n, y in [(1, 630), (2, 597)]:
+        first = f'({n}) The reported figure uses the previous period as its base'
+        continuation = 'and is multiplied by 100%.'
+        pdf.drawString(30, y, f'({n})')
+        pdf.drawString(50, y, first.split(' ', 1)[1])
+        pdf.drawString(50, y - 11, continuation)
+        notes.append(first + '\n' + continuation)
+    pdf.save()
+    extractor = TableExtractor()
+    tables = extractor.extract(stream.getvalue())[1]
+    table, = [t for t in tables if t.table_id.startswith('borderless_table_')]
+    assert [row.cells for row in table.rows] == [['Notes receivable', '28', '36', '40']]
+    assert table.raw_footnotes == notes
+    assert table.raw_body_lines == ['Notes receivable 28 36 40']
+
+
+def test_only_numbered_annotation_heading_ends_previous_period_scope():
+    find = BorderlessTableExtractor._nearest_year_header
+    assert find(['2020 2021', 'Notes:', '(1) Defined as follows', 'value'], 3) == (None, [])
+    assert find(['2020 2021', 'Notes:', 'Notes receivable 12 13'], 2)[1] == ['2020', '2021']
+    assert find(['2020 2021', 'Notes:', '(1) Defined below', '2022 2023', 'Units 4 5'], 4)[1] == ['2022', '2023']
+
+
+def test_archived_footnote_requires_exact_unused_paragraph_and_hanging_indent():
+    from adaptive_document_agent.models.table import TableRow
+    from adaptive_document_agent.validation.archived_table_notes import archived_annotation_rows
+    page = TextPage('2020 2021 2022\nNotes receivable 11 21 31\n')
+    table, = BorderlessTableExtractor().extract(page, 1)
+    first, last = '(1) The result uses the base period', 'and is multiplied by 100%.'
+    label = 'Notes ' + first + ' and is multiplied by'
+    cells = [label, '100%', None, None]
+    table.rows.append(TableRow(cells=cells, page=1, alignment_status='ambiguous'))
+    table.raw_cells.append(cells)
+    table.raw_body_lines.extend(['Notes:', first, last])
+    result = result_for(table)
+    document_page = result.document.pages[0]
+    document_page.text = '\n'.join(table.raw_body_lines)
+    block = dict(text=first + '\n' + last, lines=[
+        dict(text='(1)', bbox=[30, 200, 40, 208]),
+        dict(text=first[4:], bbox=[55, 200, 230, 208]),
+        dict(text=last, bbox=[55, 212, 220, 220])])
+    document_page.text_blocks = [dict(text='Notes:'), block]
+    assert archived_annotation_rows(table, document_page, result.observations) == {1}
+    obs = result.observations[0].model_copy(deep=True)
+    obs.evidence[0].row_label = label
+    assert not archived_annotation_rows(table, document_page, [obs])
+    block['lines'][-1]['bbox'][0] = 155
+    assert not archived_annotation_rows(table, document_page, [])
+    assert any(i.code == 'ambiguous_table_alignment' and i.severity == 'CRITICAL'
+               for i in validate_presentation_data(result))

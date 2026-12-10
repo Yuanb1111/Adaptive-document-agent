@@ -20,7 +20,9 @@ def _changed_qualification(previous, current):
     old, cited = map(_phrases, previous[2:])
     new, next_cited = map(_phrases, current[2:])
     source = _phrases(current[0][-1])
-    return bool((source & cited & new) - old and (source & next_cited) - cited - new - old)
+    # The new objection may identify a qualification that the earlier draft
+    # already carried and the revision lost while resolving the first defect.
+    return bool((source & cited & new) - old and (source & next_cited) - cited - new)
 
 
 def _quoted_wording(finding):
@@ -42,7 +44,7 @@ class IntroductionRepairBudget:
         self.audit_cursor = audit_cursor
         self.last_finding_origins = []
         self.last_atomicity_origins = []
-        self.last_qualification = None
+        self.last_qualifications = []
         self.recurrence_repair_used = False
         self.repair_recurring_meaning = False
         self.exclusion_repair_used = False
@@ -78,7 +80,7 @@ class IntroductionRepairBudget:
         by_part = {d['part_id']: {m['meaning'] for m in d['required_meanings']} for d in values}
         signatures, novel, finding_origins = [], [], []
         revised_known_target = False
-        qualification = None
+        qualifications = []
         for i, finding in enumerate(verdict.findings):
             key = (finding.kind, finding.issue_type, finding.part_id, normalize_quote(finding.source_quote))
             target = finding.current_meaning
@@ -86,9 +88,9 @@ class IntroductionRepairBudget:
             finding_origins.append(sorted(origins))
             siblings = by_part[finding.part_id] - {target}
             prior = self.seen_findings.setdefault(key, [])
+            if finding.kind == 'meaning' and finding.issue_type == 'missing_qualification':
+                qualifications.append((key, origins, target, finding.reason))
             if len(verdict.findings) == 1 and finding.issue_type != 'unspecified':
-                if finding.kind == 'meaning' and finding.issue_type == 'missing_qualification':
-                    qualification = (key, origins, target, finding.reason)
                 revised_known_target = (any(origins & old_origins for old_origins, _, _ in prior)
                                         and all(target != old for _, old, _ in prior))
             # Detect a renumbered assertion by text and an in-place rewrite by
@@ -113,8 +115,9 @@ class IntroductionRepairBudget:
         narrowed = (len(verdict.findings) == 1 and verdict.findings[0].issue_type == 'unsupported_assertion'
                     and any(origins_now == group for group in previous)
                     and any(group - {''} and origins_now.isdisjoint(group) for group in previous))
-        fresh_gap = _changed_qualification(self.last_qualification, qualification)
-        self.last_qualification = qualification
+        fresh_gap = (len(verdict.findings) == 1 and len(qualifications) == 1 and
+                     any(_changed_qualification(prior, qualifications[0]) for prior in self.last_qualifications))
+        self.last_qualifications = qualifications
         recurrence = (len(verdict.findings) == 1 and verdict.findings[0].kind == 'meaning'
                       and revised_known_target and not novel and (intervening or narrowed or fresh_gap)
                       and not self.recurrence_repair_used)

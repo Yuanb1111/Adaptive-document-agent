@@ -58,6 +58,17 @@ def literal_calendar_dates(text: str) -> set[str]:
     return dates
 
 
+def restore_coordinated_flow_dates(text, authored):
+    """Restore an author's shared month/day only for its complete, ordered period list."""
+    for phrase in re.finditer(r'\byears ended ' + _COORDINATED_PERIOD.pattern, authored, re.I):
+        original = phrase[0]
+        normalized = bound_period_dates(original, literal_calendar_dates(original))
+        if normalized != original:
+            complete = r'\b' + re.escape(normalized) + r'(?![\w-]|(?:,\s*(?:and\s+)?|\s+and\s+)(?:19|20)\d{2})'
+            text = re.sub(complete, lambda _: original, text)
+    return text
+
+
 def mask_bound_month_years(text,periods,source_text=''):
     """A month/year may project a bound date, but never supplies a missing day."""
     owners={value[:7] for period in periods for value in literal_calendar_dates(period or '')}

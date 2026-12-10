@@ -5,6 +5,11 @@ from itertools import groupby
 TABLE = '$record_table'
 LITERAL = '$literal_object'
 RUNS = '$record_runs'
+AXES = '$layout_axes'
+AXIS_INSTRUCTIONS = (' In layout_lines, a $layout_axes object stores sorted x and y coordinates in PDF points. '
+    'Its rows are [literal text, left x index, right x index, top y index]. All indices start at zero. '
+    'Equal indices on an axis mean exactly equal positions, and smaller indices mean further left or higher. '
+    'Look up each index on its own axis for the exact PDF coordinate.')
 INSTRUCTIONS = ('Evidence uses lossless column encoding: {"$record_table":{"columns":[...],'
     '"rows":[...]}} represents an array of records; match each row cell to its column name. '
     'An optional constants object supplies identical fields inherited by EVERY row; '
@@ -22,7 +27,7 @@ def _size(value):
 
 def encode_records(value):
     if isinstance(value, dict):
-        if set(value) in ({TABLE}, {LITERAL}, {RUNS}):
+        if set(value) in ({TABLE}, {LITERAL}, {RUNS}, {AXES}):
             return {LITERAL: [[k, encode_records(v)] for k, v in value.items()]}
         return {k: encode_records(v) for k, v in value.items()}
     if not isinstance(value, list):
@@ -65,6 +70,10 @@ def decode_records(value):
         return value
     if set(value) == {LITERAL}:
         return {k: decode_records(v) for k, v in value[LITERAL]}
+    if set(value) == {AXES}:
+        axes = value[AXES]
+        return [[text, axes['x'][left], axes['x'][right], axes['y'][top]]
+                for text, left, right, top in axes['rows']]
     if set(value) == {RUNS}:
         rows = []
         for group in value[RUNS]:

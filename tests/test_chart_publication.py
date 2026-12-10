@@ -3,6 +3,85 @@ from types import SimpleNamespace
 from adaptive_document_agent.agent.chart_publication import distinct_table_rows, reader_balance, reader_periods
 
 
+def test_author_owned_periods_and_compound_subjects_survive_chart_publication():
+    from adaptive_document_agent.agent.chart_comparison_copy import source_owned_chart_sentences
+    period = SimpleNamespace(scope='Year ended June 30, 2021; year ended June 30, 2022',
+        description='The activity summary reports growth for the years ended June 30, 2021 and 2022.')
+    topic = SimpleNamespace(scope='Activity measures',
+        description='The activity summary presents deliveries separately from orders.')
+    raw = ['For Year ended June 30, 2021; year ended June 30, 2022, the activity summary reports '
+           'growth for the years ended 2021-06-30, 2022-06-30.',
+           'Activity measures — The source the activity summary presents deliveries separately from orders.']
+    expected = ['For the year ended June 30, 2021 and the year ended June 30, 2022, the activity summary '
+                'reports growth for the years ended June 30, 2021 and 2022.',
+                'Activity measures — The activity summary presents deliveries separately from orders.']
+    assert source_owned_chart_sentences(raw, [period, topic]) == expected
+    assert source_owned_chart_sentences(expected, [period, topic]) == expected
+    foreign = ['Sales for the years ended 2021-06-30, 2022-06-30, 2023-06-30.',
+               'Sales for the years ended 2021-06-30, 2022-12-31.',
+               'Activity measures — The source the other table presents forecasts.']
+    assert source_owned_chart_sentences(foreign, [period, topic]) == foreign
+
+
+def test_named_topic_keeps_one_bound_speaker_and_exact_plan_window():
+    from adaptive_document_agent.agent.chart_comparison_copy import published_driver_scopes
+    desc = 'The prospectus presents the schedule as an estimate.'
+    topic = SimpleNamespace(scope='Implementation plan for R&D', description=desc)
+    dated = SimpleNamespace(scope='2025 to 2029 implementation plan', description=desc)
+    first = 'For Implementation plan for R&D, the source the prospectus presents the schedule as an estimate.'
+    second = 'For 2025–2029 implementation plan, the prospectus presents the schedule as an estimate.'
+    expected = ['Implementation plan for R&D — '+desc, '2025–2029 implementation plan — '+desc]
+    assert published_driver_scopes([first, second],[topic, dated]) == expected
+    assert published_driver_scopes(expected,[topic, dated]) == expected
+    assert published_driver_scopes([second.replace('2029','2031')],[dated]) == [second.replace('2029','2031')]
+    assert published_driver_scopes([second],[dated], previous=True) == [second]
+
+
+def test_aggregate_evidence_points_to_owned_passages_with_explicit_grouping():
+    from adaptive_document_agent.agent.chart_wording_evidence import aggregate_passages
+    passages = {'p1': 'a decrease in the total\nof deposits, cash and receivables',
+                'p2': 'an increase in deposits and a decrease in receivables',
+                'p3': 'no movement in the combined value of two facilities'}
+    assert aggregate_passages(passages) == ['p1','p3']
+
+
+def test_dated_scopes_inside_assembled_chart_bullets_keep_each_endpoint():
+    from adaptive_document_agent.agent.chart_comparison_copy import reader_comparisons
+    raw = ('For Years ended 2022-12-31, 2023-12-31, 2024-12-31, the source reports a change. '
+           'For As of 2025-08-31, the source reports subsequent settlement.')
+    fixed = raw.replace('For Years ended', 'For the years ended').replace('For As of', 'As of')
+    assert reader_comparisons(raw) == reader_comparisons(fixed) == fixed
+    assert reader_comparisons(raw, named_periods=False) == raw
+    shared = 'For Years ended December 31, 2022, 2023 and 2024, the source reports a change.'
+    assert reader_comparisons(shared) == shared.replace('For Years', 'For the years')
+    ordinary = 'Cash — Frozen for years ended on different dates.'
+    assert reader_comparisons(ordinary) == ordinary
+
+
+def test_source_and_renderer_must_repeat_the_exact_same_annual_list_to_collapse_it():
+    from adaptive_document_agent.agent.chart_comparison_copy import reader_comparisons
+    dates = '2022-12-31, 2023-12-31, 2024-12-31'
+    text = f'For the years ended {dates}, the source reports that for the years ended {dates}, cash use fell.'
+    assert reader_comparisons(text) == (
+        'For the years ended December 31, 2022, December 31, 2023 and December 31, 2024, the source reports that cash use fell.')
+    changed = text.replace('2024-12-31, cash use', '2024-06-30, cash use')
+    assert reader_comparisons(changed) == changed
+    assert reader_comparisons(text, named_periods=False) == text
+
+
+def test_attributed_table_lists_and_named_flow_windows_keep_speaker_and_endpoint():
+    from adaptive_document_agent.agent.chart_comparison_copy import display_driver_scopes, spell_explicit_flow_dates
+    topic = SimpleNamespace(scope='Liquidity and capital resources')
+    lines = ['For Year ended 2023-12-31; year ended 2024-12-31, the table reports a decrease.',
+             'For Five months ended May 31, 2024 and five months ended 2025-05-31, the source reports an outflow.',
+             'For Liquidity and capital resources, the company says funding is needed.']
+    actual = [spell_explicit_flow_dates(line) for line in display_driver_scopes(lines,[topic])]
+    assert actual == ['For the year ended December 31, 2023 and the year ended December 31, 2024, the table reports a decrease.',
+                      'For the five months ended May 31, 2024 and the five months ended May 31, 2025, the source reports an outflow.',
+                      'Liquidity and capital resources — The company says funding is needed.']
+    assert spell_explicit_flow_dates('As of 2025-05-31, the balance fell.') == 'As of 2025-05-31, the balance fell.'
+
+
 def test_separate_reporting_predicate_retains_subject_without_changing_source_nouns():
     from adaptive_document_agent.agent.chart_publication import complete_attribution
     text = 'For sales, the source reports stable demand. Attributes the increase primarily to new stores.'

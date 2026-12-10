@@ -46,6 +46,9 @@ def paginate_draft(
         if selected and attempt:
             if any(getattr(page, 'placement', 'body') != 'body' for page in draft.pages):
                 protected_errors.append('Selected introduction layout compression cannot create supporting appendices')
+        if selected and attempt and not protected_errors:
+            from .summary_authored_coverage import restore_layout_addresses
+            restore_layout_addresses(draft, original, catalog, record)
         coverage_errors = (authored_coverage_errors(draft, selected_meaning_source(review), catalog, record)
                            if selected else [])
         if selected and not attempt and coverage_errors:
@@ -74,6 +77,13 @@ def paginate_draft(
             pages = expand(draft, catalog, review)
             pages = pack_theme_pages(pages)
             body_count = sum(page.placement == 'body' for page in pages)
+            if selected and review.max_intro_slides is not None and body_count > review.max_intro_slides:
+                from .summary_theme_layout import fit_split_paragraphs
+                fitted, pages = fit_split_paragraphs(draft, pages, catalog, review, expand)
+                if fitted is not draft:
+                    record['body_pages_before_paragraph_fit'] = body_count
+                    draft = fitted
+                    body_count = sum(page.placement == 'body' for page in pages)
             record['physical_groups'] = [dict(title=page.title, placement=page.placement,
                 item_labels=[item.label for item in page.items], copy_characters=sum(len(item.text) for item in page.items))
                 for page in pages]

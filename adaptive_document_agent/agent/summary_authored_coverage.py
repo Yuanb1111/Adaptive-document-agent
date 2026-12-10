@@ -1,4 +1,6 @@
 """Check explicit author-to-copy references without deciding semantic coverage."""
+import re
+
 from pydantic import BaseModel, ConfigDict, Field
 
 from adaptive_document_agent.services.source_quotes import normalize_quote
@@ -16,6 +18,34 @@ def meaning_inventory(source):
     # index identifies them without duplicating every passage in the prompt.
     return [dict(part_id=part['id'], meaning_index=index, meaning=value['meaning'])
             for part in source['parts'] for index, value in enumerate(part.get('required_meanings', []))]
+
+
+def restore_layout_addresses(draft, original, catalog, audit):
+    """Recover one spurious hex digit only for an already declared, uniquely owned address."""
+    known = {row[0].id for row in catalog.values()}
+    original_refs = {(frozenset(item.fact_ids), ref.part_id, ref.meaning_index)
+                     for page in original.pages for item in page.items for ref in item.meaning_refs}
+    for page in draft.pages:
+        for item in page.items:
+            facts = frozenset(item.fact_ids)
+            if not facts.issubset(catalog):
+                continue
+            owners = {catalog[fid][0].id for fid in facts}
+            cited = {ref.part_id for ref in item.meaning_refs}
+            for ref in item.meaning_refs:
+                match = re.fullmatch(r'summary_part_([0-9a-f]{17})', ref.part_id)
+                if not match or ref.part_id in known:
+                    continue
+                digits = match[1]
+                candidates = {'summary_part_' + digits[:i] + digits[i+1:] for i in range(len(digits))} & known
+                if len(candidates) != 1:
+                    continue
+                owner, = candidates
+                if owner not in owners or owner not in cited or (facts, owner, ref.meaning_index) not in original_refs:
+                    continue
+                audit.setdefault('restored_layout_addresses', []).append(dict(
+                    received=ref.part_id, restored=owner, meaning_index=ref.meaning_index, fact_ids=sorted(facts)))
+                ref.part_id = owner
 
 
 def authored_coverage_errors(draft, source, catalog, audit):

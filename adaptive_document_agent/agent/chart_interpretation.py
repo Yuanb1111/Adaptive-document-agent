@@ -100,7 +100,8 @@ class ExhibitPageCorrections(BaseModel):
     pages: list[ChartInterpretation] = Field(min_length=1, max_length=8)
 
 
-def write_selected_exhibits(gateway, messages, order, omissions):
+def write_selected_exhibits(gateway, messages, order, omissions, *, catalog=None, source=None,
+                            requirements=(), reading_pages=None):
     # The property names bind copy to a frozen selection; the model never
     # has to reconstruct membership, order or a complementary omission list.
     from .chart_exhibit_copy_repair import complete_exhibit_copy
@@ -110,7 +111,16 @@ def write_selected_exhibits(gateway, messages, order, omissions):
         prompt = messages if refs == order else [*messages, dict(role='user', content=
             'Write only these selected finding IDs in this response: '+', '.join(refs)+
             '. The complete selection and original passages remain available for context.')]
-        response = complete_exhibit_copy(gateway, prompt, schema, (14000,22000))
+        try:
+            response = complete_exhibit_copy(gateway, prompt, schema, (14000,22000))
+        except LLMStructuredOutputError as error:
+            from .chart_exhibit_members import complete_missing_exhibits
+            if catalog is None or source is None:
+                raise
+            response = complete_missing_exhibits(gateway, schema, error, catalog, source, requirements,
+                                                  messages[0]['content'], reading_pages or {})
+            if response is None:
+                raise
         return [ChartInterpretation(finding=ref, **getattr(response, ref).model_dump()) for ref in refs]
 
     if len(order) >= 4 and getattr(gateway, 'discovery_workers', 1) > 1:
@@ -535,12 +545,14 @@ def chart_interpretation_selection(gateway, result, context, exhibits):
         omissions = authored.omissions
         reasons = dict(omissions, **{p.finding:p.judgment for p in authored.pages})
     feedback = []
+    reading_pages = {}
     # The last iteration can only validate the targeted decision-field edit.
     for attempt in range(5):
         if not order:
             chosen = selection_request(gateway, priorities, priority_schema, result, attempt, max_tokens=4000,
                 repair_missing=lambda error: repair_missing_priority_reasons(gateway, priorities, priority_schema, error))
             order = chosen.ordered_insight_ids
+            reading_pages = chosen.related_reading_pages
             reasons = chosen.reasons.model_dump(by_alias=True)
             omissions = {ref: reason for ref, reason in reasons.items() if ref not in order}
             feedback = []
@@ -554,7 +566,8 @@ def chart_interpretation_selection(gateway, result, context, exhibits):
         inputs = [*requirements, wire(dict(packet, selected=order, reasons=reasons, previous_review=last_error))]
         if authored is None:
             authored = write_selected_exhibits(gateway, [dict(role='system', content=rules), *inputs, *feedback],
-                                               order, omissions)
+                                               order, omissions, catalog=catalog, source=source,
+                                               requirements=requirements, reading_pages=reading_pages)
         try:
             refs = [p.finding for p in authored.pages]
             if (len(refs) != len(set(refs)) or not set(refs) <= entries.keys() or len(refs) > capacity

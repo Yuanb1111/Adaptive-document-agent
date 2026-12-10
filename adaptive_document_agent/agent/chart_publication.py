@@ -133,17 +133,26 @@ def complete_attribution(text):
                   '; the source ', text)
 
 
-def reader_copy(message, paragraphs, drivers, observations, source_rows, *, result=None, legacy_scopes=False):
-    from .chart_comparison_copy import reader_comparisons, display_driver_scopes
+def reader_copy(message, paragraphs, drivers, observations, source_rows, *, result=None, legacy_scopes=False,
+                signed_cash_caption=False):
+    from .chart_comparison_copy import reader_comparisons, published_driver_scopes, source_owned_chart_sentences
     from adaptive_document_agent.validation.flow_date_notation import expand_bound_flow_captions
+    if result is not None and not legacy_scopes:
+        from .chart_rate_attribution import corroborated_chart_rate
+        message = corroborated_chart_rate(message, drivers, observations, result)
     message=reader_balance(reader_periods(message,drivers),observations,source_rows)
+    if result is not None and not legacy_scopes and not signed_cash_caption:
+        from .chart_series_context import reader_cash_use
+        message=reader_cash_use(message,observations,source_rows,result)
     message=expand_bound_flow_captions(message,observations,result)
     parts = [complete_attribution(reader_periods(part, drivers)) for part in paragraphs]
     displayed = reader_driver_windows(parts, drivers, observations, result)
     # Calls without a result reconstruct the exact earlier publication in
     # order to check existing plan bindings. Only current copy gets new scope wording.
     parts = [reader_comparisons(part, named_periods=result is not None) for part in displayed]
-    return message, display_driver_scopes(parts, drivers) if result is not None and not legacy_scopes else parts
+    if result is not None and not legacy_scopes:
+        parts = source_owned_chart_sentences(published_driver_scopes(parts, drivers), drivers)
+    return message, parts
 
 
 def distinct_table_rows(observations):

@@ -251,6 +251,8 @@ def validate_executive_brief(brief: ExecutiveBrief, result: PipelineResult, *,
     errors = []
     seen = set()
     all_numbers = set()
+    page_records = {p.page_number:p for p in result.document.pages}
+    cell_layouts = {}
     for item in brief.items:
         if item.comparison_table:
             from .brief_table_units import literal_table_units
@@ -291,14 +293,16 @@ def validate_executive_brief(brief: ExecutiveBrief, result: PipelineResult, *,
                     or normalized(quote.text) not in normalized(original_pages.get(quote.page, ''))):
                 errors.append(f'{item.label}: quote not found on cited page {quote.page}.')
         for passage in passages:
-            allowed.update(literal_quantity_numbers(passage.text, source=True))
+            from .brief_spaced_cells import separated_cells
+            numeric_text = separated_cells(passage.text,page_records.get(passage.page),cell_layouts)
+            allowed.update(literal_quantity_numbers(numeric_text, source=True))
             # A following percentage-header line must not turn the final year
             # in an explicitly quoted year row into a percentage token.
             for line in passage.text.splitlines():
                 if re.fullmatch(r'\s*(?:(?:19|20)\d{2}\s+)+(?:19|20)\d{2}\s*', line):
                     allowed.update(literal_quantity_numbers(line, source=True))
-            quantities.update(_quantities(passage.text))
-            explicit_quantities.update(_explicit_nonparenthesized_quantities(passage.text))
+            quantities.update(_quantities(numeric_text))
+            explicit_quantities.update(_explicit_nonparenthesized_quantities(numeric_text))
         source_percentages = _quoted_table_percentages(item, result, quotations=passages)
         from .brief_table_evidence import quoted_table_context, canonical_quantity
         table_context = quoted_table_context(item, result, excerpts=excerpts)

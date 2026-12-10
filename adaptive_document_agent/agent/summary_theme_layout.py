@@ -105,6 +105,34 @@ def pack_theme_pages(pages: list[SummarySlidePage]) -> list[SummarySlidePage]:
     return [page.model_copy(update={'id': f'theme_page_{i+1}'}) for i, page in enumerate(packed)]
 
 
+def fit_split_paragraphs(draft, pages, catalog, review, expand):
+    """Try the native readable body layout on the exact paragraphs that split."""
+    from hashlib import sha256
+    from adaptive_document_agent.models.summary_display import SummaryDisplay
+
+    splits = {(page.title, item.label, item.continuation_digest)
+              for page in pages if page.placement == 'body'
+              for item in page.items if item.continuation_group}
+    if not splits:
+        return draft, pages
+    revised = draft.model_copy(deep=True)
+    changed = False
+    for page in revised.pages:
+        if getattr(page, 'placement', 'body') != 'body':
+            continue
+        for item in page.items:
+            key = (page.title, item.label, sha256(item.text.encode('utf-8')).hexdigest())
+            display = item.display or SummaryDisplay()
+            if key in splits and display.layout == 'paragraphs' and not display.break_after and not display.fit_body:
+                item.display = display.model_copy(update={'fit_body': True})
+                changed = True
+    if changed:
+        measured = pack_theme_pages(expand(revised, catalog, review))
+        if sum(page.placement == 'body' for page in measured) <= review.max_intro_slides:
+            return revised, measured
+    return draft, pages
+
+
 def merge_identical_items(pages, review):
     """Deduplicate exact reviewed copy, preserving every independently accepted binding."""
     parts = {p.id: p for p in review.parts}

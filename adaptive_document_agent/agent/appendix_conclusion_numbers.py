@@ -20,13 +20,14 @@ def repair_conclusion_numbers(gateway, result, sections, passages, audit):
         for conclusion in section.conclusions:
             evidence = [BriefQuote(page=passages[k]['page'], text=passages[k]['text'].strip())
                         for k in dict.fromkeys(conclusion.references)]
-            item = ExecutiveBriefItem(label=conclusion.label, text=conclusion.text, evidence=evidence)
+            item = ExecutiveBriefItem(label=conclusion.label, text=conclusion.text, evidence=evidence,
+                                      source_detail=conclusion.source_detail)
             errors = validate_executive_brief(ExecutiveBrief(items=[item]), result)
             if not any(map(conclusion_number_error, errors)):
                 continue
             key = f'conclusion_{len(targets) + 1}'
             targets[key] = conclusion, item
-            packet[key] = dict(section=section.section_id, wording=item.text, label=item.label,
+            packet[key] = dict(section=section.section_id, wording=item.display_text, label=item.label,
                                evidence=[q.model_dump() for q in evidence], validation=errors)
     if not targets:
         return False
@@ -49,7 +50,7 @@ def repair_conclusion_numbers(gateway, result, sections, passages, audit):
         for text in getattr(reply, key):
             if not 1 <= len(text.strip()) <= 550:
                 continue
-            candidate = item.model_copy(update={'text': text.strip()})
+            candidate = item.model_copy(update={'text': text.strip(), 'source_detail': ''})
             if not validate_executive_brief(ExecutiveBrief(items=[candidate]), result):
                 replacements[key] = candidate.text
                 break
@@ -57,5 +58,6 @@ def repair_conclusion_numbers(gateway, result, sections, passages, audit):
         return False
     for key, text in replacements.items():
         targets[key][0].text = text
+        targets[key][0].source_detail = ''
     record['accepted'] = replacements
     return True

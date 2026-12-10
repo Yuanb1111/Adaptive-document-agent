@@ -382,12 +382,12 @@ def resolve_meaning_findings(gateway, source, selection, values, verdict, review
                   'parallel clauses in the same passage for other material limits on this assertion.')
     packet = dict(source=source, current_meanings=meanings, findings=findings,
                   editable_meaning_ids=editable_meaning_ids, eligible_inclusions=eligible_inclusions)
-    if contested_exclusion:
-        # The full independent reviewer explicitly reconsidered the exclusion.
-        # Only the addressed part may acquire new copy; keep the rest of the
-        # selected meaning inventory visible without retransmitting every page.
+    if contested_exclusion or recurring_meaning:
+        # A single source owner is editable. The complete current inventory
+        # remains visible and the independent review still receives all parts.
         owner = findings[0]['part_id']
         packet['source'] = {**source, 'parts':[p for p in source['parts'] if p['id'] == owner]}
+    if contested_exclusion:
         packet['rejected_exclusion'] = {k:contested_exclusion[k] for k in ('finding_id', 'reason')}
         record['rejected_exclusion'] = packet['rejected_exclusion']
         rules += (' The independent reviewer considered the supplied exclusion rationale and still found '

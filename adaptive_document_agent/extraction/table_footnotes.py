@@ -6,6 +6,13 @@ from collections import Counter
 from .borderless_layout import source_lines
 
 
+def starts_numbered_notes(lines, index):
+    """A standalone annotation heading followed by a numbered paragraph."""
+    return (index + 1 < len(lines)
+            and re.fullmatch(r'(?:foot)?notes?\s*[:：]?', lines[index].strip(), re.I) is not None
+            and re.match(r'^\(\d+\)\s+\S', lines[index + 1].strip()) is not None)
+
+
 def retain_table_footnotes(page, tables):
     """Use numbered markers, font size and table geometry, never topic words.
 

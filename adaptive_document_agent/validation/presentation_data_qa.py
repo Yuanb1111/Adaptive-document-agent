@@ -6,6 +6,7 @@ from adaptive_document_agent.document_model.metric_semantic_classifier import is
 from adaptive_document_agent.document_model.topic_matcher import is_positive_topic_mismatch
 from adaptive_document_agent.extraction.column_roles import explicit_percentage, intrinsic_percentage
 from adaptive_document_agent.models import PipelineResult
+from .archived_table_notes import archived_annotation_rows
 
 
 def validate_presentation_data(result: PipelineResult):
@@ -25,8 +26,15 @@ def validate_presentation_data(result: PipelineResult):
     }
     for page in result.document.pages:
         for table_index, table in enumerate(page.tables):
+            notes = (archived_annotation_rows(table, page, result.observations)
+                     if any(row.alignment_status == "ambiguous" for row in table.rows) else set())
             for row_index, row in enumerate(table.rows):
                 if row.alignment_status == "ambiguous":
+                    if row_index in notes:
+                        issues.append(QAItem(code="archived_table_footnote", severity="WARNING",
+                            related_ids=[table.table_id], message=f"Page {row.page}, row {row_index + 1} "
+                            "retains a numbered source footnote in the archived grid."))
+                        continue
                     following = page.tables[table_index + 1] if table_index + 1 < len(page.tables) else None
                     if (row_index == len(table.rows) - 1 and
                             _archived_next_period_header(table, following, row, page, result.observations)):

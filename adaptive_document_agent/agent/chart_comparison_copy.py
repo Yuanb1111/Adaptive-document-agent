@@ -1,5 +1,6 @@
 """Project complete time scopes into chart copy without altering the cited source."""
 import re
+from datetime import date
 
 from adaptive_document_agent.services.calendar_claims import literal_calendar_dates
 
@@ -9,6 +10,10 @@ _AS_OF_RANGE = re.compile(
     rf'^For as (?:of|at) (?P<first>{_DATE}) (?P<link>through|to) (?:as (?:of|at) )?'
     rf'(?P<last>{_DATE})(?=, )', re.I)
 _WINDOW = r'(?:year|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\d+) months?) ended'
+_ISO_DAY = r'\d{4}-\d{2}-\d{2}'
+_DUPLICATE_ANNUAL_SCOPE = re.compile(
+    rf'(^|(?<=[.!?])\s+| — )For the years ended (?P<dates>{_ISO_DAY}(?:, {_ISO_DAY})+), '
+    r'the source reports that for the years ended (?P=dates), ', re.I)
 _SCOPE = re.compile(rf'^For (?:the )?(?P<first>{_WINDOW}) (?P<date>{_DATE})'
                     rf'(?: (?P<link>to|through) (?:the )?(?P<last>{_WINDOW}) (?P<end>{_DATE}))?(?=, )', re.I)
 _REPEATED_LEG = re.compile(
@@ -21,6 +26,14 @@ def reader_comparisons(text, *, named_periods=True):
     """Remove a duplicate introductory preposition and repeat an explicit shared endpoint."""
     text = _AS_OF_RANGE.sub(r'From \g<first> \g<link> \g<last>', text)
     if named_periods:
+        # A chart bullet can contain several complete, independently scoped
+        # source statements. Only change the preamble of a dated statement.
+        start = r'(^|(?<=[.!?])\s+| — )'
+        text = re.sub(start + rf'For (as (?:of|at)) (?={_DATE}, )',
+                      lambda m: m[1] + m[2].capitalize() + ' ', text, flags=re.I)
+        text = re.sub(start + rf'For (?:the )?years ended (?={_DATE}(?:, | and ))',
+                      r'\1For the years ended ', text, flags=re.I)
+        text = _DUPLICATE_ANNUAL_SCOPE.sub(_one_annual_scope, text)
         text = re.sub(r'^For ((?:Track Record|Review|Reporting|Forecast|Reference) Period)(?=, )',
                       r'During the \1', text, flags=re.I)
     text = re.sub(r'^For (from|as of|as at|between|since|throughout|during|within)\s+',
@@ -45,17 +58,39 @@ def reader_comparisons(text, *, named_periods=True):
     return _REPEATED_LEG.sub(repeat, _SCOPE.sub(scope, text))
 
 
-def display_driver_scopes(paragraphs, drivers):
+def _one_annual_scope(match):
+    try:
+        dates = [date.fromisoformat(token) for token in match['dates'].split(', ')]
+    except ValueError:
+        return match[0]
+    periods = [f'{day:%B} {day.day}, {day.year}' for day in dates]
+    return match[1] + 'For the years ended ' + ', '.join(periods[:-1]) + ' and ' + periods[-1] + ', the source reports that '
+
+
+def spell_explicit_flow_dates(text):
+    """Spell an already named flow window's exact endpoint, retaining its duration."""
+    def spell(match):
+        try:
+            day = date.fromisoformat(match['day'])
+        except ValueError:
+            return match[0]
+        return f'{match["window"]} {day:%B} {day.day}, {day.year}'
+    return re.sub(rf'\b(?P<window>{_WINDOW}) (?P<day>{_ISO_DAY})(?![\w-])', spell, text, flags=re.I)
+
+
+def display_driver_scopes(paragraphs, drivers, *, legacy=False, speakers=()):
     """Render a complete list of period labels or a bound topic before its attribution."""
     from .reported_source_context import qualified_source_scope
     labels = {qualified_source_scope(driver) for driver in drivers}
+    subjects = '|'.join([r'the (?:source|table|company|filing)', *map(re.escape, speakers)])
     def render(text):
-        prefix, separator, body = text.partition(', the source ')
-        if not separator:
+        attribution = re.search(r', (the source) ' if legacy else rf', ({subjects}) ', text)
+        if not attribution:
             return text
+        prefix, separator, body = text[:attribution.start()], attribution[0], text[attribution.end():]
         scope = prefix.removeprefix('For ')
-        if '; ' in scope:
-            fields = scope.split('; ')
+        if '; ' in scope or (not legacy and re.match(rf'(?:the )?{_WINDOW} ', scope, re.I) and ' and ' in scope):
+            fields = scope.split('; ') if legacy else re.split(r'; | and ', scope)
             windows = [re.fullmatch(rf'(?:the )?({_WINDOW}) ({_DATE})', f, re.I) for f in fields]
             dates = [re.fullmatch(rf'as (?:of|at) ({_DATE})', f, re.I) for f in fields]
             if all(windows) and all(literal_calendar_dates(m[2]) for m in windows):
@@ -74,6 +109,60 @@ def display_driver_scopes(paragraphs, drivers):
             # A generated heading may be a proper name. Display the exact
             # label on its own instead of guessing its article or casing.
             if re.fullmatch(r"[A-Z][a-z][\w’'& ()/-]*", scope) and ' ' in scope:
-                return scope + ' — The source ' + body
+                return scope + ' — ' + attribution[1][:1].upper() + attribution[1][1:] + ' ' + body
         return text
     return [render(text) for text in paragraphs]
+
+
+def published_driver_scopes(paragraphs, drivers, *, previous=False):
+    lines = [spell_explicit_flow_dates(text) for text in display_driver_scopes(paragraphs, drivers)]
+    if previous:
+        return lines
+    from .reported_source_context import qualified_source_scope
+    for driver in drivers:
+        label = qualified_source_scope(driver)
+        named_topic = re.fullmatch(r"[A-Z][a-z][\w’'& ()/–-]*", label) and ' ' in label
+        dated_topic = re.fullmatch(r"((?:19|20)\d{2})(?: to |[–-])((?:19|20)\d{2}) ([A-Za-z][\w’'& ()/-]*)", label)
+        if not (named_topic or dated_topic) or re.match(
+                r'^(?:as (?:of|at)|from|between|during|since|(?:the )?(?:years?|months?) ended)\b', label, re.I):
+            continue
+        speaker = re.match(r'^the (?:source|prospectus|filing|company|table|report)\b',
+                           getattr(driver, 'description', ''), re.I)
+        if not speaker:
+            continue
+        attribution = speaker[0].lower()
+        # Match the author-owned label and speaker together. The publisher
+        # sometimes supplied a second subject before a complete source sentence.
+        scopes = [label]
+        if dated_topic:
+            scopes.append(f'{dated_topic[1]}–{dated_topic[2]} {dated_topic[3]}')
+        for scope in dict.fromkeys(scopes):
+            prefix = r'(?:For ' + re.escape(scope) + r', |' + re.escape(scope) + r' — )'
+            pattern = re.compile(r'(^|(?<=[.!?])\s+)' + prefix + r'(?:[Tt]he source )?'
+                                 + re.escape(attribution) + r'\b', re.I)
+            lines = [pattern.sub(lambda m: m[1] + scope + ' — ' + attribution.capitalize(), line)
+                     for line in lines]
+    return lines
+
+
+def source_owned_chart_sentences(paragraphs, drivers):
+    """Recover original period wording and already authored subjects after numeric validation."""
+    from adaptive_document_agent.services.calendar_claims import restore_coordinated_flow_dates
+    lines = list(paragraphs)
+    for driver in drivers:
+        description = getattr(driver, 'description', '')
+        lines = [restore_coordinated_flow_dates(line, description) for line in lines]
+        # A compound subject can already belong to the author. Only remove
+        # the extra publisher-supplied subject immediately before its exact
+        # reporting clause, preserving the author's noun phrase and casing.
+        speaker = re.match(r"^(the [\w’'-]+(?: [\w’'-]+){0,5}?) (reports?|presents?)\b", description, re.I)
+        if not speaker:
+            continue
+        subject = speaker[1][:1].lower() + speaker[1][1:]
+        clause = re.escape(subject + ' ' + speaker[2]) + r'\b'
+        lines = [re.sub(r'([,] | — )([Tt])he source (?=' + clause + ')',
+                        lambda m: m[1], line) for line in lines]
+        lines = display_driver_scopes(lines, [driver], speakers=[subject])
+        lines = [re.sub(r'( — )' + re.escape(subject) + r'(?= ' + re.escape(speaker[2]) + r'\b)',
+                        lambda m: m[1] + speaker[1][:1].upper() + speaker[1][1:], line) for line in lines]
+    return lines

@@ -147,11 +147,23 @@ def repair_retained_source_copy(gateway, result, previous=None, *, driver_wordin
         if record.get('chart_interpretation'):
             from .chart_publication import distinct_table_rows, reader_copy
             original_observations=[by_id[k] for k in slide.observation_ids]
-            from .chart_comparison_copy import display_driver_scopes
+            from .chart_comparison_copy import display_driver_scopes, published_driver_scopes
             current_main,current_parts=reader_copy(old[0],old[1],original_drivers[iid],
                 original_observations,context['source_rows'],result=result,legacy_scopes=True)
             acceptable.append([current_main,*current_parts])
-            acceptable.append([current_main,*display_driver_scopes(current_parts,original_drivers[iid])])
+            acceptable.append([current_main,*display_driver_scopes(current_parts,original_drivers[iid],legacy=True)])
+            earlier_parts = published_driver_scopes(current_parts,original_drivers[iid],previous=True)
+            acceptable.append([current_main,*earlier_parts])
+            published, published_parts = reader_copy(old[0], old[1], original_drivers[iid],
+                original_observations, context['source_rows'], result=result)
+            acceptable.append([published,*published_parts])
+            if published != current_main and 'became ' in old[0] and ' negative from ' in old[0]:
+                signed,signed_parts=reader_copy(old[0],old[1],original_drivers[iid],original_observations,
+                    context['source_rows'],result=result,signed_cash_caption=True)
+                acceptable.append([signed,*signed_parts])
+            acceptable.append([published,*published_driver_scopes(current_parts,original_drivers[iid])])
+            if published != current_main:
+                acceptable.append([published,*earlier_parts])
             prior_main,prior_parts=reader_copy(old[0],old[1],original_drivers[iid],original_observations,context['source_rows'])
             acceptable.append([prior_main,*prior_parts])
             from adaptive_document_agent.validation.flow_date_notation import expand_bound_flow_captions

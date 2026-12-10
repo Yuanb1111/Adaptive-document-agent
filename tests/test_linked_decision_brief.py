@@ -3,6 +3,86 @@ import pytest
 from adaptive_document_agent.agent.linked_decision_brief import DecisionDraft, _bind
 
 
+def test_reviewed_comparison_conditions_survive_binding_compression_and_numeric_checks():
+    from adaptive_document_agent.agent.linked_decision_brief import DecisionPoint, _bind_seed, _review_packet, _revise
+    from adaptive_document_agent.services.executive_brief import brief_items, validate_executive_brief
+    from tests.test_compact_summary_v111 import fixture
+
+    result, _, _ = fixture(2)
+    quote = 'Existing resources cover 12 months. New resources cover 20 months. Both assume a fee of USD 40.'
+    pages = {1:quote, 2:'Deliveries depend on the current order schedule.'}
+    first = result.document.pages[0]
+    result.document.pages = [first.model_copy(update={'page_number':k, 'text':text}) for k,text in pages.items()]
+    result.document.page_count = len(pages)
+    blocks = {str(k):dict(page=k, text=text) for k,text in pages.items()}
+    exhibits = {key:dict(title=key, pdf_pages=[i], rows=[]) for i,key in [(1,'Coverage'),(2,'Deliveries')]}
+    point = dict(heading='Coverage', judgment='Coverage depends on resources.', exhibit_ids=['Coverage'],
+                 source_block_ids=['1'], comparison_table=dict(headers=['Resources','Coverage'], rows=[
+                     ['Existing resources','12 months'], ['New resources','20 months']]))
+    draft = DecisionDraft(title='Funding', points=[point, dict(heading='Orders', judgment=pages[2],
+        exhibit_ids=['Deliveries'], source_block_ids=['2'])])
+    assert 'source_detail' not in DecisionPoint.model_json_schema()['properties']
+    assert 'source_detail' not in draft.points[0].model_dump()
+    packet = dict(reader_request='Explain the material conditions.', maximum_points=3, comparison_points={0},
+                  exhibits=exhibits, original_blocks=blocks)
+    detail = 'Both estimates assume a fee of USD 40.'
+    calls = []
+    class Client:
+        def generate_structured(self, messages, schema, **kwargs):
+            calls.append(schema.__name__)
+            if schema.__name__ == 'DecisionRevisions':
+                assert 'source_detail' in schema.model_json_schema()['$defs']['DecisionWithComparison0']['required']
+                return schema(point_0=dict(point, judgment=point['judgment'] * 20, source_detail=detail))
+            assert detail in messages[-1]['content']
+            return schema(point_0=[point['judgment']])
+    fixed = _revise(Client(), result, draft, {0:['Show the fee applicable to both cases.']}, packet, None)
+    brief = _bind(fixed, exhibits, blocks, 3)
+    assert calls == ['DecisionRevisions', 'CondensedDecisionFinding']
+    assert _bind_seed(brief, blocks, pages, result).model_dump() == fixed.model_dump()
+    assert fixed.points[1] == draft.points[1]
+    assert _review_packet(packet, fixed, brief)['findings']['points'][0]['source_detail'] == detail
+    result.executive_brief = brief
+    assert detail in brief_items(result)[0].text
+    brief.items[0].source_detail = detail.replace('40', '49')
+    assert validate_executive_brief(brief, result, excerpts=pages)
+
+
+@pytest.mark.parametrize('extra', ['unquoted_column', 'partly_supported'])
+def test_table_source_errors_repair_cells_without_another_prose_rewrite(extra):
+    from adaptive_document_agent.agent.brief_decision_compression import fit_decisions
+    from adaptive_document_agent.agent.linked_decision_brief import ProposedPoint
+    from adaptive_document_agent.models.executive_brief import BriefComparisonTable
+    from tests.test_compact_summary_v111 import fixture
+
+    result, _, _ = fixture(1)
+    text = 'With existing resources, coverage is twelve months. With new resources, coverage is twenty months.'
+    result.document.pages[0].text = text
+    blocks = {'a':dict(page=1, text=text)}
+    table = BriefComparisonTable(headers=['Resources','Coverage'], rows=[
+        ['existing resources','twelve months'],['new resources','twenty months']])
+    prior = ProposedPoint(heading='Coverage', judgment='Coverage depends on resources.',
+        exhibit_ids=['coverage'], source_block_ids=['a'], comparison_table=table)
+    prefixes = ['Base case', 'Upside' if extra == 'unquoted_column' else 'new resources']
+    expanded = BriefComparisonTable(headers=['Case',*table.headers],
+        rows=[[label,*row] for label,row in zip(prefixes,table.rows,strict=True)])
+    patch = prior.model_copy(update={'judgment':prior.judgment * 23, 'comparison_table':expanded})
+    operations = []
+    class Client:
+        def generate_structured(self, messages, schema, **kwargs):
+            operations.append(schema.__name__)
+            if schema.__name__ == 'LiteralBriefTableCells':
+                return schema(r0_c0='existing resources')
+            return schema(point_0=[prior.judgment])
+    fixed = fit_decisions(Client(), result, {0:patch}, {0:['Check the scenario comparison.']},
+                          blocks, previous_points=[prior])[0]
+    assert fixed.judgment == prior.judgment and patch.comparison_table == expanded
+    if extra == 'unquoted_column':
+        assert operations == ['CondensedDecisionFinding'] and fixed.comparison_table == table
+    else:
+        assert operations == ['CondensedDecisionFinding','LiteralBriefTableCells']
+        assert fixed.comparison_table.rows == [['existing resources',*table.rows[0]],['new resources',*table.rows[1]]]
+
+
 @pytest.mark.parametrize('fault', ['fits', 'overflow', 'missing', 'foreign'])
 def test_oversized_decision_rewrites_both_sentences_within_the_existing_retry(fault):
     import json
@@ -71,6 +151,128 @@ def test_chart_basis_revision_can_only_use_observations_actually_plotted(selecte
         assert point.exhibit_ids == [choices[selected]['exhibit_id']]
         assert point.judgment == choices[selected]['measure']+' warrant a closer look. The forecast remains conditional.'
         assert point.source_block_ids==['p1_b1']
+
+
+def test_period_range_expansion_requires_both_endpoints_in_one_cited_series():
+    from adaptive_document_agent.agent.brief_plotted_basis import _full_period_ranges
+    first = dict(measure='Volume', period='FY2021', unit='units', pdf_pages=[2])
+    last = dict(first, period='FY2023')
+    interim = [dict(first, period=p) for p in ('6M2023', '6M2024')]
+    def expand(rows, text='FY2021–23.'):
+        return _full_period_ranges(text, {'e': {'rows': [first, *rows]}}, {2})
+    assert expand([last]) == 'FY2021–FY2023.'
+    assert expand(interim, '6M2023–24') == '6M2023–6M2024'
+    for wrong in [dict(last, measure='Share'), dict(last, pdf_pages=[3]), dict(last, unit='kg'),
+                  dict(last, period='6M2023'), dict(last, period='FY1923')]:
+        assert expand([wrong]) == 'FY2021–23.'
+    assert expand([last, dict(last, period='FY2123')]) == 'FY2021–23.'
+    for text in ['2021–23', 'FY2021–23%', 'FY2021–23.5', 'FY2021–23 %', '23', 'FY2021–FY2023']:
+        assert expand([last], text) == text
+
+
+def test_reopened_measure_objection_refocuses_existing_chart_and_rechecks_all_findings():
+    import json
+    from adaptive_document_agent.agent.linked_decision_brief import linked_decision_brief
+    from tests.test_compact_summary_v111 import fixture
+
+    result, _, _ = fixture(1)
+    source = 'Orders increased. Shipments declined. Inventory also increased.'
+    result.document.pages[0].text = source
+    blocks = {'p1_b1': dict(page=1, text=source)}
+    charts = {name: dict(title=name, pdf_pages=[1], rows=[dict(measure=name, plotted=True)])
+              for name in ('Orders', 'Shipments')}
+    points = [dict(heading=name, judgment=text, exhibit_ids=[chart], source_block_ids=['p1_b1'])
+              for name, text, chart in [('Demand', 'Orders increased.', 'Orders'),
+                                        ('Supply', 'Monitor the inventory position.', 'Shipments')]]
+    calls = []
+    class Editor:
+        def generate_structured(self, messages, schema, **kwargs):
+            name = schema.__name__
+            calls.append(name)
+            request = json.loads(messages[-1]['content'].split('\n', 1)[1].rsplit('\n', 1)[0])
+            if name == 'DecisionDraft':
+                return schema(title='Operations', points=points)
+            if name == 'DecisionRevisions':
+                return schema(point_0=dict(points[0], judgment='Monitor whether orders keep increasing.'))
+            if name == 'ChartFindingRevision':
+                assert request['heading'] == 'Shipments' and list(request['original_passages']) == ['p1_b1']
+                return schema(alternatives=[dict(chart_decision='Shipments declined. Monitor for a recovery.',
+                                                 source_context='Inventory also increased.')])
+            assert name == 'DecisionReview' and len(request['reader_links']) == 2
+            review = calls.count(name)
+            return schema(verdicts=[
+                dict(point=0, issue='Explain the decision about orders.' if review == 1 else ''),
+                dict(point=1, issue='Inventory is not plotted on Shipments (p1_b1).' if review == 2 else '',
+                     primary_measure_not_plotted=review == 2)])
+    brief = linked_decision_brief(Editor(), result, dict(user_focus='Operations', evidence_blocks=blocks,
+        output_limits=dict(maximum_findings=2)), {1:source}, [], charts)
+    assert calls == ['DecisionDraft', 'DecisionReview', 'DecisionRevisions', 'DecisionReview',
+                     'ChartFindingRevision', 'DecisionReview']
+    assert brief.items[0].text == 'Monitor whether orders keep increasing.'
+    assert brief.items[1].label == 'Shipments' and brief.items[1].analysis_slide_ids == ['Shipments']
+    assert brief.items[1].evidence[0].text == source
+
+
+def test_refocused_finding_keeps_actual_chart_unit_links_and_siblings():
+    import json
+    from adaptive_document_agent.agent.brief_plotted_basis import refocus_linked_finding
+    draft = DecisionDraft(title='Capacity', points=[
+        dict(heading='Mix shifted', judgment='The proportional mix shifted.', exhibit_ids=['e1'], source_block_ids=['b1']),
+        dict(heading='Supply risk', judgment='Supply remains concentrated.', exhibit_ids=['e2'], source_block_ids=['b2'])])
+    packet = dict(reader_request='', exhibits={'e1':dict(rows=[
+        dict(measure='Volume', plotted=True, unit='units', period='FY2023', value='912'),
+        dict(measure='Share', plotted=False, unit='%', period='FY2023', value='25')])},
+        original_blocks={'b1':dict(page=1, text='Volume was 912 units and its share was 25%.'),
+                         'b2':dict(page=2, text='Foreign supply finding.')})
+    calls = []
+    class Client:
+        def generate_structured(self, messages, schema, **kwargs):
+            data = json.loads(messages[-1]['content'].split('\n', 1)[1].rsplit('\n', 1)[0])
+            assert data['heading'] == 'Volume' and list(data['original_passages']) == ['b1']
+            assert data['linked_charts']['e1']['rows'][0]['unit'] == 'units'
+            calls.append(schema.__name__)
+            return schema(alternatives=[dict(chart_decision='x' * 480, source_context='Oversized.'),
+                dict(chart_decision='The chart establishes a volume baseline.', source_context='The filing also reports its share.')])
+    revised = refocus_linked_finding(Client(), draft, 0, [['Share is not plotted.']], packet, None)
+    assert calls == ['ChartFindingRevision']
+    assert revised.points[0].heading == 'Volume' and 'baseline.' in revised.points[0].judgment
+    assert revised.points[1] == draft.points[1]
+    assert revised.points[0].source_block_ids == ['b1'] and revised.points[0].exhibit_ids == ['e1']
+    assert refocus_linked_finding(Client(), draft, 0, [['Read the separate source p3_b1.']], packet, None) is None
+    packet['exhibits']['e1']['rows'][1]['plotted'] = True
+    assert refocus_linked_finding(Client(), draft, 0, [], packet, None) is None
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize('chosen', [True, False])
+def test_supplementary_passages_need_a_semantic_selection_and_keep_existing_links(chosen):
+    import json
+    from adaptive_document_agent.agent.decision_exhibit_citations import supplement_reviewed_evidence
+    draft = DecisionDraft(title='Supply', points=[
+        dict(heading='Orders', judgment='Watch orders and capacity.', exhibit_ids=['a'], source_block_ids=['p1_b1']),
+        dict(heading='Shipments', judgment='Shipments increased.', exhibit_ids=['b'], source_block_ids=['p3_b1'])])
+    blocks = {k:dict(page=i, text=t) for k,i,t in [('p1_b1',1,'Orders increased.'),
+        ('p2_b1',2,'Training constrains capacity.'), ('p3_b1',3,'Shipments increased.')]}
+    packet = dict(original_blocks=blocks, exhibits={'a':dict(title='Orders'), 'b':dict(title='Shipments')})
+    calls = []
+    class Reader:
+        def generate_structured(self, messages, schema, **kwargs):
+            request = json.loads(messages[-1]['content'].split('\n', 1)[1].rsplit('\n', 1)[0])
+            assert request['additional_sources'] == {'p2_b1':blocks['p2_b1']}
+            assert request['current_sources'] == {'p1_b1':blocks['p1_b1']}
+            assert set(request['linked_exhibits']) == {'a'}
+            calls.append(schema.__name__)
+            return schema(additions=['p2_b1'] if chosen else [])
+    def run(refs):
+        return supplement_reviewed_evidence(Reader(), draft, 0, ['Check the capacity source.'], refs, packet, None)
+    assert run({'p1_b1'}) is None and run({'p2_b1','p99_b1'}) is None and not calls
+    revised = run({'p2_b1'})
+    assert calls == ['DecisionSupportingPassages']
+    if chosen:
+        assert revised.points[0] == draft.points[0].model_copy(update={'source_block_ids':['p1_b1','p2_b1']})
+        assert revised.points[1] == draft.points[1]
+    else:
+        assert revised is None
 
 
 @pytest.mark.parametrize('fault', ['short_year', 'foreign', 'all_invalid'])

@@ -24,7 +24,7 @@ def choose_numeric_wording(proposal, blocks, result, excerpts=None):
         if not 12 <= len(text.strip()) <= 475:
             continue
         item = ExecutiveBriefItem(label=primary.heading, text=text.strip(), evidence=evidence,
-                                  comparison_table=primary.comparison_table,
+                                  comparison_table=primary.comparison_table, source_detail=primary.source_detail,
                                   analysis_slide_ids=list(dict.fromkeys(primary.exhibit_ids)))
         if not validate_executive_brief(ExecutiveBrief(items=[item]), result, excerpts=excerpts):
             return primary.model_copy(update={'judgment': text.strip()})

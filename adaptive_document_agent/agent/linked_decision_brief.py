@@ -3,6 +3,7 @@ import json
 import re
 
 from pydantic import BaseModel, ConfigDict, Field, create_model
+from pydantic.json_schema import SkipJsonSchema
 
 from adaptive_document_agent.models.executive_brief import BRIEF_LABEL_LIMIT, BriefComparisonTable, BriefQuote, ExecutiveBrief, ExecutiveBriefItem
 from adaptive_document_agent.services.executive_brief import validate_executive_brief
@@ -17,6 +18,7 @@ class DecisionPoint(BaseModel):
     model_config = ConfigDict(extra='forbid')
     heading: str = Field(min_length=1, max_length=BRIEF_LABEL_LIMIT)
     judgment: str = Field(min_length=12, max_length=475)
+    source_detail: SkipJsonSchema[str] = Field(default='', max_length=550, exclude_if=lambda text: not text)
     exhibit_ids: list[str] = Field(min_length=1, max_length=2)
     source_block_ids: list[str] = Field(min_length=1, max_length=6)
     comparison_table: BriefComparisonTable | None = Field(default=None, exclude_if=lambda v: v is None,
@@ -121,7 +123,7 @@ def _saved_decisions(result,context,blocks):
             if record['pending'] or record['unavailable'] or not checkpoint_context_matches(record,brief,result):
                 continue
             draft=DecisionDraft(title=brief.title,points=[DecisionPoint(heading=p.label,judgment=p.text,
-                exhibit_ids=p.analysis_slide_ids,comparison_table=p.comparison_table,
+                exhibit_ids=p.analysis_slide_ids,comparison_table=p.comparison_table,source_detail=p.source_detail,
                 source_block_ids=[block_key[(q.page,q.text)] for q in p.evidence])
                 for p in brief.items])
             errors={int(i):v for i,v in record['checked'].items() if v}
@@ -184,10 +186,19 @@ def _revise(gateway,result,previous,feedback,packet,cancelled):
     numeric = {i for i in indices if i not in rebase and any(': unsupported numeric claims ' in e for e in feedback[i])}
     fields = {f'point_{i}':(PlottedDecision if i in rebase else
                             NumericDecisionRevision if i in numeric else ProposedPoint, ...) for i in indices}
-    for i in set(indices) & set(packet.get('comparison_points', ())):
+    comparison_points = set(indices) & set(packet.get('comparison_points', ()))
+    detailed = {i for i in indices if previous.points[i].comparison_table and
+                (i in comparison_points or previous.points[i].source_detail)}
+    for i in comparison_points | detailed:
         base = fields[f'point_{i}'][0]
+        extra = {}
+        if i in detailed:
+            extra['source_detail'] = (str, Field(max_length=550, description=
+                'Visible source qualifications for the comparison. Give the exact shared assumptions, '
+                'scope and terms from this point’s cited evidence. Identify conditions that apply only '
+                'to particular scenarios. Use an empty string if already fully visible.'))
         fields[f'point_{i}'] = (create_model('DecisionWithComparison' + str(i), __base__=base,
-            comparison_table=(BriefComparisonTable, ...)), ...)
+            comparison_table=(BriefComparisonTable, ...), **extra), ...)
     split = ''
     if (not rebase and len(indices) == 1 and history.get(indices[0])
             and len(previous.points) < min(4, packet['maximum_points'])):
@@ -216,7 +227,9 @@ def _revise(gateway,result,previous,feedback,packet,cancelled):
         'If magnitude is decisive, state the exact source estimate with its condition. Distinguish '
         'the latest comparable interval from longer trends and a changing amount from its rate or share. '
         'For a point requesting basis_id, choose one available plotted measure first. Write its predicate '
-        'as a decision about that measure. This becomes the first sentence. Keep unplotted forecasts in '
+        'as a decision about that measure. Base the heading and the condition for changing the decision '
+        'on that same plotted unit and horizon. Replace a rejected heading about a different measure. '
+        'This becomes the first sentence. Keep unplotted forecasts in '
         'the qualification with their decisive assumptions, or explain the condition qualitatively. '
         'When a comparison_table is requested, put each supported alternative and outcome in its own '
         'visible row. Copy cells verbatim from this finding’s original blocks. Include baseline, changed '
@@ -237,6 +250,14 @@ def _revise(gateway,result,previous,feedback,packet,cancelled):
             exhibit_directory={k:dict(title=v['title'], pages=v['pdf_pages']) for k,v in exhibits.items()},
             exhibits={k:v for k,v in exhibits.items() if set(v['pdf_pages'])&pages}
         ),ensure_ascii=False,separators=(',',':')))]
+    if detailed:
+        messages[0]['content'] += (
+            ' For findings requesting source_detail, readers see that paragraph with the judgment and '
+            'the table. Keep the plotted conclusion, its material drivers and the decision trigger in '
+            'the short judgment. Put the precise common assumptions and any scenario-specific '
+            'terms in source_detail, indicating which rows they qualify. Aim for 350 characters '
+            'in that paragraph. Each paragraph may cite the '
+            'same selected blocks. Keep each outcome attached to its own scenario in the table.')
     edits=complete_budget_output(gateway,messages,schema,{},audit_key='output_attempts',
                                  token_limits=(8000,16000),stage='report',cancelled=cancelled)
     points=list(previous.points)
@@ -251,6 +272,7 @@ def _revise(gateway,result,previous,feedback,packet,cancelled):
         proposals[i] = reply.proposal(bases, exhibits)
         if getattr(reply, 'comparison_table', None) is not None:
             proposals[i].comparison_table = reply.comparison_table
+            proposals[i].source_detail = getattr(reply, 'source_detail', '')
     if getattr(edits, 'additional_point', None) is not None:
         proposals[len(points)] = edits.additional_point
         feedback = {**feedback, len(points):feedback[indices[0]]}
@@ -273,7 +295,8 @@ def _revise(gateway,result,previous,feedback,packet,cancelled):
         patches[i] = patch
     from .brief_decision_compression import fit_decisions
     for i, patch in fit_decisions(gateway, result, patches, feedback, packet['original_blocks'],
-                                  prior_review_questions=history, exhibits=exhibits, cancelled=cancelled).items():
+                                  prior_review_questions=history, exhibits=exhibits,
+                                  previous_points=previous.points, cancelled=cancelled).items():
         point = DecisionPoint.model_validate(patch.model_dump())
         if i == len(points):
             points.append(point)
@@ -338,7 +361,8 @@ def _bind_seed(seed, blocks, excerpts, result):
                 excerpts[quote.page]=excerpts.get(quote.page,'')+'\n[SEPARATE SOURCE PASSAGE]\n'+quote.text
             refs.append(key)
         points.append(PriorDecision(heading=item.label,judgment=item.text,exhibit_ids=item.analysis_slide_ids,
-                                    source_block_ids=refs,comparison_table=item.comparison_table))
+                                    source_block_ids=refs,comparison_table=item.comparison_table,
+                                    source_detail=item.source_detail))
     return PriorDecisions(title=seed.title,points=points)
 
 
@@ -380,6 +404,7 @@ def _bind(draft, exhibits, blocks, limit):
         if any(not {q.page for q in evidence}.intersection(exhibits[k]['pdf_pages']) for k in targets):
             raise ValueError(f'Point {i} must cite an original block from each linked exhibit and cite its other material claims.')
         items.append(ExecutiveBriefItem(label=point.heading,text=point.judgment,comparison_table=point.comparison_table,
+                                        source_detail=point.source_detail,
                                         evidence=evidence,analysis_slide_ids=targets))
     if len({x.label.casefold() for x in items})!=len(items):
         raise ValueError('Give every finding a distinct heading.')
@@ -467,7 +492,9 @@ def linked_decision_brief(gateway,result,payload,excerpts,topics,exhibits,*,canc
             for i,p in enumerate(seeded.points) if not p.exhibit_ids}
     reviews = 0
     review_history = {}
+    approved_points = {}
     unplotted_points = set()
+    attempted_chart_revisions = set()
     comparison_points = set()
     for attempt in range(6):
         amendment_base = None
@@ -480,11 +507,23 @@ def linked_decision_brief(gateway,result,payload,excerpts,topics,exhibits,*,canc
             draft=previous
         elif previous is not None and feedback and all(isinstance(k,int) for k in feedback):
             draft = None
+            if len(feedback) == 1:
+                target = next(iter(feedback))
+                same_approved_point = approved_points.get(target) == previous.points[target]
+                if (target in unplotted_points and target not in comparison_points
+                        and (target in attempted_chart_revisions or same_approved_point)):
+                    from .brief_plotted_basis import refocus_linked_finding
+                    draft = refocus_linked_finding(gateway, previous, target, review_history[target], packet, cancelled,
+                                                   result=result, excerpts=excerpts)
             if len(feedback) == 1 and not (unplotted_points | comparison_points).intersection(feedback):
                 index = next(iter(feedback))
                 questions = review_history.get(index, [])
                 cited = set(re.findall(r'\bp\d+_b\d+\b', ' '.join(feedback[index])))
-                if (len(questions) >= 2 and feedback[index] == questions[-1]
+                if same_approved_point and cited.difference(previous.points[index].source_block_ids):
+                    from .decision_exhibit_citations import supplement_reviewed_evidence
+                    draft = supplement_reviewed_evidence(gateway, previous, index, feedback[index], cited,
+                                                         packet, cancelled)
+                if (draft is None and len(questions) >= 2 and feedback[index] == questions[-1]
                         and (len(previous.points[index].judgment) <= 350
                              or len(previous.points) >= min(4, packet['maximum_points']))
                         and cited <= set(previous.points[index].source_block_ids)):
@@ -497,6 +536,7 @@ def linked_decision_brief(gateway,result,payload,excerpts,topics,exhibits,*,canc
                 draft=_revise(gateway,result,previous,feedback,
                               {**packet, 'excerpts': excerpts, 'prior_review_questions': history,
                                'unplotted_points':unplotted_points, 'comparison_points':comparison_points},cancelled)
+                attempted_chart_revisions.update(unplotted_points.intersection(feedback))
         else:
             draft=_received_draft(gateway,messages,packet,result,cancelled)
         previous=draft
@@ -555,7 +595,12 @@ def linked_decision_brief(gateway,result,payload,excerpts,topics,exhibits,*,canc
         # The provider bills reasoning against the same output cap. A full
         # cross-check can consume 5,200 tokens before emitting its first verdict.
         # Never try to recover an incomplete review with a format repair.
-        response=gateway.generate_structured([dict(role='system',content=review),
+        check_copy = review
+        if any(point.source_detail for point in draft.points):
+            check_copy += (' Read source_detail as a visible second paragraph on that finding. Check '
+                'both paragraphs and every table row together against their own original blocks. Verify '
+                'which assumptions qualify all scenarios and which apply only to particular rows.')
+        response=gateway.generate_structured([dict(role='system',content=check_copy),
             untrusted_document_message(json.dumps(verify,ensure_ascii=False,separators=(',',':')))],
             DecisionReview,stage='report',allow_repair=False,max_tokens=10000,cancelled=cancelled)
         expected=set(range(len(brief.items)))
@@ -570,6 +615,7 @@ def linked_decision_brief(gateway,result,payload,excerpts,topics,exhibits,*,canc
         comparison_points = {v.point for v in response.verdicts if v.comparison_table_needed}
         reviews += 1
         save_checks(result,context_key(brief,context,result),brief,checked,{},context)
+        approved_points.update({i: draft.points[i] for i, issues in checked.items() if not issues})
         feedback={i:errors for i,errors in checked.items() if errors}
         if not feedback:
             return brief

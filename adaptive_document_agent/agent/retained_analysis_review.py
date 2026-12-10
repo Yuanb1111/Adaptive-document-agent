@@ -304,6 +304,10 @@ def _review_retained_analysis(gateway, result, *, progress=None, rejected_review
     packet = {key: encode_record_runs(value, 'table_id') if key in record_fields else encode_records(value)
               for key, value in context.items() if key != 'slides'}
     wire_instructions = INSTRUCTIONS
+    from adaptive_document_agent.utils.record_encoding import AXIS_INSTRUCTIONS
+    from adaptive_document_agent.utils.source_layout_encoding import factor_page_coordinates
+    if factor_page_coordinates(packet.get('source_pages', [])):
+        wire_instructions += AXIS_INSTRUCTIONS
     if context['selection_record'].get('chart_interpretation'):
         wire_instructions += (' These analysis pages place historical measurements in their native exhibits. '
             'Audit the chart series, category, units, period labels and cited source as the quantitative display. '
@@ -351,8 +355,9 @@ def _review_retained_analysis(gateway, result, *, progress=None, rejected_review
         'from that slide rather than attributing source text or a candidate narrative to it. '
         'Read explicit limitations together with the sentence they qualify; a dated discussion '
         'scope does not assert measurement endpoints when the copy expressly disclaims them. '
-        'Return exactly one verdict per supplied slide ID. In the FIRST review enumerate ALL material '
-        'defects per slide together, including missing definitions, counterevidence, incorrect period '
+        'Return exactly one verdict per supplied slide ID. Give one short source-specific reason for each '
+        'fully supported slide. In the first review list all material defects on each rejected slide together, '
+        'including missing definitions, counterevidence, incorrect period '
         'scope, attribution and broken grammar. Identify the exact affected words, source page and '
         'what would resolve each issue. Distinguish material defects from preferences for extra detail. '
         'Trace each causal attribution to its grammatical subject in the cited passage. A cause '
@@ -371,7 +376,10 @@ def _review_retained_analysis(gateway, result, *, progress=None, rejected_review
         'assurance may remain unknown; it cannot be upgraded to audited or unaudited by inference. '
         'For source-authored pages, planned_source_citations identifies bound observation_ids '
         'and eligible_companion_rows by original source-row ID. Assess numeric completeness '
-        'within those eligible rows. Other source prose can require a material qualitative '
+        'within those eligible rows. When corroborated_reported_rates is supplied, check its literal '
+        'source passage and the separately bound calculation ID and chart endpoints. The same rounded '
+        'rate can have both provenances. An annualized rate and a cumulative change measure different things. '
+        'Other source prose can require a material qualitative '
         'qualification, but cannot authorize an additional amount, percentage, count or '
         'numeric threshold on that page. Distinguish annualized rates from cumulative changes. '
         'When the page gives a calculated rate '

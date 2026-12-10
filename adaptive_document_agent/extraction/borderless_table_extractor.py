@@ -11,6 +11,7 @@ from .normalizer import infer_unit_defaults
 from .column_roles import explicit_percentage
 from .borderless_layout import source_lines, column_anchors, header_supported_anchors, align_sparse_values, geometric_headers, is_wrapped_label, geometric_audit_statuses
 from .period_header_geometry import geometric_periods, MONTH_DURATION, month_count
+from .table_footnotes import starts_numbered_notes
 
 _VALUE = re.compile(r"(?<![A-Za-z0-9])(?:\(?[+-]?(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)\)?[%％]?|N/A(?![A-Za-z])|[—–]|-(?!\S))")
 _YEAR = re.compile(r"\b(?:19|20)\d{2}\b")
@@ -283,7 +284,9 @@ class BorderlessTableExtractor:
             new_year_header = any(len(_YEAR.findall(line)) >= 2 for line in intervening)
             narrative_break = any(len(line) > 115 or line.endswith('.') and not re.search(r'(?:\.\s*){2,}$',line)
                                   for line in intervening)
-            if gap > 4 or new_year_header or narrative_break:
+            notes_boundary = any(starts_numbered_notes(lines, i)
+                                 for i in range(prior.line_index + 1, row.line_index))
+            if gap > 4 or new_year_header or narrative_break or notes_boundary:
                 groups.append([row])
             else:
                 groups[-1].append(row)
@@ -292,6 +295,8 @@ class BorderlessTableExtractor:
     @staticmethod
     def _nearest_year_header(lines: list[str], first_row: int, *, allow_single=False) -> tuple[int | None, list[str]]:
         for index in range(first_row - 1, max(-1, first_row - 40), -1):
+            if starts_numbered_notes(lines, index):
+                break
             matches = list(_PERIOD_TOKEN.finditer(lines[index]))
             years = [re.sub(r'^of', '', m.group().replace(" ", ""), flags=re.I) for m in matches]
             # A contiguous header tier, not dates scattered through prose.

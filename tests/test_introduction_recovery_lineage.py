@@ -36,6 +36,28 @@ def test_parallel_qualification_needs_literal_progress_and_new_evidence(addition
     assert not review(3, 'Coverage applies ' + addition + '.', next_reason)
 
 
+def test_qualification_lost_during_multi_finding_repair_receives_one_scoped_edit():
+    from adaptive_document_agent.agent.introduction_audience_review import IntroductionAudienceReview
+    from adaptive_document_agent.agent.introduction_recovery import IntroductionRepairBudget
+    _, reading, _ = fixture(3)
+    first, other = reading.parts[:2]
+    first.source_text = 'Coverage applies under normal operating conditions with the original equipment.'
+    budget = IntroductionRepairBudget()
+    def reject(text, reason, attempt, extra=False):
+        values = [dict(part_id=p.id, required_meanings=[dict(meaning=m)])
+                  for p,m in ((first,text),(other,'One further claim.'))]
+        findings = [dict(kind='meaning', issue_type='missing_qualification', part_id=p.id,
+                         meaning_id=p.id+':meaning-1',current_meaning=v['required_meanings'][0]['meaning'],
+                         source_quote=p.source_text, reason=reason if p is first else 'Check the other claim.')
+                    for p,v in zip((first,other),values)]
+        verdict = IntroductionAudienceReview(accepted=False, reason=reason, findings=findings if extra else findings[:1])
+        return budget.allow_repair(values, verdict, reading, attempt=attempt)
+    assert reject('Coverage applies with the original equipment.', 'Restore normal operating conditions.', 1, True)
+    assert reject('Coverage applies under normal operating conditions.', 'Restore the original equipment.', 2)
+    assert budget.repair_recurring_meaning
+    assert not reject('Coverage applies under normal operating conditions.', 'Restore the original equipment.', 3)
+
+
 class SplitConditionClient:
     def __init__(self, reading, *, reject_again=False):
         self.reading = reading

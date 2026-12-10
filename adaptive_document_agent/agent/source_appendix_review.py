@@ -3,6 +3,7 @@ import json
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, create_model
+from pydantic.json_schema import SkipJsonSchema
 
 from adaptive_document_agent.models import ValidationIssue
 from adaptive_document_agent.models.executive_brief import BRIEF_LABEL_LIMIT, BriefQuote, ExecutiveBriefItem
@@ -19,6 +20,7 @@ class AppendixConclusion(BaseModel):
     label: str = Field(min_length=1, max_length=240)
     text: str = Field(min_length=1, max_length=1800)
     references: list[str] = Field(min_length=1, max_length=6)
+    source_detail: SkipJsonSchema[str] = Field(default='', max_length=550, exclude_if=lambda text: not text)
 
 
 class AppendixDisposition(BaseModel):
@@ -86,7 +88,8 @@ def _assemble(sections, passages, checks, brief):
             index = len(brief.items) + len(additions)
             indexes.append(index)
             bindings[str(index)] = list(dict.fromkeys(item.references))
-            additions.append(ExecutiveBriefItem(label=item.label, text=item.text, evidence=quotes(item.references)))
+            additions.append(ExecutiveBriefItem(label=item.label, text=item.text, evidence=quotes(item.references),
+                                                source_detail=item.source_detail))
         decisions.append(SourceDisposition(section_id=sid, disposition=row.disposition, reason=row.reason,
             evidence=quotes(row.references), brief_item_indexes=indexes))
     return SourceIntegrationDraft(additions=additions, decisions=decisions), {
@@ -117,7 +120,8 @@ def _reviewed_sections(entry, result, brief, checks, passages):
         sections[decision.section_id] = AppendixDisposition(section_id=decision.section_id,
             disposition=decision.disposition, reason=decision.reason, references=references(decision.evidence),
             existing_item_indexes=[i for i in decision.brief_item_indexes if i < len(brief.items)],
-            conclusions=[AppendixConclusion(label=item.label, text=item.text, references=references(item.evidence))
+            conclusions=[AppendixConclusion(label=item.label, text=item.text, references=references(item.evidence),
+                                            source_detail=item.source_detail)
                          for item in items])
     rebuilt, _ = _assemble(sections, passages, checks, brief)
     if rebuilt != draft:
@@ -176,13 +180,19 @@ def _retained_input(previous, result, brief, checks, passages):
         return None
 
 
-def _fit_conclusions(gateway, proposal, passages, entry):
+def _fit_conclusions(gateway, proposal, passages, entry, *, reviewed_sections=()):
     from adaptive_document_agent.validation.presentation_numeric_evidence import check_page_references
     items = {}
     fields = {}
     for section, row in enumerate(proposal.sections):
         for index, conclusion in enumerate(row.conclusions):
             key = f's{section}_i{index}'
+            if row.section_id in reviewed_sections and len(conclusion.text) > 550 and not conclusion.source_detail:
+                from .appendix_paragraphs import split_reviewed_body
+                paragraphs = split_reviewed_body(conclusion.text)
+                if paragraphs:
+                    conclusion.text, conclusion.source_detail = paragraphs
+                    entry.setdefault('visible_continuations', []).append(key)
             for field, limit in [('text', 550), ('label', BRIEF_LABEL_LIMIT)]:
                 if len(getattr(conclusion, field)) > limit:
                     address = key if field == 'text' else key + '_heading'
@@ -244,7 +254,7 @@ def _new_section_objection(attempts, feedback, original_count):
         draft = entry['draft']
         indexes = {i for decision in draft['decisions'] if decision['section_id'] == sid
                    for i in decision['brief_item_indexes']}
-        return tuple(item['text'].strip() for i, item in enumerate(draft['additions'], original_count)
+        return tuple((item['text'].strip(), item.get('source_detail', '')) for i, item in enumerate(draft['additions'], original_count)
                      if i in indexes)
 
     prior = [e for e in attempts[:-1] if 'review' in e]
@@ -297,11 +307,17 @@ def integrate_source_appendix(gateway, result, brief, checks, context, audit, pr
                 conclusions=(list[AppendixConclusion], Field(default_factory=list, max_length=remaining)))
             wire_schema = create_model('AppendixDispositions', __base__=AppendixDispositions,
                 sections=(list[bounded_row], Field(min_length=1, max_length=1)))
+        conclusion_limit = ('Each new conclusion has at most 550 characters.' if not feedback else
+            'For a previously reviewed section, use two complete sentences or paragraphs if needed '
+            'to retain a material distinction. Each paragraph must fit 550 characters. Put both in '
+            'the same text field, in reading order, with their supporting references. When comparing '
+            'arrangements, match each material condition or payment schedule to its own arrangement. '
+            'Keep the previously supported conditions in the revised copy.')
         writer = [{'role':'system', 'content': PLACEMENT +
             ' For each requested section_id decide covered, include or omit. Bind covered to existing '
             'zero-based brief item indexes. Include adds concise conclusions with precise source passage IDs. '
-            'Omit requires a source-supported reason. Keep accepted sections unchanged. Each new conclusion '
-            'has at most 550 characters. Use the available slots across all sections. Give each section '
+            'Omit requires a source-supported reason. Keep accepted sections unchanged. ' + conclusion_limit +
+            ' Use the available slots across all sections. Give each section '
             'one to four representative passage IDs supporting its disposition. Each conclusion separately '
             'cites up to six supporting passages. Keep each material number and its currency, scale, '
             'date and any table footnote grounded in the cited evidence. If a detailed figure is not '
@@ -352,11 +368,12 @@ def integrate_source_appendix(gateway, result, brief, checks, context, audit, pr
             fit_section_references(gateway, response, passages, checks, entry)
             response = wire_schema.model_validate(response.model_dump())
             entry['submitted_sections'] = response.model_dump(mode='json')
-            _fit_conclusions(gateway, response, passages, entry)
+            _fit_conclusions(gateway, response, passages, entry, reviewed_sections=feedback)
             updated = {row.section_id: row for row in response.sections}
             if len(updated) != len(response.sections) or set(updated) != pending:
                 raise ValueError('Return each requested section ID exactly once.')
-            if sum(len(row.conclusions) for row in updated.values()) > remaining:
+            from .appendix_paragraphs import fit_section_paragraphs
+            if not fit_section_paragraphs(updated, checks, passages, result, remaining, entry):
                 raise ValueError(f'Requested sections may return at most {remaining} conclusions in total.')
             proposed = {**sections, **updated}
             draft, bindings = _assemble(proposed, passages, checks, brief)
@@ -388,7 +405,8 @@ def integrate_source_appendix(gateway, result, brief, checks, context, audit, pr
             'targets only. Check the body separately for material distinctions needed for the decision. '
             'A statement limited to those physical pages '
             'has that scope only. Reject unsupported numbers, decision-changing '
-            'omissions, misleading predicates, weak analysis or unjustified omissions. A source link alone '
+            'omissions, misleading predicates, weak analysis or unjustified omissions. Read source_detail, when present, '
+            'as a second visible paragraph of the same finding, with the same citations. A source link alone '
             'cannot substitute for a decision-changing condition in the body. Explain each failed verdict '
             'by naming the affected conclusion and the precise correction. Return one verdict per section.'},
             *requirements, untrusted_document_message(json.dumps(dict(context=context, merged_body=merged.model_dump(),

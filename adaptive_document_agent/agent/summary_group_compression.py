@@ -78,6 +78,9 @@ def compress_overflow_groups(gateway, draft, indices, catalog, record, *, cancel
         items = getattr(bound, key)
         if _bindings(items) != _bindings(draft.pages[index].items):
             raise SummaryDraftProtocolError(f'Layout group {index + 1} changed the owning facts or selected meaning addresses.')
+        for item in items:
+            if item.display and item.display.layout == 'paragraphs' and not item.display.break_after:
+                item.display.fit_body = True
         data['pages'][index]['items'] = [item.model_dump(mode='json') for item in items]
         edits.append(dict(index=index, measured_pages=requests[key]['current_physical_slides'],
             target_characters=requests[key]['target_visible_characters'], semantic_approval=False))

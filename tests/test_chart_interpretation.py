@@ -579,3 +579,37 @@ def test_first_rejected_chart_draft_can_resume_only_against_its_exact_unapproved
     del payload['signature']
     legacy=legacy.model_copy(update=dict(message=json.dumps(payload)))
     assert resume(legacy) is None and resume(checkpoint,legacy).message==checkpoint.message
+
+
+@pytest.mark.parametrize('assign', [True, False])
+def test_incomplete_selected_group_keeps_intact_copy_and_requires_model_to_assign_loose_drivers(assign):
+    from adaptive_document_agent.agent.chart_interpretation import write_selected_exhibits
+    from adaptive_document_agent.models.executive_brief import BriefQuote
+    from adaptive_document_agent.services.llm.exceptions import LLMStructuredOutputError
+    page = dict(judgment='Assess recurring demand.', qualification='The source highlights seasonality.', passages=['p2.1'])
+    driver = dict(scope='Seasonal demand', description='Reports increased orders during the season.', passages=['p8.1'])
+    sources = {f'p{n}.1':BriefQuote(page=n,text=f'This is the original passage for disclosed period {n}.')
+               for n in [2,3,8,22]}
+    catalog = {'f2':dict(source_pages=[2]), 'f7':dict(source_pages=[3]), 'f9':dict(source_pages=[22])}
+    calls = []
+    def generate(messages, schema, **kwargs):
+        calls.append(schema.__name__)
+        if len(calls) == 1:
+            usage = SimpleNamespace(finish_reason='stop', model_dump=lambda **kw: {})
+            raise LLMStructuredOutputError('Invalid completed response', response=SimpleNamespace(
+                usage=usage, attempts=[], text=json.dumps({'f2':page, 'drivers':[driver]})))
+        data = json.loads(messages[-1]['content'].split('\n',1)[1].rsplit('\n',1)[0])
+        assert data['missing_findings'] == ['f7'] and set(data['selected_findings']) == {'f2','f7'}
+        assert set(data['original_passages']) == {'p2.1','p3.1','p8.1'}
+        assert data['unassigned_drivers']['driver_1'] == driver
+        assert 'f2' not in schema.model_fields
+        return schema(f7={**page,'passages':['p3.1']}, driver_1=dict(
+            finding='f2' if assign else None, reason='Checked the measure and its cited passage.'))
+    answer = write_selected_exhibits(SimpleNamespace(generate_structured=generate),
+        [dict(role='system',content='Use only the original passages.')], ['f2','f7'], {'f9':'Unselected.'},
+        catalog=catalog, source=sources)
+    assert calls == ['SelectedExhibitCopy','MissingExhibitCopy']
+    assert [p.finding for p in answer.pages] == ['f2','f7'] and answer.omissions == {'f9':'Unselected.'}
+    assert answer.pages[0].model_dump(exclude={'finding','drivers'}) == page
+    assert [d.model_dump() for d in answer.pages[0].drivers] == ([driver] if assign else [])
+    assert answer.pages[1].passages == ['p3.1']

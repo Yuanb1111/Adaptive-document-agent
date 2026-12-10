@@ -440,12 +440,26 @@ def bound_authored_context(result, plan):
             from .chart_publication import reader_balance, reader_copy, reader_periods
             title, message, ids, paragraphs = original
             rows = [o for o in result.observations if o.id in ids]
-            from .chart_comparison_copy import display_driver_scopes
+            from .chart_comparison_copy import display_driver_scopes, published_driver_scopes
             current, current_parts = reader_copy(message, paragraphs, decision.page.source_context,
                 rows, context['source_rows'], result=result, legacy_scopes=True)
             bound[decision.insight_id].append((title, current, ids, current_parts))
             bound[decision.insight_id].append((title, current, ids,
-                display_driver_scopes(current_parts, decision.page.source_context)))
+                display_driver_scopes(current_parts, decision.page.source_context, legacy=True)))
+            bound[decision.insight_id].append((title, current, ids,
+                published_driver_scopes(current_parts, decision.page.source_context, previous=True)))
+            published, published_parts = reader_copy(message, paragraphs, decision.page.source_context,
+                rows, context['source_rows'], result=result)
+            bound[decision.insight_id].append((title, published, ids, published_parts))
+            if published != current and 'became ' in message and ' negative from ' in message:
+                signed, signed_parts = reader_copy(message, paragraphs, decision.page.source_context,
+                    rows, context['source_rows'], result=result, signed_cash_caption=True)
+                bound[decision.insight_id].append((title, signed, ids, signed_parts))
+            bound[decision.insight_id].append((title, published, ids,
+                published_driver_scopes(current_parts, decision.page.source_context)))
+            if published != current:
+                bound[decision.insight_id].append((title, published, ids,
+                    published_driver_scopes(current_parts, decision.page.source_context, previous=True)))
             visible, parts = reader_copy(message, paragraphs, decision.page.source_context,
                 rows, context['source_rows'])
             bound[decision.insight_id].append((title, visible, ids, parts))
@@ -845,6 +859,12 @@ def planned_source_citations(selection, context, result):
                             for q in decision.page.all_context_evidence))) if decision.page else [],
                         context_day_count_conventions=sorted(set().union(*(literal_day_count_conventions(q.text)
                             for q in decision.page.all_context_evidence))) if decision.page else [])
+        if decision.page and 'Calculated CAGR for ' in decision.page.message:
+            from .chart_rate_attribution import corroborated_chart_rate
+            proofs = []
+            corroborated_chart_rate(decision.page.message, decision.page.source_context, bound, result, proofs=proofs)
+            if proofs:
+                citation['corroborated_reported_rates'] = proofs
         marked_tables = {o.effective_table_id for o in bound
                          if o.effective_table_id and o.audited_status in {'audited', 'unaudited'}}
         if marked_tables:

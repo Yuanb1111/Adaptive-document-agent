@@ -13,6 +13,29 @@ from adaptive_document_agent.services.summary_visual_layout import display_segme
 from tests.test_presentation_brief import blank_deck
 
 
+@pytest.mark.parametrize('count,size', [(13,16), (17,15), (20,14), (25,None)])
+def test_measured_single_group_keeps_every_word_and_readable_spacing(count, size):
+    from adaptive_document_agent.services.summary_visual_layout import render_structured_profile
+    source = ' '.join(['The filing describes customers, service contracts and the timing of collections.'] * count)
+    item = BriefItem('Customers and contracts', source, [1], display=SummaryDisplay())
+    deck = blank_deck()
+    assert render_structured_profile(deck, 'Operating activities', item) is None
+    fitted = replace(item, display=SummaryDisplay(fit_body=True))
+    slide = render_structured_profile(deck, 'Operating activities', fitted)
+    if size is None:
+        assert slide is None
+        return
+    stream = io.BytesIO()
+    deck.save(stream)
+    shapes = [shape for page in Presentation(io.BytesIO(stream.getvalue())).slides
+              for shape in page.shapes if shape.name == 'brief:body']
+    assert ''.join(shape.text for shape in shapes) == source
+    for shape in shapes:
+        paragraph = shape.text_frame.paragraphs[0]
+        assert paragraph.font.size.pt == size and paragraph.line_spacing.pt == pytest.approx(size * 1.25)
+        assert shape.top + shape.height <= deck.slide_height - Pt(1.28 * 72) + 2
+
+
 COPY = (
     'The company develops equipment for shared workspaces and supplies industrial customers. '
     'Its product portfolio comprises four reported series, each serving the stated applications. '

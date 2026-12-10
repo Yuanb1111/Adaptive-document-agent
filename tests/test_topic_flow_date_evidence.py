@@ -51,6 +51,28 @@ def test_interim_caption_states_signed_direction_only_for_two_verified_closings(
     assert 'became more negative' not in unbound
 
 
+@pytest.mark.parametrize(('signed_values','direction'), [((-12.,-45.),'increased'),((-45.,-12.),'decreased')])
+def test_outflow_caption_preserves_exact_amounts_and_requires_an_explicit_cash_use(signed_values, direction):
+    from adaptive_document_agent.agent.chart_series_context import interim_comparison, reader_cash_use
+    result, rows, _ = case()
+    for row, value in zip(rows, signed_values):
+        row.metric_original = 'Cash used in operating activities'
+        row.unit, row.currency, row.value = 'currency', 'USD', value
+    annual = rows[0].model_copy(update={'id':'annual','period':'FY2023'})
+    result.observations = [annual,*rows]
+    source = [dict(id=o.id, amount_literal=str(o.value)) for o in rows]
+    _, caption = interim_comparison(result, {annual.id}, source)
+    shown = reader_cash_use(caption, result.observations, source, result)
+    assert shown.startswith('The amount of cash used in operating activities ' + direction + ' from 9M2023 to 9M2024')
+    assert shown.split(' — ')[1] == caption.split(' — ')[1]
+    wrong = caption.replace('9M2023','6M2023',1)
+    assert reader_cash_use(wrong, result.observations, source, result) == wrong
+    for row in result.observations:
+        row.metric_original = 'Net increase/(decrease) in cash and cash equivalents'
+    _, balance = interim_comparison(result, {annual.id}, source)
+    assert reader_cash_use(balance, result.observations, source, result) == balance
+
+
 def test_both_comparison_endpoints_require_matching_cell_geometry():
     from adaptive_document_agent.validation.flow_date_notation import expand_bound_flow_captions, normalize_bound_comparisons
     result, rows, _ = case()

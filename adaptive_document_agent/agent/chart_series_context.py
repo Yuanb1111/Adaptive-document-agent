@@ -199,3 +199,26 @@ def interim_comparison(result, primary, source_rows):
                 move = 'increased' if last.value > first.value else 'decreased'
             label += f' {move} from {first.period} to {last.period}'
     return [o.id for o in pair], f'{label} — ' + '; '.join(amounts) + '.'
+
+
+def reader_cash_use(message, observations, source_rows, result):
+    """Show the magnitude of an explicitly named cash use while keeping both signed source cells."""
+    if not result or not re.search(r'\bbecame (?:more|less) negative from ', message):
+        return message
+    groups = defaultdict(set)
+    for row in observations:
+        if (re.fullmatch(r'FY\d{4}', row.period or '') and row.currency
+                and re.fullmatch(r'(?:net )?cash used (?:in|for|by) [\w -]+', row.metric_original, re.I)
+                and row.unit == 'currency'):
+            groups[row.table_id, row.row_id, row.metric_original].add(row.id)
+    for ids in groups.values():
+        pair, caption = interim_comparison(result, ids, source_rows)
+        if len(pair) != 2 or not caption or caption not in message:
+            continue
+        signed = re.match(r'(?P<metric>.+?) became (?P<direction>more|less) negative from ', caption)
+        if signed:
+            metric = signed['metric']
+            direction = 'increased' if signed['direction'] == 'more' else 'decreased'
+            start = 'The amount of ' + metric[:1].lower() + metric[1:] + ' ' + direction + ' from '
+            message = message.replace(caption, start + caption[signed.end():])
+    return message

@@ -1,4 +1,19 @@
 """Bind copies of source lines and upgrade only generated, ledger-owned chart captions."""
+import re
+
+
+def aggregate_passages(passages):
+    """Point the editor back to literal group operators in the supplied source."""
+    marker = r'\b(?:in the total of|in the combined (?:balance|value|amount) of|in aggregate for)\b'
+    return [key for key, text in passages.items() if re.search(marker, ' '.join(text.split()), re.I)]
+
+
+AGGREGATE_GUIDANCE = (
+    ' In aggregate_passages the original explicitly groups components. Read the named components '
+    'and period in each passage. If citing the movement of that total, describe a change in the '
+    'combined balance of those components. A component can move in the opposite direction. '
+    'Check the individual table rows before asserting any separate component movement. '
+    'Keep each separately listed cause, partial offset and qualification under its original clause.')
 
 
 def source_lines(driver, index, originals):

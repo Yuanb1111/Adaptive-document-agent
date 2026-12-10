@@ -86,3 +86,26 @@ def test_storage_bound_does_not_authorize_an_overflowing_single_slide():
     assert compact_layout_errors([page])
     with pytest.raises(ValueError):
         pack_theme_pages([page])
+
+
+def test_selected_paragraph_fits_its_page_before_spending_a_rewrite():
+    from tests.test_total_file_budget_v130 import choose
+    result, review, _ = fixture(1)
+    part = review.parts[0]
+    text = ('Training and installation support remain available. ' * 30).rstrip()
+    part.source_text = part.facts[0].source_quote = part.facts[0].text = text
+    review.max_intro_slides = 1
+    choose(result, review, selected=(part.id,))
+    _, catalog = compact_input(review)
+    draft = CompactSummaryDraft(pages=[dict(title='Service delivery', items=[dict(
+        label='Delivery conditions', text=text, fact_ids=list(catalog), meaning_refs=[
+            dict(part_id=part.id, meaning_index=0, summary_quote=text)])])])
+    before = draft.model_dump()
+    audit = {}
+    fitted, pages = paginate_draft(None, draft, catalog, review, [], audit, expand_compact, CompactSummaryDraft)
+    assert audit['layout_attempts'][0]['body_pages_before_paragraph_fit'] == 2
+    assert len(pages) == 1 and pages[0].items[0].text == text
+    assert fitted.pages[0].items[0].display.fit_body
+    assert fitted.pages[0].items[0].meaning_refs == draft.pages[0].items[0].meaning_refs
+    assert pages[0].items[0].source_quote == text
+    assert draft.model_dump() == before and review.status == 'incomplete'

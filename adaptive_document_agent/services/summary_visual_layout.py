@@ -74,13 +74,13 @@ def _column_geometry(parts, width, capacity, *, gaps=(.12, .08, .04), size=BODY_
     return None
 
 
-def _columns(parts, width, capacity, *, gaps=(.12, .08, .04)):
+def _columns(parts, width, capacity, *, gaps=(.12, .08, .04), size=BODY_PT):
     gap = .44
     col_width = (width - gap) / 2
     choices = []
     for split in range(1, len(parts)):
-        left = _column_geometry(parts[:split], col_width, capacity, gaps=gaps)
-        right = _column_geometry(parts[split:], col_width, capacity, gaps=gaps)
+        left = _column_geometry(parts[:split], col_width, capacity, gaps=gaps, size=size)
+        right = _column_geometry(parts[split:], col_width, capacity, gaps=gaps, size=size)
         if left and right:
             choices.append((max(left[1], right[1]), abs(left[1] - right[1]), split, left, right))
     if not choices:
@@ -276,11 +276,24 @@ def render_structured_profile(presentation, title, item, *, notes=''):
     use_columns = layout in {'comparison', 'relationship', 'key_metrics'} or (
         layout == 'paragraphs' and len(parts) >= 3 and len(item.text) >= 600)
     columns = _columns(parts, width, capacity) if use_columns else None
+    body_pt = BODY_PT
     if columns is None:
         single_width = width - .34 if layout == 'timeline' else width
         single = _column_geometry(parts, single_width, capacity)
         if single:
             columns = [(.34 if layout == 'timeline' else 0, single_width, parts, single[0], single[2])]
+    if (columns is None and item.display and item.display.fit_body
+            and layout == 'paragraphs' and not item.display.break_after):
+        # A measured one-slide group may no longer fit when each sentence
+        # starts a fresh text box. Try complete copy at supported readable sizes.
+        for body_pt in (BODY_PT, 15, 14):
+            columns = _columns(parts, width, capacity, size=body_pt)
+            if columns:
+                break
+            single = _column_geometry([item.text], width, capacity, size=body_pt)
+            if single:
+                columns = [(0, width, [item.text], single[0], single[2])]
+                break
     if columns is None:
         slide_id = presentation.slides._sldIdLst[-1]
         presentation.part.drop_rel(slide_id.rId)
@@ -301,10 +314,10 @@ def render_structured_profile(presentation, title, item, *, notes=''):
                 from .pptx_export import _rule
                 _rule(slide, .69, cursor + .04, .035, max(.12, height - .08), FOURIER_PURPLE)
             body = _text(slide, text, .65 + x, cursor, column_width, height,
-                         size=BODY_PT, color=FOURIER_DARK)
+                         size=body_pt, color=FOURIER_DARK)
             body.name = 'brief:body'
             for paragraph in body.text_frame.paragraphs:
-                paragraph.line_spacing = Pt(BODY_PT * LINE_HEIGHT_FACTOR)
+                paragraph.line_spacing = Pt(body_pt * LINE_HEIGHT_FACTOR)
             cursor += height + gap_y
     _text(slide, _source_footer(item.pages), .55, presentation.slide_height.inches - .82,
           presentation.slide_width.inches - 1.1, .20, size=9, color=FOURIER_MUTED)

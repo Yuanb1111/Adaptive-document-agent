@@ -371,7 +371,8 @@ def quoted_table_context(item, result, *, excerpts=None):
         from .brief_column_quantities import quoted_column_quantities
         context.quantities.update(quoted_column_quantities(page, quote.text, source))
         from .brief_literal_table_units import uniform_quoted_rows
-        for quantity in uniform_quoted_rows(source, quote.text):
+        from .brief_row_quantities import quoted_row_quantities
+        for quantity in uniform_quoted_rows(source, quote.text) | quoted_row_quantities(page, quote.text, source):
             context.quantities.add(quantity)
             if quantity[1].startswith('-'):
                 context.signed_numbers.add(quantity[1])
