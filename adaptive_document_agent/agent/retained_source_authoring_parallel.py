@@ -231,7 +231,7 @@ def select_owned_source_pages(gateway,result,context,packet,aliases,messages,aut
             unassigned_reading_hints={ref:pages for ref,pages in priority.related_reading_pages.items()
                                       if ref not in priority.ordered_insight_ids},
             final_presentation_approval=False),ensure_ascii=False)))
-    return author_selected_pages(gateway, result, packet, aliases, messages, authoring, draft, reading_pages)
+    return author_selected_pages(gateway, result, packet, aliases, messages[1:-1], authoring, draft, reading_pages)
 
 
 def author_missing_selection_pages(failure, gateway, result, context, packet, aliases, messages, authoring):
@@ -265,10 +265,10 @@ def author_missing_selection_pages(failure, gateway, result, context, packet, al
         _validate_selection(draft, {k: v for k, v in context.items() if k != 'source_rows'})
     except (KeyError, TypeError, ValueError):
         return None
-    return author_selected_pages(gateway, result, packet, aliases, messages, authoring, draft, {})
+    return author_selected_pages(gateway, result, packet, aliases, messages[1:-1], authoring, draft, {})
 
 
-def author_selected_pages(gateway, result, packet, aliases, messages, authoring, draft, reading_pages):
+def author_selected_pages(gateway, result, packet, aliases, requirements, authoring, draft, reading_pages):
     from .retained_analysis import SourceAuthoredAnalysisSelection
     order = draft.ordered_insight_ids
     reasons = {decision.insight_id: decision.reason for decision in draft.decisions}
@@ -307,7 +307,7 @@ def author_selected_pages(gateway, result, packet, aliases, messages, authoring,
             'use {"passage_id": "<exact ID>"} in the quote field after reading the full passage on its '
             'physical page. Python restores its exact source text including list markers. Other passages '
             'may still be quoted verbatim. Each material statement needs evidence and independent review. '+authoring+INSTRUCTIONS),
-            *messages[1:-1],
+            *requirements,
             untrusted_document_message(json.dumps(encode_records(wire_payload),ensure_ascii=False,separators=(',',':')))]
         page=None;error=None
         try:

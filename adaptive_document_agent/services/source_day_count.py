@@ -10,6 +10,10 @@ _SOURCE_CONTEXT = re.compile(r'\b(?:multiply\w*|multipli\w*|convention|formula|d
 _PAIRED_BASIS = re.compile(
     r'\b(?:conventions for annual and (?P<months>[a-z]+)-month periods'
     r'|annual and (?P<other>[a-z]+)-month conventions)\b', re.I)
+_DURATION_FORMULA = re.compile(
+    r'arithmetic mean of (?:the )?opening and ending (?P<numerator>[\w -]+?) divided by '
+    r'(?P<denominator>[\w -]+?) for the corresponding period, then '
+    r'(?P<adjustment>adjusted for (?:that|the) period[’\']s duration)\b', re.I)
 _EXPLICIT_BASIS = re.compile(
     r'\b(?:the\s+)?number of days for (?P<window>the (?:years? ended [a-z]+ \d{1,2}'
     r'|(?:[a-z]+|\d+) months? ended [a-z]+ \d{1,2}, \d{4})) '
@@ -21,12 +25,19 @@ _BASIS_CLAUSE = re.compile(r'\b(?:specifies|defines|uses?|applies|multiplied by|
 def expand_day_count_basis(description, quotes):
     """Restore an explicitly named pair of conventions from one literal definition."""
     match = _PAIRED_BASIS.search(description)
-    if not match or not _SOURCE_CONTEXT.search(description[:match.start()]):
+    formula = _DURATION_FORMULA.search(description) if not match else None
+    if not formula and (not match or not _SOURCE_CONTEXT.search(description[:match.start()])):
         return description
-    month = match['months'] or match['other']
+    month = (match['months'] or match['other']) if match else None
     alternatives = set()
-    for quote in quotes:
-        text = ' '.join(quote.text.split())
+    sources = [' '.join(q.text.split()) for q in quotes]
+    if formula:
+        definition = re.compile(r'arithmetic mean of [^.!?]*?\b' + re.escape(formula['numerator'])
+            + r'\b[^.!?]*?\bby ' + re.escape(formula['denominator'])
+            + r' for the corresponding period\b[^.!?]*?\bmultiplying by the number of days'
+              r'(?: in (?:that|the) period)?\s*\([^()]*\)', re.I)
+        sources = [m[0] for text in sources for m in definition.finditer(text)]
+    for text in sources:
         terms = literal_day_count_conventions(text)
         if len(terms) != 2:
             continue
@@ -35,11 +46,17 @@ def expand_day_count_basis(description, quotes):
                 continue
             for interim in terms - {annual}:
                 pair = annual + ' and ' + interim
-                if pair in text and interim.casefold().endswith(f' {month.casefold()}-month period'):
+                if pair in text and (interim.casefold().endswith(f' {month.lower()}-month period')
+                                     if month else re.search(r' [\w]+-month period$', interim, re.I)):
                     alternatives.add(pair)
     if len(alternatives) != 1:
         return description
-    rendered = description[:match.start()] + 'conventions that use ' + alternatives.pop() + description[match.end():]
+    pair = alternatives.pop()
+    if formula:
+        rendered = (description[:formula.start('adjustment')] + 'multiplied by the period’s day count ('
+                    + pair + ')' + description[formula.end('adjustment'):])
+    else:
+        rendered = description[:match.start()] + 'conventions that use ' + pair + description[match.end():]
     return rendered if len(rendered) <= 700 else description
 
 

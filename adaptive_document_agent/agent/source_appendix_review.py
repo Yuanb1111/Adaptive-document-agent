@@ -180,14 +180,19 @@ def _retained_input(previous, result, brief, checks, passages):
         return None
 
 
-def _fit_conclusions(gateway, proposal, passages, entry, *, reviewed_sections=()):
+def _fit_conclusions(gateway, proposal, passages, entry, *, reviewed_sections=(), checks=()):
     from adaptive_document_agent.validation.presentation_numeric_evidence import check_page_references
+    from .appendix_scope import list_continuations
+    boundaries = list_continuations(checks, passages)
     items = {}
     fields = {}
+    scope = {}
     for section, row in enumerate(proposal.sections):
         for index, conclusion in enumerate(row.conclusions):
             key = f's{section}_i{index}'
-            if row.section_id in reviewed_sections and len(conclusion.text) > 550 and not conclusion.source_detail:
+            boundary = boundaries.get(row.section_id)
+            assess_scope = (boundary and boundary[0] in conclusion.references and row.section_id not in reviewed_sections)
+            if (assess_scope or row.section_id in reviewed_sections) and len(conclusion.text) > 550 and not conclusion.source_detail:
                 from .appendix_paragraphs import split_reviewed_body
                 paragraphs = split_reviewed_body(conclusion.text)
                 if paragraphs:
@@ -198,19 +203,35 @@ def _fit_conclusions(gateway, proposal, passages, entry, *, reviewed_sections=()
                     address = key if field == 'text' else key + '_heading'
                     items[address] = conclusion, field, limit
                     fields[address] = list[str], Field(min_length=1, max_length=3)
+            if assess_scope:
+                address = key + '_scope'
+                room = 550 - len(conclusion.source_detail) - bool(conclusion.source_detail)
+                if room >= 60:
+                    items[address] = conclusion, 'source_detail', min(220, room)
+                    fields[address] = list[str], Field(min_length=1, max_length=2)
+                    scope[address] = boundary[1]
     if not items:
         return
     schema = create_model('AppendixFieldAlternatives', __config__=ConfigDict(extra='forbid'), **fields)
     packet = {key:dict(field=field, maximum_characters=limit, heading=item.label, body=item.text,
                        excerpts={ref:passages[ref]['text'] for ref in item.references if ref in passages})
               for key, (item, field, limit) in items.items()}
+    for key, boundary in scope.items():
+        packet[key].update(boundary=boundary, existing_second_paragraph=items[key][0].source_detail)
+    scope_instruction = (
+        ' For source_detail fields, assess the specific finding against the cited opening list marker '
+        'and the section coverage. If the body lists a breakdown whose completeness these excerpts '
+        'do not establish, supply one short sentence explicitly stating that limitation. Append it '
+        'to the existing finding. Do not infer a residual or claim the full document omits anything. '
+        'Return an empty string option if the limitation is already explicit or immaterial to this '
+        'finding. Do not repeat amounts or rewrite the existing paragraphs.' if scope else '')
     messages = [dict(role='system', content=PLACEMENT +
         ' Return two complete standalone alternatives per named field in preference order. Python can only '
         'use a complete alternative within maximum_characters. For headings, give short topic labels of '
         'three to six words. For body fields, return ONLY the factual paragraph, never prefix a heading. '
         'Aim for 45–65 words and 280–400 characters; make the second alternative shorter. Use compact '
         'clauses to retain material parties, relationships, periods, conditions, attribution and exceptions. '
-        'Omit repetition and generic recommendations. Supporting procedures remain linked verbatim.'),
+        'Omit repetition and generic recommendations. Supporting procedures remain linked verbatim.' + scope_instruction),
         untrusted_document_message(json.dumps(packet, ensure_ascii=False))]
     for attempt in range(2):
         try:
@@ -228,12 +249,14 @@ def _fit_conclusions(gateway, proposal, passages, entry, *, reviewed_sections=()
             pages = {passages[k]['page'] for k in item.references if k in passages and 'page' in passages[k]}
             errors = [check_page_references(text, pages)[1] for text in options]
             fitted = next((text for text, issues in zip(options, errors)
-                           if 0 < len(text) <= limit and not issues), None)
+                           if len(text) <= limit and (text or key in scope) and not issues), None)
             choices[key] = dict(alternatives=options, citation_errors=errors, selected=fitted,
                                 bound_pdf_pages=sorted(pages))
             if fitted is None:
                 missing[key] = dict(maximum=limit, returned_lengths=list(map(len, options)),
                                     citation_errors=errors)
+            elif key in scope:
+                item.source_detail = ' '.join(filter(None, [item.source_detail, fitted]))
             else:
                 setattr(item, field, fitted)
         if not missing:
@@ -267,6 +290,25 @@ def _new_section_objection(attempts, feedback, original_count):
         if all(body(attempts[-1], sid) != body(e, sid) for e in prior):
             return True
     return False
+
+
+def _appendix_review_copy(context, merged, bindings, passages):
+    """Keep the complete current body and point to identical evidence already supplied."""
+    body = merged.model_dump()
+    context = dict(context)
+    base = context.get('current_brief')
+    if (isinstance(base, dict) and isinstance(base.get('items'), list)
+            and {**body, 'items':body['items'][:len(base['items'])]} == base):
+        context.pop('current_brief')
+        context['original_body_item_indexes'] = list(range(len(base['items'])))
+    for index, item in enumerate(body['items']):
+        refs = bindings.get(str(index), [])
+        if refs and all(ref in passages for ref in refs):
+            cited = [dict(page=passages[ref]['page'], text=passages[ref]['text'].strip()) for ref in refs]
+            if item.get('evidence') == cited:
+                del item['evidence']
+                item['evidence_passage_ids'] = refs
+    return context, body
 
 
 def integrate_source_appendix(gateway, result, brief, checks, context, audit, progress, previous):
@@ -320,7 +362,10 @@ def integrate_source_appendix(gateway, result, brief, checks, context, audit, pr
             ' Use the available slots across all sections. Give each section '
             'one to four representative passage IDs supporting its disposition. Each conclusion separately '
             'cites up to six supporting passages. Keep each material number and its currency, scale, '
-            'date and any table footnote grounded in the cited evidence. If a detailed figure is not '
+            'date and any table footnote grounded in the cited evidence. Keep each source-stated '
+            'approximation attached to its own amount or percentage, including every separate '
+            'allocation in a series. Keep the source cutoff with a negative status claim about '
+            'cost, activity or progress. If a detailed figure is not '
             'necessary to the decision, explain its material implication and let readers inspect the '
             'original table in the appendix. Provide references for '
             'every material statement and every numerical literal, including its period and assurance. '
@@ -368,7 +413,8 @@ def integrate_source_appendix(gateway, result, brief, checks, context, audit, pr
             fit_section_references(gateway, response, passages, checks, entry)
             response = wire_schema.model_validate(response.model_dump())
             entry['submitted_sections'] = response.model_dump(mode='json')
-            _fit_conclusions(gateway, response, passages, entry, reviewed_sections=feedback)
+            _fit_conclusions(gateway, response, passages, entry, reviewed_sections=feedback,
+                             checks=context['checks'])
             updated = {row.section_id: row for row in response.sections}
             if len(updated) != len(response.sections) or set(updated) != pending:
                 raise ValueError('Return each requested section ID exactly once.')
@@ -397,6 +443,7 @@ def integrate_source_appendix(gateway, result, brief, checks, context, audit, pr
         sections = proposed
         protocol_error = None
         entry['draft'] = draft.model_dump(mode='json')
+        review_context, review_body = _appendix_review_copy(context, merged, bindings, passages)
         review = review_output(gateway, [{'role':'system','content': PLACEMENT +
             ' Independently judge each exact disposition against the supplied original text and what the reader '
             'will actually see in the merged body and appendix. The indexed passages together reproduce '
@@ -408,8 +455,11 @@ def integrate_source_appendix(gateway, result, brief, checks, context, audit, pr
             'omissions, misleading predicates, weak analysis or unjustified omissions. Read source_detail, when present, '
             'as a second visible paragraph of the same finding, with the same citations. A source link alone '
             'cannot substitute for a decision-changing condition in the body. Explain each failed verdict '
-            'by naming the affected conclusion and the precise correction. Return one verdict per section.'},
-            *requirements, untrusted_document_message(json.dumps(dict(context=context, merged_body=merged.model_dump(),
+            'by naming the affected conclusion and the precise correction. Before reporting a missing '
+            'qualifier, read the complete text and source_detail of that indexed merged_body item. '
+            'Quote the actual deficient clause and check whether your correction is already present. '
+            'Resolve evidence_passage_ids from context.source_pages. Return one verdict per section.'},
+            *requirements, untrusted_document_message(json.dumps(dict(context=review_context, merged_body=review_body,
                 decisions=[dict(**d.model_dump(exclude={'evidence'}), references=sections[d.section_id].references)
                            for d in draft.decisions], body_links=bindings, visible_appendix_passages=list(passages)),
                 ensure_ascii=False))], SourceIntegrationReview, entry, checks, {'review_format':0},

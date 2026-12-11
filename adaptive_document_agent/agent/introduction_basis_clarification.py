@@ -14,8 +14,13 @@ class IntroductionBasisClarification(BaseModel):
     model_config = ConfigDict(extra='forbid')
     reported_assertion: str = Field(min_length=1, max_length=1000)
     basis_phrase: str = Field(min_length=1, max_length=650, description='Verbatim words from the owning original passage.')
-    basis_handling: Literal['qualify_in_copy', 'keep_phrase_in_evidence'] = 'qualify_in_copy'
-    qualification: str = Field(default='', max_length=900)
+    basis_handling: Literal['qualify_in_copy', 'keep_phrase_in_evidence', 'quote_source_assertion'] = 'qualify_in_copy'
+    source_assertion_quote: str = Field(default='', max_length=900, description=
+        'For quote_source_assertion only, copy the complete continuous original assertion with '
+        'its disputed modifier and all material qualifiers. Use reported_assertion for attribution only.')
+    qualification: str = Field(default='', max_length=900, description=
+        'For qualify_in_copy, use the exact basis_phrase in a separate sentence explaining '
+        'its uncertain scope. Preserve the measure, population and period in that phrase.')
     omission_reason: str = Field(default='', max_length=650,
         description='For keep_phrase_in_evidence only: explain why the unassigned phrase contributes '
                     'no separate supported claim or material qualification of the attributed assertion.')
@@ -35,30 +40,53 @@ def _join_clarification(raw, part):
     if (not span or span not in normalize_quote(part['source_text'])
             or span.casefold() in normalize_quote(main).casefold() or not main):
         raise ValueError('The basis clarification needs a literal source phrase separate from the reported assertion')
+    if raw.basis_handling == 'quote_source_assertion':
+        quote = ' '.join(raw.source_assertion_quote.split())
+        source = ' '.join(part['source_text'].split())
+        if (not quote or quote not in source or span not in normalize_quote(quote)
+                or normalize_quote(quote) == span or note or raw.omission_reason.strip()):
+            raise ValueError('Direct attribution needs a continuous source assertion containing its disputed phrase')
+        return f'{main} “{quote}”'
+    if raw.source_assertion_quote.strip():
+        raise ValueError('Only direct attribution can include a source assertion quotation')
     if raw.basis_handling == 'keep_phrase_in_evidence':
         if note or not raw.omission_reason.strip():
             raise ValueError('Omitting a disputed phrase requires an audit reason and no visible qualification')
     elif not note or raw.omission_reason.strip():
         raise ValueError('A material qualification needs audience wording and cannot be silently omitted')
+    elif span not in normalize_quote(note):
+        raise ValueError('A visible qualification must identify the complete disputed source phrase')
     if main.rstrip('"”\'’）)').rstrip()[-1:] not in ('.','!','?','。','！','？'):
         main += '。' if '。' in part['source_text'] and '.' not in part['source_text'] else '.'
     return main + ' ' + note if note else main
 
 
 _BASIS_RULE = (
+    'When a complete source sentence reports the selected facts with a modifier whose attachment '
+    'is disputed, prefer quote_source_assertion. Preserve that entire sentence, including its '
+    'specific measurement basis, in source_assertion_quote. In reported_assertion give only a '
+    'short attribution introducing the direct quotation. Identify the speaker and any cited '
+    'source accurately, especially for first-person quotations. Leave qualification and omission_reason '
+    'empty. Readers then see the original wording without an invented assignment or an editorial aside. '
+    'If quoting would merge claims already assigned to separate slots or lose a material condition from elsewhere, retain the split and that condition '
+    'using the appropriate qualified claim instead. '
     'The whole literal passage remains in the evidence for independent review. Select keep_phrase_in_evidence '
     'if the reported assertion stands on its own and the unassigned phrase adds no distinct source-backed '
     'claim or material limitation. In that case leave qualification empty, record omission_reason for the '
     'audit, and show only the attributed assertion. Do not add a sentence about the source’s wording, '
     'its discussion or your reading of it. If a limitation changes the interpretation, select qualify_in_copy, '
-    'state it in audience language, and leave omission_reason empty. Never omit a material condition. '
+    'state it in audience language, and leave omission_reason empty. Quote the selected exact '
+    'basis_phrase inside the qualification, as the expression whose scope is uncertain. Select '
+    'enough of the original to identify the specific measure and population. A generic reference '
+    'to a basis can lose that information. Keep the factual assertion free of the disputed '
+    'modifier, including paraphrases of it. Never omit a material condition. '
     + SOURCE_QUALIFIER_SCOPE_RULES)
 
 
 def _basis_reason(raw):
     """Carry the actual evidence decision into the independent reviewer's bound disposition."""
     return (f'Writer proposal ({raw.basis_handling}) for source phrase “{raw.basis_phrase}”. '
-            + (raw.omission_reason or raw.qualification).strip())
+            + (raw.omission_reason or raw.qualification or raw.source_assertion_quote).strip())
 
 
 def clarify_split_basis(gateway, source, findings, meanings, record, cancelled):

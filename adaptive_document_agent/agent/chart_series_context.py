@@ -122,19 +122,23 @@ def _source_literal(row, observation):
 
 
 def companion_directions(result, selected):
-    """Describe comparable, model-selected percentage cells without inferring a new series."""
+    """Describe consecutive periods on the same model-selected source row."""
     from adaptive_document_agent.services.presentation_labels import table_row_heading
+    from adaptive_document_agent.services.source_amount_literal import source_amount_literal
     groups = defaultdict(list)
     ids = set(selected)
     for o in result.observations:
-        if (o.id not in ids or not o.table_id or o.row_id is None or o.unit != 'percent'
-                or o.anomaly_notes or o.dimensions.get('chart_reported_cagr') or not _source_literal({}, o)):
+        if (o.id not in ids or not o.table_id or o.row_id is None or o.anomaly_notes
+                or o.dimensions.get('chart_reported_cagr') or o.unit not in {'currency', 'percent'}):
+            continue
+        literal = source_amount_literal(o) if o.unit == 'currency' else _source_literal({}, o)
+        if not literal:
             continue
         period = re.fullmatch(r'(FY|(?:[1-9]|1[0-2])M)(\d{4})', o.period or '')
         if not period:
             continue
         address = (o.table_id, o.row_id, o.metric_original, o.entity, o.dimensions.get('column_role'),
-                   tuple(sorted(o.category_dimensions.items())), period[1])
+                   tuple(sorted(o.category_dimensions.items())), period[1], o.unit, o.currency, o.unit_scale)
         groups[address].append((int(period[2]), o))
     captions = []
     for entries in groups.values():
@@ -144,7 +148,10 @@ def companion_directions(result, selected):
         if b != a + 1 or first.value == last.value:
             continue
         label = table_row_heading(first.metric_original, [first, last], result.observations)
-        direction = 'increased' if last.value > first.value else 'decreased'
+        if first.unit == 'currency' and max(first.value, last.value) < 0:
+            direction = 'became less negative' if last.value > first.value else 'became more negative'
+        else:
+            direction = 'increased' if last.value > first.value else 'decreased'
         captions.append(f'{label} {direction} from {first.period} to {last.period}.')
     return captions
 
@@ -208,16 +215,26 @@ def reader_cash_use(message, observations, source_rows, result):
     groups = defaultdict(set)
     for row in observations:
         if (re.fullmatch(r'FY\d{4}', row.period or '') and row.currency
-                and re.fullmatch(r'(?:net )?cash used (?:in|for|by) [\w -]+', row.metric_original, re.I)
+                and re.fullmatch(r'(?:net )?cash (?:used (?:in|for|by)|(?:generated )?from/\(used in\)) [\w -]+',
+                                 row.metric_original, re.I)
                 and row.unit == 'currency'):
             groups[row.table_id, row.row_id, row.metric_original].add(row.id)
     for ids in groups.values():
         pair, caption = interim_comparison(result, ids, source_rows)
-        if len(pair) != 2 or not caption or caption not in message:
+        if len(pair) != 2 or not caption:
             continue
+        if caption not in message:
+            # Companion cells are printed individually before their separate direction sentence.
+            lead, _, amounts = caption.partition(' — ')
+            label = lead.partition(' became ')[0]
+            cells = amounts.removesuffix('.').split('; ')
+            if (len(cells) != 2 or lead + '.' not in message
+                    or not all(label + ' — ' + cell + '.' in message for cell in cells)):
+                continue
+            caption = lead + '.'
         signed = re.match(r'(?P<metric>.+?) became (?P<direction>more|less) negative from ', caption)
         if signed:
-            metric = signed['metric']
+            metric = re.sub(r' (?:generated )?from/\(used in\) ', ' used in ', signed['metric'], flags=re.I)
             direction = 'increased' if signed['direction'] == 'more' else 'decreased'
             start = 'The amount of ' + metric[:1].lower() + metric[1:] + ' ' + direction + ' from '
             message = message.replace(caption, start + caption[signed.end():])

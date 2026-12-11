@@ -31,6 +31,46 @@ class ChartDriverWording(BaseModel):
         description='Optional exact eligible_calculations IDs if a distinct calculated rate is material.')
 
 
+def revise_quoted_chart_descriptions(gateway, result, selection, linked, context, issues):
+    """Keep siblings, captions and proof fixed when the reviewer locates the disputed wording."""
+    from .retained_description_revision import revise_descriptions
+    from .retained_description_sentence_repair import quoted_fragments
+    from .retained_page_sources import authored_copy_limit
+    from .reported_source_context import observation_context_labels
+    from .review_located_pages import review_page_numbers
+    revised = {}
+    for decision in selection.decisions:
+        iid, page = decision.insight_id, decision.page
+        if iid not in issues or not page or not page.source_context or len(issues[iid]) != 1:
+            continue
+        reason, = issues[iid]
+        fragments = [text.rstrip('.,;:') for _, text in quoted_fragments(reason)]
+        if not fragments or any(len(text) < 5 for text in fragments):
+            continue
+        matches = [[i for i, driver in enumerate(page.source_context) if text in driver.description]
+                   for text in fragments]
+        if any(len(indices) != 1 for indices in matches):
+            continue
+        slots = {indices[0] for indices in matches}
+        located = review_page_numbers(result, [reason])
+        if len(slots) != 1 or not located:
+            continue
+        slot, = slots
+        if not located <= {q.page for q in page.source_context[slot].proof_quotes}:
+            continue
+        ids = linked[iid][1] | set(page.companion_ids)
+        rows = [o for o in result.observations if o.id in ids]
+        try:
+            revised[iid] = revise_descriptions(gateway, page, {f'context-{slot}': reason},
+                source_pages=context['source_pages'], periods=[o.period for o in rows if o.period],
+                labels=observation_context_labels(rows),
+                limit=authored_copy_limit(result.profile.report_requirements))
+        except ValueError:
+            # An unresolved scoped edit still needs the regular full-page correction.
+            continue
+    return revised
+
+
 def revise_driver_wording(gateway, result, selection, issues, *, primary_by_insight=None, calculation_bindings=None,
                          review_pages=None):
     if not 1 <= len(issues) <= 2:
@@ -71,18 +111,27 @@ def _revise_page(gateway, result, page, issue, rates, *, selected_ids=None, revi
     messages = [dict(role='system', content=
         'Correct only the existing source-attributed descriptions implicated by this independent objection. '
         'Read each original passage. Preserve the exact grouping, degree of attribution, conditions and '
-        'period of each driver. If the source distinguishes primary factors from additional or offsetting '
+        'period of each driver. When the source uses different actions for several components, repeat '
+        'each action with its own object. A list of nouns following one verb can misattribute the others. '
+        'If the source distinguishes primary factors from additional or offsetting '
         'factors, state them in separate clauses with their respective qualifications. For each changed '
         'description select its own source_lines IDs in supporting_phrases, or copy exact literal phrases '
         'from its attached passages. A different driver’s IDs are invalid. For a sequence of movements '
         'give each distinct comparison its metric, start and end dates from displayed_rows. Do not infer '
-        'an intervening value or date. Do not retype table values as prose. '
+        'an intervening value or date. Bind a partial offset to its specific pair of periods in the '
+        'same clause instead of referring back to the first or later increase. For procedures with '
+        'distinct objects or levels, distinguish the items tested, the level of measurement and the '
+        'result. Do not compress these into an ambiguous modifier. Do not retype table values as prose. '
         'Where management commentary and the displayed series diverge, describe both, their precise '
         'attribution, period and basis. Do not infer that an assessment of one component describes the '
         'whole series. If a material counterexample requires additional proof, select its supplied '
         'original passage IDs in additional_passages, including table heading, years and relevant rows '
         'as needed; earlier proofs stay attached. When comparing two periods, give both in the clause. '
-        'For a material term range, begin the description with "states that " followed by the entire '
+        'When reporting a partial outcome keep the disclosed scale in qualitative language, its '
+        'population and dates, and the limit on what the remainder establishes. If the source gives '
+        'the term as a final modifier in a sentence that also contains unrelated amounts, copy its '
+        'complete named "with ... ranging from ... to ..." clause verbatim, including both units. '
+        'Preserve who and what it applies to. For a standalone material term sentence, begin with "states that " followed by the entire '
         'verbatim sentence giving the period, subject, qualifiers, bounds and unit. Keep it in its own '
         'driver or follow it with a semicolon and the separately supported explanation. '
         'Begin with a reporting verb. Aim for 40 words. Use supporting_phrases for verbatim numeric '
@@ -175,7 +224,9 @@ def repair_wording_quantities(gateway, page, problems, rows, source_pages, requi
             raise ValueError('A wording correction needs a supported scope and an identified quantity.')
         purposes[f"context-{problem['index']}"] = (
             'Answer the review in a concise qualitative clause. Describe the direction, any reversal, '
-            'remaining level, qualifications and adverse evidence using the same population and timing. '
+            'remaining level, scale of a partial outcome, qualifications and adverse evidence using the '
+            'same population and timing. Keep an exact, attributed source-owned contractual term range '
+            'with its named subject and both boundaries when that is the issue. '
             'Do not include amounts, percentages, ratios, cardinal numbers or category cutoffs even '
             'if requested. Retain their meaning in words. Leave their values in the original proof. '
             'Use only the supported dates if the comparison requires them. Reviewer objection: '

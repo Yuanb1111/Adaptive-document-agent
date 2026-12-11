@@ -7,16 +7,16 @@ from adaptive_document_agent.models.executive_brief import (
 from adaptive_document_agent.services.executive_brief import validate_executive_brief
 
 
-def split_reviewed_body(text: str) -> tuple[str, str] | None:
+def split_reviewed_body(text: str, *, first_limit: int = 550) -> tuple[str, str] | None:
     """Use a complete sentence boundary, preserving every non-whitespace character."""
-    if not 550 < len(text) <= 1101:
+    if not first_limit < len(text) <= first_limit + 551:
         return None
     candidates = []
     for boundary in re.finditer(r'(?<=[.!?。！？])\s+|(?<=[。！？])(?=\S)', text):
         left, right = text[:boundary.start()].strip(), text[boundary.end():].strip()
         if re.search(r'\b(?:Mr|Mrs|Ms|Dr|Prof|No|Ltd|e\.g|i\.e)\.$', left, re.I):
             continue
-        if 0 < len(left) <= 550 and 0 < len(right) <= 550:
+        if 0 < len(left) <= first_limit and 0 < len(right) <= 550:
             candidates.append((left, right))
     return min(candidates, key=lambda pair: abs(len(pair[0]) - len(pair[1])), default=None)
 

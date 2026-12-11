@@ -92,6 +92,22 @@ def test_temporal_bands_and_opening_windows_keep_their_own_source():
     assert 'five' in mask_source_periods('during the first five months of 2024', proof)
 
 
+def test_named_mixed_unit_term_binds_only_the_complete_disclosed_modifier():
+    from adaptive_document_agent.services.source_duration_conditions import mask_literal_term_ranges
+    term = 'with a maturity profile ranging from two weeks to four months'
+    original = 'The deposits carried interest of 3.2%, ' + term + '.'
+    quote = BriefQuote(page=1, text=original)
+    copy = 'Reports that the deposits carried interest of 3.2%, ' + term + '.'
+    masked = mask_literal_term_ranges(copy, [quote])
+    assert '3.2%' in masked and 'two weeks' not in masked and 'four months' not in masked
+    for change in (term.replace('weeks', 'months'), term.replace('four', 'six'),
+                   term.replace('maturity profile', 'payment terms')):
+        assert mask_literal_term_ranges(change, [quote]) == change
+    conditional = BriefQuote(page=1, text=original[:-1] + ' only if renewed.')
+    assert mask_literal_term_ranges(copy, [conditional]) == copy
+    assert mask_literal_term_ranges(copy, []) == copy
+
+
 def test_attributive_age_band_requires_same_source_population_boundaries_and_unit():
     proof = 'We assessed applications aged between one and two years.'
     assert mask_worded_duration_conditions('one-to-two-year applications', proof) == 'applications'

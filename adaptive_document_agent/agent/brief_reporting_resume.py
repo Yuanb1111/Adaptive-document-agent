@@ -57,7 +57,10 @@ def retained_brief_reporting(previous, current, gateway, requested_focus=None, s
         verdict = RetainedAnalysisReview.model_validate(review.get('effective_review', review['review']))
         if not verdict.omissions_accepted:
             from .retained_omission_repair import reserve_drafts
-            source_copy_retry = bool(reserve_drafts(previous, selection_context(previous)))
+            from .omitted_exhibit import named_exhibits
+            context = selection_context(previous)
+            source_copy_retry = bool(reserve_drafts(previous, context) or
+                named_exhibits(previous, context, selected_record(previous), verdict))
     if (previous is None or previous.pipeline_state != 'partial' or previous.retry_from != 'reporting'
             or ((previous.failed_stage, previous.failure_details.get('component')) not in
                 {('executive_brief', 'ExecutiveBrief'), ('source_integration', 'SourceIntegration')}

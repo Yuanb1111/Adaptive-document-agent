@@ -258,8 +258,13 @@ def _revise(gateway,result,previous,feedback,packet,cancelled):
             'terms in source_detail, indicating which rows they qualify. Aim for 350 characters '
             'in that paragraph. Each paragraph may cite the '
             'same selected blocks. Keep each outcome attached to its own scenario in the table.')
-    edits=complete_budget_output(gateway,messages,schema,{},audit_key='output_attempts',
-                                 token_limits=(8000,16000),stage='report',cancelled=cancelled)
+    from adaptive_document_agent.services.llm.exceptions import LLMStructuredOutputError
+    try:
+        edits=complete_budget_output(gateway,messages,schema,{},audit_key='output_attempts',
+                                     token_limits=(8000,16000),stage='report',cancelled=cancelled)
+    except LLMStructuredOutputError as error:
+        from .brief_table_revision import repair_oversized_tables
+        edits = repair_oversized_tables(gateway, error, schema, narrowed, cancelled)
     points=list(previous.points)
     patches = {}
     proposals = {i:getattr(edits,f'point_{i}') for i in indices}

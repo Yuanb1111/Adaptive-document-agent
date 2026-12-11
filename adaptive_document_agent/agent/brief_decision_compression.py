@@ -43,6 +43,18 @@ def fit_decisions(gateway, result, patches, feedback, blocks, *, prior_review_qu
         if len(patch.judgment) <= 475:
             continue
         refs = list(dict.fromkeys(patch.source_block_ids))
+        if ((prior_review_questions or {}).get(i) and not patch.source_detail and not patch.comparison_table
+                and refs and all(k in blocks for k in refs)):
+            from .appendix_paragraphs import split_reviewed_body
+            paragraphs = split_reviewed_body(patch.judgment, first_limit=475)
+            if paragraphs:
+                text, detail = paragraphs
+                item = ExecutiveBriefItem(label=patch.heading, text=text, source_detail=detail,
+                    evidence=[BriefQuote.model_validate(blocks[k]) for k in refs],
+                    analysis_slide_ids=list(dict.fromkeys(patch.exhibit_ids)))
+                if not validate_executive_brief(ExecutiveBrief(items=[item]), result):
+                    output[i] = patch.model_copy(update={'judgment':text, 'source_detail':detail})
+                    continue
         pending[f'point_{i}'] = dict(index=i, heading=patch.heading, draft=patch.judgment,
             prior_review_questions=(prior_review_questions or {}).get(i, []),
             issue=feedback[i], source={key:blocks[key] for key in refs if key in blocks})

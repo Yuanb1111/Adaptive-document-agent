@@ -3,6 +3,24 @@ import pytest
 from adaptive_document_agent.agent.linked_decision_brief import DecisionDraft, _bind
 
 
+def test_reviewed_judgment_keeps_its_complete_source_qualifiers_without_another_rewrite():
+    from adaptive_document_agent.agent.brief_decision_compression import fit_decisions
+    from adaptive_document_agent.agent.linked_decision_brief import ProposedPoint
+    from tests.test_compact_summary_v111 import fixture
+    result, _, _ = fixture(2)
+    first = 'The increase in orders reflects firm contracts and depends on the delivery schedule. '
+    second = 'Management attributes the longer schedule to qualification and customer acceptance. '
+    text = (first * 3 + second * 3).strip()
+    result.document.pages[0].text = text
+    patch = ProposedPoint(heading='Order timing', judgment=text, source_block_ids=['a'], exhibit_ids=['plot'])
+    blocks = {'a':dict(page=result.document.pages[0].page_number, text=text)}
+    fixed = fit_decisions(None, result, {0:patch}, {0:['Preserve the stated conditions.']}, blocks,
+                          prior_review_questions={0:[['Explain management’s qualification.']]})[0]
+    assert fixed.source_detail and len(fixed.judgment) <= 475
+    assert ' '.join((fixed.judgment, fixed.source_detail)) == patch.judgment
+    assert fixed.source_block_ids == patch.source_block_ids and fixed.exhibit_ids == patch.exhibit_ids
+
+
 def test_reviewed_comparison_conditions_survive_binding_compression_and_numeric_checks():
     from adaptive_document_agent.agent.linked_decision_brief import DecisionPoint, _bind_seed, _review_packet, _revise
     from adaptive_document_agent.services.executive_brief import brief_items, validate_executive_brief

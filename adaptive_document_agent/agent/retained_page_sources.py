@@ -58,7 +58,10 @@ SOURCE_EXPLANATION_RULES = (
     'A general industry or method description without an explicit date needs its own '
     'source-defined scope. Keep it separate from dated company results and drivers. '
     'Also keep separate explanations '
-    'for distinct changes, limitations and qualified judgments. Read related source '
+    'for distinct changes, limitations and qualified judgments. In an enumeration preserve '
+    'the verb and its object for each component. An acquisition, transfer between categories, '
+    'and improvement are different events even when they all increase the same reported total. '
+    'A shortened list must retain the action taken on each item and the separately stated offset. Read related source '
     'sections for a broader explanation, any risk inferred by the source, and its own '
     'assessment or response. Preserve the supported qualitative extent of a material effect. '
     + SOURCE_SHARE_RULES +
@@ -437,7 +440,7 @@ def bound_authored_context(result, plan):
         original = page_bindings(decision.page, insight, primary, context, result, with_source_context=True)
         bound[decision.insight_id] = [original]
         if record.get('chart_interpretation'):
-            from .chart_publication import reader_balance, reader_copy, reader_periods
+            from .chart_publication import bound_reader_copy, reader_balance, reader_copy, reader_periods
             title, message, ids, paragraphs = original
             rows = [o for o in result.observations if o.id in ids]
             from .chart_comparison_copy import display_driver_scopes, published_driver_scopes
@@ -448,8 +451,10 @@ def bound_authored_context(result, plan):
                 display_driver_scopes(current_parts, decision.page.source_context, legacy=True)))
             bound[decision.insight_id].append((title, current, ids,
                 published_driver_scopes(current_parts, decision.page.source_context, previous=True)))
-            published, published_parts = reader_copy(message, paragraphs, decision.page.source_context,
-                rows, context['source_rows'], result=result)
+            published, published_parts, published_ids = bound_reader_copy(
+                message, paragraphs, decision.page.source_context, rows, context['source_rows'], result,
+                notes=record.get('review_source_notes', {}).get(decision.insight_id))
+            bound[decision.insight_id].append((title, published, published_ids, published_parts))
             bound[decision.insight_id].append((title, published, ids, published_parts))
             if published != current and 'became ' in message and ' negative from ' in message:
                 signed, signed_parts = reader_copy(message, paragraphs, decision.page.source_context,
@@ -467,7 +472,10 @@ def bound_authored_context(result, plan):
             expanded = expand_bound_flow_captions(visible, rows, result)
             if expanded != visible:
                 bound[decision.insight_id].append((title, expanded, ids, parts))
-            from .chart_publication import reader_driver_windows
+            from .chart_publication import original_period_paragraphs, reader_driver_windows
+            original_parts = original_period_paragraphs(paragraphs, decision.page.source_context, rows, result)
+            if original_parts != parts:
+                bound[decision.insight_id].append((title, expanded, ids, original_parts))
             displayed = reader_driver_windows(parts, decision.page.source_context, rows, result)
             if displayed != parts:
                 bound[decision.insight_id].append((title, expanded, ids, displayed))
@@ -477,6 +485,8 @@ def bound_authored_context(result, plan):
                                       rows, context['source_rows'], legacy_order=True)
             if previous != visible:
                 bound[decision.insight_id].append((title, previous, ids, parts))
+            if record.get('review_source_notes', {}).get(decision.insight_id):
+                bound[decision.insight_id] = [(title, published, published_ids, published_parts)]
         proofs[decision.insight_id] = [q.text for q in decision.page.context_evidence]
     output = {}
     for slide in plan.slides:
@@ -865,6 +875,14 @@ def planned_source_citations(selection, context, result):
             corroborated_chart_rate(decision.page.message, decision.page.source_context, bound, result, proofs=proofs)
             if proofs:
                 citation['corroborated_reported_rates'] = proofs
+                cited_cells = {p['reported_observation_id'] for p in proofs if 'reported_observation_id' in p}
+                citation['observation_ids'] = sorted(ids | cited_cells)
+        notes = context.get('selection_record', {}).get('review_source_notes', {}).get(decision.insight_id)
+        if notes and decision.page:
+            from .review_source_notes import with_source_notes
+            text, linked = with_source_notes([], set(citation['observation_ids']), notes, result,
+                                            decision.page.source_context, bound)
+            citation.update(reviewed_source_notes=text, observation_ids=sorted(linked))
         marked_tables = {o.effective_table_id for o in bound
                          if o.effective_table_id and o.audited_status in {'audited', 'unaudited'}}
         if marked_tables:

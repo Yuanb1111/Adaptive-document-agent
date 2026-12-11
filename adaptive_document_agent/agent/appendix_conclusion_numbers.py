@@ -3,8 +3,9 @@ import json
 
 from pydantic import ConfigDict, Field, create_model
 
-from adaptive_document_agent.models.executive_brief import BriefQuote, ExecutiveBrief, ExecutiveBriefItem
+from adaptive_document_agent.models.executive_brief import BRIEF_EVIDENCE_LIMIT, BriefQuote, ExecutiveBrief, ExecutiveBriefItem
 from adaptive_document_agent.services.executive_brief import validate_executive_brief
+from adaptive_document_agent.services.quantity_notation import literal_quantity_numbers
 from .prompting import untrusted_document_message
 
 
@@ -14,8 +15,33 @@ def conclusion_number_error(error):
         ': amount changes a source currency or magnitude:', ': page citation outside the item-bound evidence:'))
 
 
+def _missing_passage(item, references, passages, result):
+    """Restore a unique adjacent literal citation only if the unchanged finding fully validates."""
+    if len(references) >= BRIEF_EVIDENCE_LIMIT:
+        return None
+    missing = literal_quantity_numbers(item.display_text) - set().union(
+        *(literal_quantity_numbers(q.text, source=True) for q in item.evidence))
+    if not missing:
+        return None
+    cited = [passages[key] for key in references]
+    adjacent = {(p['page'], p[edge]) for p in cited
+                for edge in ('start', 'end') if edge in p}
+    matches = []
+    for key, passage in passages.items():
+        if (key in references or not any((passage['page'], passage.get(edge)) in adjacent
+                                         for edge in ('start', 'end'))
+                or not missing <= literal_quantity_numbers(passage['text'], source=True)):
+            continue
+        quote = BriefQuote(page=passage['page'], text=passage['text'].strip())
+        candidate = item.model_copy(update={'evidence': [*item.evidence, quote]})
+        if not validate_executive_brief(ExecutiveBrief(items=[candidate]), result):
+            matches.append(key)
+    return matches[0] if len(matches) == 1 else None
+
+
 def repair_conclusion_numbers(gateway, result, sections, passages, audit):
     targets, packet = {}, {}
+    restored = []
     for section in sections.values():
         for conclusion in section.conclusions:
             evidence = [BriefQuote(page=passages[k]['page'], text=passages[k]['text'].strip())
@@ -25,12 +51,21 @@ def repair_conclusion_numbers(gateway, result, sections, passages, audit):
             errors = validate_executive_brief(ExecutiveBrief(items=[item]), result)
             if not any(map(conclusion_number_error, errors)):
                 continue
+            extra = _missing_passage(item, conclusion.references, passages, result)
+            if extra:
+                restored.append((conclusion, extra, section.section_id))
+                continue
             key = f'conclusion_{len(targets) + 1}'
             targets[key] = conclusion, item
             packet[key] = dict(section=section.section_id, wording=item.display_text, label=item.label,
                                evidence=[q.model_dump() for q in evidence], validation=errors)
+    if restored:
+        for conclusion, extra, section_id in restored:
+            conclusion.references.append(extra)
+            audit.setdefault('restored_passages', []).append(dict(section=section_id, label=conclusion.label,
+                                                                  reference=extra))
     if not targets:
-        return False
+        return bool(restored)
     schema = create_model('SourceBoundConclusionAlternatives', __config__=ConfigDict(extra='forbid'),
                           **{key: (list[str], Field(min_length=1, max_length=2)) for key in targets})
     reply = gateway.generate_structured([dict(role='system', content=

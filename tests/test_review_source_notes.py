@@ -1,0 +1,99 @@
+from copy import deepcopy
+from types import SimpleNamespace as NS
+
+import pytest
+
+from adaptive_document_agent.agent.chart_comparison_copy import source_owned_chart_sentences
+from adaptive_document_agent.agent.review_source_notes import ReviewSourceNote, render_source_note, with_source_notes
+from adaptive_document_agent.services.presentation_labels import source_subtotal_heading
+from adaptive_document_agent.models import Observation
+
+
+def note_data():
+    sentence = 'The table shows the age of outstanding invoices, net of allowances.'
+    obs = NS(id='a', table_id='T', period='2024-06-30', metric_original='Over one year', raw_value='12',
+             value=12000, unit_scale=1000, unit_family='currency', unit='currency', raw_unit='USD in thousands',
+             currency='USD', row_id=0, column_id=1, validation_status='valid',
+             evidence=[NS(page=2, table_id='T', text='12')])
+    table = NS(table_id='T', column_periods=[None, obs.period], column_scales=[None,1000],
+               column_currencies=[None,'USD'], rows=[NS(cells=[obs.metric_original,'12'],alignment_status='resolved')])
+    page = NS(page_number=2, text='Results\n\n'+sentence+'\n\nUSD in thousands\nOver one year 12', tables=[table])
+    note = ReviewSourceNote(page=2, sentence=sentence, cells=[dict(row_label=obs.metric_original,
+                                                                   period=obs.period,raw_value='12')])
+    return NS(document=NS(pages=[page]), observations=[obs]), note
+
+
+def test_cited_table_note_preserves_measurement_and_original_period():
+    result, note = note_data()
+    text, ids = render_source_note(note,result,{2})
+    assert note.sentence in text and 'Over one year (2024-06-30): USD 12 thousand.' in text
+    assert ids == {'a'}
+    with pytest.raises(ValueError):
+        render_source_note(note,result,{1})
+
+
+@pytest.mark.parametrize('change', ['foreign_sentence','clipped_qualifier','wrong_column','changed_scale',
+                                   'changed_currency','changed_cell','ambiguous_table','ambiguous_row','other_subject'])
+def test_source_note_requires_one_exact_source_binding(change):
+    result, note = note_data()
+    page = result.document.pages[0]
+    table = page.tables[0]
+    if change == 'foreign_sentence': note.sentence = 'The table shows gross outstanding invoices.'
+    if change == 'clipped_qualifier': note.sentence = 'outstanding invoices, net of allowances.'
+    if change == 'wrong_column': table.column_periods[1] = '2023-06-30'
+    if change == 'changed_scale': table.column_scales[1] = 1
+    if change == 'changed_currency': table.column_currencies[1] = 'GBP'
+    if change == 'changed_cell': table.rows[0].cells[1] = '24'
+    if change == 'ambiguous_table': page.tables.append(deepcopy(table))
+    if change == 'ambiguous_row': result.observations.append(deepcopy(result.observations[0]))
+    if change == 'other_subject': page.text=page.text.replace('USD in thousands','Further discussion. Separate table. USD in thousands')
+    with pytest.raises(ValueError):
+        render_source_note(note,result,{2})
+
+
+def test_subtotal_name_uses_only_shared_literal_table_scope():
+    a=Observation(id='a',raw_value='12',table_id='T',source_table='Payables',confidence=1,
+                  dimensions={'table_context':'Payables'},metric_original='Total current')
+    b=deepcopy(a)
+    assert source_subtotal_heading('Total current','Total current',[a,b])=='Total current (Payables)'
+    b.table_id='U'
+    assert source_subtotal_heading('Subtotal','Subtotal',[a,b])=='Subtotal'
+    assert source_subtotal_heading('Income','Income',[a])=='Income'
+
+
+def test_published_reversal_keeps_its_named_measure_and_both_legs():
+    text=('The report defines a row, identifying the measure as overdue orders. The series rises from '
+          '2022-03-31 to 2023-03-31, then falls through 2024-03-31.')
+    driver=NS(description=text,scope='Overdue orders')
+    line, = source_owned_chart_sentences([text],[driver])
+    assert 'The series for overdue orders falls from 2023-03-31 to 2024-03-31.' in line
+    stale=text.replace('2024-03-31','2021-03-31')
+    assert source_owned_chart_sentences([stale],[driver])==[stale]
+
+
+def test_notes_fit_four_source_paragraphs_and_preserve_the_cell_bindings():
+    result,note=note_data()
+    original=['A supported statement.']*4
+    rows=[]
+    parts,ids=with_source_notes(original,set(),[note],result,[],result.observations,bullet_rows=rows)
+    assert len(parts)==4 and parts[:3]==original[:3] and parts[-1].startswith(original[-1])
+    assert rows==[[],[],[],['a']] and ids=={'a'}
+
+
+def test_replacement_targets_one_whole_reader_sentence():
+    result,note=note_data()
+    target='The filing reported a decline.'
+    note.replaces=target
+    parts,ids=with_source_notes(['Earlier explanation. '+target],set(),[note],result,[],result.observations)
+    assert parts[0].startswith('Earlier explanation. The source states, “') and target not in parts[0]
+    assert ids=={'a'}
+    with pytest.raises(ValueError):
+        with_source_notes([target,target],set(),[note],result,[],result.observations)
+    with pytest.raises(ValueError):
+        with_source_notes(['Management said that '+target],set(),[note],result,[],result.observations)
+
+
+def test_nested_publisher_attribution_preserves_the_authored_subject():
+    driver=NS(description='The filing characterizes equipment as relatively stable.',scope='June 30, 2024')
+    text='For 2024-06-30, the source reports that the filing characterizes equipment as relatively stable.'
+    assert source_owned_chart_sentences([text],[driver])==[text.replace('the source reports that ','')]

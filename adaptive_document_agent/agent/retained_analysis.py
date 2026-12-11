@@ -582,10 +582,13 @@ def compile_retained_analysis(result):
         # cite details outside its authored page. Keep that decision in the
         # selection audit. Carry the complete approved finding into the plan.
         observations = [o for o in result.observations if o.id in ids]
+        note_rows = []
         if record.get('chart_interpretation') and decision.page:
-            from .chart_publication import reader_copy
-            copy,reported=reader_copy(copy,reported,decision.page.source_context,observations,
-                                      context['source_rows'],result=result)
+            from .chart_publication import bound_reader_copy
+            copy, reported, ids = bound_reader_copy(copy, reported, decision.page.source_context,
+                                                     observations, context['source_rows'], result,
+                                                     notes=record.get('review_source_notes', {}).get(iid),
+                                                     note_rows=note_rows)
         reason = copy if decision.page else decision.reason
         # Exact provenance only. Prefer one complete existing visual; otherwise
         # native observation rendering retains all inputs on the same page.
@@ -607,7 +610,8 @@ def compile_retained_analysis(result):
         sid = f'retained_analysis_{n}'
         slide = PresentationSlide(id=sid, slide_type='analysis', title=title,
             section_id=sid, section_title=title, message=copy, bullets=[copy,*reported],
-            bullet_observation_ids=[sorted(ids),*[[] for _ in reported]], observation_ids=sorted(ids),
+            bullet_observation_ids=[sorted(ids),*[[] for _ in range(len(reported)-len(note_rows))],*note_rows],
+            observation_ids=sorted(ids),
             insight_ids=[iid], chart_ids=chart_ids, source_pages=pages,
             theme_id=sid, analytical_question=title, selection_reason=reason)
         if not chart_ids:

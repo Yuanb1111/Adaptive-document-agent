@@ -54,6 +54,49 @@ def test_shared_basis_requires_distinct_bound_unsupported_assertions(fault):
     assert shared_basis_findings([a,b]) == (fault=='valid')
 
 
+def test_material_uncertainty_keeps_the_specific_measure_out_of_the_factual_clause():
+    from adaptive_document_agent.agent.introduction_basis_clarification import (
+        IntroductionBasisClarification, _join_clarification)
+    part = dict(source_text='The panel reports second place and 6%, by weight of recovered paper.')
+    phrase = 'by weight of recovered paper'
+    assertion = 'The panel reports second place and a 6% share.'
+    raw = IntroductionBasisClarification(reported_assertion=assertion, basis_phrase=phrase,
+        qualification='The panel leaves the scope of the weight basis unclear.')
+    with pytest.raises(ValueError, match='complete disputed source phrase'):
+        _join_clarification(raw, part)
+    note = f'The scope of “{phrase}” is unclear for the rank and share.'
+    raw = raw.model_copy(update={'qualification':note})
+    assert _join_clarification(raw, part) == assertion + ' ' + note
+    with pytest.raises(ValueError, match='separate from the reported assertion'):
+        _join_clarification(raw.model_copy(update={'reported_assertion':assertion[:-1] + ', ' + phrase}), part)
+
+
+def test_locate_only_a_unique_reviewed_clause_on_an_existing_assertion():
+    from adaptive_document_agent.agent.introduction_meaning_resolution import _quoted_trailing_clause
+    finding = dict(kind='meaning', issue_type='unsupported_assertion', meaning_id='p:meaning-1',
+        current_meaning='The survey ranks the group first; the editor cannot establish the basis.',
+        reason='Remove the description “the editor cannot establish”.')
+    assert _quoted_trailing_clause([finding]) == dict(meaning_id='p:meaning-1',
+        preceding_clause='The survey ranks the group first', disputed_clause='the editor cannot establish the basis.')
+    assert not _quoted_trailing_clause([{**finding, 'reason':'Reassess “the group” and “the editor”.'}])
+    assert not _quoted_trailing_clause([{**finding, 'issue_type':'missing_qualification'}])
+    assert not _quoted_trailing_clause([finding, finding])
+
+
+def test_direct_attribution_preserves_disputed_source_syntax_without_editorial_copy():
+    from adaptive_document_agent.agent.introduction_basis_clarification import (
+        IntroductionBasisClarification, _join_clarification)
+    part = dict(source_text='The panel writes: We ranked second with a share of 6% by weight of\nrecovered paper.')
+    sentence = 'We ranked second with a share of 6% by weight of recovered paper.'
+    raw = IntroductionBasisClarification(basis_handling='quote_source_assertion', basis_phrase='by weight of recovered paper',
+        reported_assertion='The panel writes,', source_assertion_quote=sentence)
+    assert _join_clarification(raw, part) == f'The panel writes, “{sentence}”'
+    for change in ({'source_assertion_quote':sentence.replace('6%', '8%')},
+                   {'source_assertion_quote':raw.basis_phrase}, {'qualification':'A separate interpretation.'}):
+        with pytest.raises(ValueError, match='continuous source assertion'):
+            _join_clarification(raw.model_copy(update=change), part)
+
+
 @pytest.mark.parametrize('reason,note,valid', [
     ('There is no further unambiguous relationship to state.', '', True),
     ('', '', False),

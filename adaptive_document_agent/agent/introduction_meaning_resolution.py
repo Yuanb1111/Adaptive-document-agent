@@ -304,6 +304,25 @@ def apply_meaning_resolution(selection, response, findings, source, *, transport
     return draft
 
 
+def _quoted_trailing_clause(findings):
+    """Locate the disputed part of current copy without deciding whether to remove it."""
+    if len(findings) != 1:
+        return None
+    finding, = findings
+    if finding['kind'] != 'meaning' or finding['issue_type'] != 'unsupported_assertion':
+        return None
+    from .retained_description_sentence_repair import quoted_fragments
+    text = finding['current_meaning']
+    separator = max(text.rfind(';'), text.rfind('；'))
+    if separator < 1:
+        return None
+    head, tail = text[:separator].strip(), text[separator+1:].strip()
+    fragments = [q for _, q in quoted_fragments(finding['reason'])]
+    if head and fragments and all(text.count(q) == 1 and q in tail for q in fragments):
+        return dict(meaning_id=finding['meaning_id'], preceding_clause=head, disputed_clause=tail)
+    return None
+
+
 def resolve_meaning_findings(gateway, source, selection, values, verdict, review, *,
                              cancelled=None, recurring_meaning=False, contested_exclusion=None):
     """Correct exact current findings within the caller's bounded review budget."""
@@ -382,11 +401,21 @@ def resolve_meaning_findings(gateway, source, selection, values, verdict, review
                   'parallel clauses in the same passage for other material limits on this assertion.')
     packet = dict(source=source, current_meanings=meanings, findings=findings,
                   editable_meaning_ids=editable_meaning_ids, eligible_inclusions=eligible_inclusions)
-    if contested_exclusion or recurring_meaning:
+    located_clause = _quoted_trailing_clause(findings)
+    if contested_exclusion or recurring_meaning or located_clause:
         # A single source owner is editable. The complete current inventory
         # remains visible and the independent review still receives all parts.
         owner = findings[0]['part_id']
         packet['source'] = {**source, 'parts':[p for p in source['parts'] if p['id'] == owner]}
+    if located_clause:
+        packet['quoted_clause_context'] = located_clause
+        packet['current_meanings'] = [m for m in meanings if m['part_id'] == owner]
+        rules += (' The reviewer located wording in the final clause of one assertion. Check both '
+                  'clauses against the full owning source. If the preceding clause already conveys '
+                  'the supported claim completely, preserve it verbatim and finish the sentence. '
+                  'Put reasoning about the wording in the disposition. Preserve any material facts '
+                  'or conditions from the disputed clause when they qualify the claim. The proposed '
+                  'clause boundary is punctuation only, never evidence that omission is justified.')
     if contested_exclusion:
         packet['rejected_exclusion'] = {k:contested_exclusion[k] for k in ('finding_id', 'reason')}
         record['rejected_exclusion'] = packet['rejected_exclusion']

@@ -1,4 +1,5 @@
 """Local publication fixes preserve the validated deck and require fresh review."""
+import json
 from copy import deepcopy
 
 import pytest
@@ -8,6 +9,16 @@ from adaptive_document_agent.agent.retained_analysis_review import review_retain
 from adaptive_document_agent.agent.retained_source_retry import repair_retained_source_copy
 from tests.test_retained_analysis_v216 import gateway
 from tests.test_retained_source_citations import fixture
+
+
+def test_narrow_revision_uses_every_current_objection_and_leaves_earlier_questions_to_full_edits():
+    from types import SimpleNamespace
+    from adaptive_document_agent.agent.retained_selection_feedback import CODE, publication_copy_questions
+    latest = dict(context_fingerprint='same', earlier_page_issues={'finding':['Correct its period.', 'Clarify its subject.']})
+    prior = dict(context_fingerprint='same', source_review=True, earlier_page_issues={'finding':['Clarify the source population.']})
+    state = SimpleNamespace(validation_warnings=[SimpleNamespace(code=CODE, message=json.dumps(prior))])
+    assert publication_copy_questions(state, latest, include_history=False) == latest['earlier_page_issues']
+    assert publication_copy_questions(state, latest)['finding'] == [*latest['earlier_page_issues']['finding'], 'Clarify the source population.']
 
 
 def rejected_checkpoint():

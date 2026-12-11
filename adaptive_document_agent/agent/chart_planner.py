@@ -29,8 +29,8 @@ from adaptive_document_agent.utils.period_axis import has_complete_period_cadenc
 
 def _period_label(series: list[Observation]) -> str:
     """Keep shared source categories on both the chart title and value axis."""
-    from adaptive_document_agent.services.presentation_labels import qualify_heading
-    return qualify_heading(display_metric_name(series[0]), series)
+    from adaptive_document_agent.services.presentation_labels import period_measure_heading
+    return period_measure_heading(series)
 
 
 _NUMERIC_CATEGORY_PATTERN = re.compile(r"^\s*[-+]?(?:\d{1,3}(?:,\d{3})*|\d+)(?:\.\d+)?\s*$")

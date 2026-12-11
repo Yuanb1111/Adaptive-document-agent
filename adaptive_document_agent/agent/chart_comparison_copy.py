@@ -11,6 +11,11 @@ _AS_OF_RANGE = re.compile(
     rf'(?P<last>{_DATE})(?=, )', re.I)
 _WINDOW = r'(?:year|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\d+) months?) ended'
 _ISO_DAY = r'\d{4}-\d{2}-\d{2}'
+_DIRECTION = r'(?:rises?|falls?|rose|fell|increases?|decreases?|increased|decreased|declined|grew)'
+_NAMED_TURN = re.compile(
+    rf'(?P<definition>\b(?:identifying|defining) the measure as (?P<metric>[a-z][a-z -]{{2,64}}))\. '
+    rf'The series (?P<first>{_DIRECTION}) from (?P<start>{_DATE}) to (?P<turn>{_DATE}), '
+    rf'then (?P<last>{_DIRECTION}) (?:through|to) (?P<end>{_DATE})(?=[.;]|$)', re.I)
 _DUPLICATE_ANNUAL_SCOPE = re.compile(
     rf'(^|(?<=[.!?])\s+| — )For the years ended (?P<dates>{_ISO_DAY}(?:, {_ISO_DAY})+), '
     r'the source reports that for the years ended (?P=dates), ', re.I)
@@ -152,15 +157,36 @@ def source_owned_chart_sentences(paragraphs, drivers):
     for driver in drivers:
         description = getattr(driver, 'description', '')
         lines = [restore_coordinated_flow_dates(line, description) for line in lines]
+        for authored in _NAMED_TURN.finditer(description):
+            def explicit_legs(m):
+                dates = [literal_calendar_dates(m[key]) for key in ('start','turn','end')]
+                if (any(len(d) != 1 for d in dates) or not (min(dates[0]) < min(dates[1]) < min(dates[2]))
+                        or any(literal_calendar_dates(authored[key]) != dates[i]
+                               for i, key in enumerate(('start','turn','end')))
+                        or any(m[key] != authored[key] for key in ('definition','first','last'))):
+                    return m[0]
+                subject = 'The series for ' + m['metric']
+                return (f"{m['definition']}. {subject} {m['first']} from {m['start']} to {m['turn']}. "
+                        f"{subject} {m['last']} from {m['turn']} to {m['end']}")
+            lines = [_NAMED_TURN.sub(explicit_legs, line) for line in lines]
         # A compound subject can already belong to the author. Only remove
         # the extra publisher-supplied subject immediately before its exact
         # reporting clause, preserving the author's noun phrase and casing.
-        speaker = re.match(r"^(the [\w’'-]+(?: [\w’'-]+){0,5}?) (reports?|presents?)\b", description, re.I)
+        speaker = re.match(r"^(the [\w’'-]+(?: [\w’'-]+){0,5}?) "
+                           r"(reports?|presents?|characteri[sz]es?|attributes?|describes?|confirmed|stated|explained|noted|disclosed)\b", description, re.I)
         if not speaker:
+            # A description that supplies its own noun phrase cannot be the verb
+            # of the publisher's "the source". Match the authored opening words
+            # so only that driver's displayed clause receives the conjunction.
+            opening = re.match(r"^(?:the|an?|our|their|its) [\w’'-]+(?: [\w’'-]+){0,4}", description, re.I)
+            if opening:
+                clause = opening[0][:1].lower() + opening[0][1:]
+                pattern = r'(^|, | — )([Tt]he source) (?=' + re.escape(clause) + r'\b)'
+                lines = [re.sub(pattern, r'\1\2 reports that ', line) for line in lines]
             continue
         subject = speaker[1][:1].lower() + speaker[1][1:]
         clause = re.escape(subject + ' ' + speaker[2]) + r'\b'
-        lines = [re.sub(r'([,] | — )([Tt])he source (?=' + clause + ')',
+        lines = [re.sub(r'([,] | — )([Tt])he source (?:reports that )?(?=' + clause + ')',
                         lambda m: m[1], line) for line in lines]
         lines = display_driver_scopes(lines, [driver], speakers=[subject])
         lines = [re.sub(r'( — )' + re.escape(subject) + r'(?= ' + re.escape(speaker[2]) + r'\b)',

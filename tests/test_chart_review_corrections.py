@@ -9,6 +9,32 @@ from adaptive_document_agent.agent.reported_source_context import QualifiedSourc
 from adaptive_document_agent.models.executive_brief import BriefQuote
 
 
+@pytest.mark.parametrize('reason,expected', [
+    ('On p. 1, "remained unchanged" implies a trend. Describe the one dated balance.', True),
+    ('On p. 2, "remained unchanged" omits later evidence.', False),
+    ('On p. 1, "available" appears in both explanations.', False),
+    ('On p. 1, add material context from the new table.', False),
+])
+def test_quoted_review_edits_only_its_existing_driver_and_physical_proof(monkeypatch, reason, expected):
+    from adaptive_document_agent.agent.chart_driver_wording import revise_quoted_chart_descriptions
+    from adaptive_document_agent.agent import retained_description_revision
+    proof = BriefQuote(page=1, text='The available balance was disclosed at the reporting date.')
+    page = SimpleNamespace(companion_ids=[], source_context=[
+        QualifiedSourceCopy(scope='Balances', description='Reports the available balance remained unchanged.', quote=proof),
+        QualifiedSourceCopy(scope='Funding', description='Describes available sources of funding.', quote=proof)])
+    selection = SimpleNamespace(decisions=[SimpleNamespace(insight_id='finding', page=page)])
+    pages = [SimpleNamespace(page_number=i, text=proof.text) for i in (1, 2)]
+    result = SimpleNamespace(observations=[], document=SimpleNamespace(pages=pages),
+                             profile=SimpleNamespace(report_requirements=None))
+    def revise(gateway, frozen, purposes, **kwargs):
+        assert frozen is page and purposes == {'context-0': reason}
+        return 'revised'
+    monkeypatch.setattr(retained_description_revision, 'revise_descriptions', revise)
+    actual = revise_quoted_chart_descriptions(None, result, selection, {'finding': (None, set())},
+                                              {'source_pages': []}, {'finding': [reason]})
+    assert actual == ({'finding': 'revised'} if expected else {})
+
+
 @pytest.mark.parametrize('capacity', [2, 3])
 def test_later_edits_preserve_previous_review_sources_and_recheck_every_link(monkeypatch, capacity):
     import adaptive_document_agent.agent.brief_decision_compression as compression

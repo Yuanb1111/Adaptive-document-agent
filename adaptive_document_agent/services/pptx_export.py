@@ -2806,6 +2806,7 @@ def _series_name(base: str, dimensions: tuple[tuple[str, str], ...]) -> str:
 
 
 def _series_rows(plan: ChartPlan, observations: list[Observation], *, is_balance_sheet: bool = False) -> list[tuple[str, str, float]]:
+    from .presentation_labels import source_subtotal_heading
     best: dict[tuple[str, str, tuple[tuple[str, str], ...]], Observation] = {}
     for item in sorted(observations, key=lambda value: period_sort_key(value.period)):
         axis_dimension = plan.x_dimension
@@ -2826,6 +2827,8 @@ def _series_rows(plan: ChartPlan, observations: list[Observation], *, is_balance
             label = format_period_label(label, is_balance_sheet=is_balance_sheet)
 
         base_series = str(item.entity or display_metric_name(item))
+        if not item.entity and not plan.series_dimension:
+            base_series = source_subtotal_heading(base_series, base_series, [item])
         ignored_dimensions = {axis_dimension, "table_context", "period_basis", "column_role"}
         repeated_values = {
             str(value).strip().casefold()

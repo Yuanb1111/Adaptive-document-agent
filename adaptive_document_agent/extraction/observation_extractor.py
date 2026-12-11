@@ -104,7 +104,7 @@ class ObservationExtractor:
                     continue
                 # Operators are not semantic parent metrics. Keep their raw
                 # source row without prefixing all subsequent results with Add.
-                current_section = None if re.fullmatch(r"(?i)(?:add|less|adjustments?|加|减|调整)[:：]?", label.strip()) else label.rstrip(":")
+                current_section = None if re.fullmatch(r"(?i)(?:add|less|adjustments?(?: for)?|加|减|调整)[:：]?", label.strip()) else label.rstrip(":")
                 continue
             if not label:
                 # Bare totals are intentionally not emitted as observations;

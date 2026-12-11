@@ -54,6 +54,36 @@ def test_table_requires_rectangular_bounded_cells():
         BriefComparisonTable(headers=['Case', 'Outcome'], rows=[['A']])
 
 
+def test_relayout_uses_only_the_oversized_points_own_blocks_and_keeps_other_findings():
+    import json
+    from pydantic import ValidationError, create_model
+    from adaptive_document_agent.agent.brief_table_revision import repair_oversized_tables
+    from adaptive_document_agent.agent.linked_decision_brief import ProposedPoint
+    from adaptive_document_agent.services.llm.base import LLMResponse
+    from adaptive_document_agent.services.llm.exceptions import LLMStructuredOutputError
+
+    schema = create_model('DecisionRevisions', point_0=(ProposedPoint, ...), point_1=(ProposedPoint, ...))
+    good = dict(heading='Capacity', judgment='The reported capacity depends on the operating conditions.',
+                exhibit_ids=['plot'], source_block_ids=['a'])
+    table = dict(headers=['Condition','Time'],rows=[['Low','within one hour ' * 15]])
+    raw = dict(point_0=good, point_1={**good, 'source_block_ids':['b'], 'comparison_table':table})
+    class Gateway:
+        def generate_structured(self, messages, response_model, **kwargs):
+            assert response_model.__name__ == 'DecisionComparisonTables'
+            payload = json.loads(messages[-1]['content'].split('\n',1)[1].rsplit('\n',1)[0])
+            assert list(payload)==['point_1'] and list(payload['point_1']['original_blocks'])==['b']
+            return response_model(point_1=dict(headers=['Condition','Time'],rows=[['Low','one hour']]))
+    with pytest.raises(ValidationError) as validation:
+        schema.model_validate(raw)
+    error = LLMStructuredOutputError('Invalid table', response=LLMResponse(text=json.dumps(raw)))
+    error.__cause__ = validation.value
+    fixed = repair_oversized_tables(Gateway(),error,schema,{'a':'Other evidence','b':'Low: one hour'},None)
+    assert fixed.point_0 == ProposedPoint.model_validate(good)
+    assert fixed.point_1.source_block_ids == ['b'] and fixed.point_1.comparison_table.rows == [['Low','one hour']]
+    with pytest.raises(LLMStructuredOutputError):
+        repair_oversized_tables(Gateway(),error,schema,{'a':'Wrong evidence'},None)
+
+
 def test_balance_sheet_time_deposits_do_not_become_a_scenario_multiple():
     from adaptive_document_agent.services.brief_context import _outcomes
     assert _outcomes('Cash 70\nTime deposits 480; if renewed, coverage is 2 times.') == {'time':{'2'}}

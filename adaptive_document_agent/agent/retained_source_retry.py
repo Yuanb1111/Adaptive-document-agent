@@ -9,19 +9,25 @@ from .retained_analysis import (
 )
 
 
-def repair_retained_source_copy(gateway, result, previous=None, *, driver_wording_only=False):
+def repair_retained_source_copy(gateway, result, previous=None, *, driver_wording_only=False, review_feedback=None,
+                               only_findings=None):
     from .retained_selection_feedback import retain_selection_feedback, publication_copy_questions
     from .retained_page_sources import (
         writer_context, source_row_assurance, validate_authored_pages, AuthoredPageErrors,
         page_bindings, context_evidence_pages,authored_message,
     )
     from .retained_page_revision import revise_retained_pages
-    issue = retain_selection_feedback(result if previous is None else previous,
+    issue = review_feedback or retain_selection_feedback(result if previous is None else previous,
                                       live_review=previous is None)
     if issue is None:
         raise ValueError('The retained source correction has no bound reviewer feedback.')
     feedback = json.loads(issue.message)
-    issues = publication_copy_questions(previous if previous is not None else result, feedback)
+    # The narrow pass edits existing drivers in a page the reviewer has just
+    # read. Older questions may concern siblings the latest verdict supports.
+    issues = publication_copy_questions(previous if previous is not None else result, feedback,
+                                        include_history=not driver_wording_only)
+    if only_findings is not None:
+        issues = {iid:reasons for iid,reasons in issues.items() if iid in only_findings}
     if not issues:
         raise ValueError('The source correction must identify rejected retained pages.')
     context = selection_context(result, source_authoring=True)
@@ -79,7 +85,13 @@ def repair_retained_source_copy(gateway, result, previous=None, *, driver_wordin
         keep_used_review_pages(result, context, record, revised, located)
     elif record.get('chart_interpretation'):
         from .chart_interpretation import revise_chart_pages
-        revised = revise_chart_pages(gateway, result, context, selection, linked, issues)
+        from .chart_driver_wording import revise_quoted_chart_descriptions
+        revised = revise_quoted_chart_descriptions(gateway, result, selection, linked, context,
+                                                   {iid:reasons for iid,reasons in feedback.get('earlier_page_issues', {}).items()
+                                                    if iid in issues})
+        remaining = {iid: reasons for iid, reasons in issues.items() if iid not in revised}
+        if remaining:
+            revised.update(revise_chart_pages(gateway, result, context, selection, linked, remaining))
     else:
         revised = revise_retained_pages(gateway, result, packet, aliases, draft, issues,
                                        earlier_issues={iid: [previous_contract] for iid in issues}
@@ -136,16 +148,15 @@ def repair_retained_source_copy(gateway, result, previous=None, *, driver_wordin
         page = next(d.page for d in selection.decisions if d.insight_id == iid)
         title, copy, ids, reported = page_bindings(page, insight, primary, context, result,
                                                   with_source_context=True)
-        if not set(slide.observation_ids) <= ids:
-            raise ValueError('Local copy correction removed its compiled observation scope.')
         # Native source assurance can append a separate coverage bullet. Its
         # evidence bindings must survive an edit of the authored main copy.
         old=original_parts[iid]
         owned_count=1+len(old[1])
         old_bullets=[old[0],*old[1]]
         acceptable=[old_bullets]
+        note_rows = []
         if record.get('chart_interpretation'):
-            from .chart_publication import distinct_table_rows, reader_copy
+            from .chart_publication import bound_reader_copy, distinct_table_rows, reader_copy
             original_observations=[by_id[k] for k in slide.observation_ids]
             from .chart_comparison_copy import display_driver_scopes, published_driver_scopes
             current_main,current_parts=reader_copy(old[0],old[1],original_drivers[iid],
@@ -157,6 +168,13 @@ def repair_retained_source_copy(gateway, result, previous=None, *, driver_wordin
             published, published_parts = reader_copy(old[0], old[1], original_drivers[iid],
                 original_observations, context['source_rows'], result=result)
             acceptable.append([published,*published_parts])
+            notes = record.get('review_source_notes', {}).get(iid)
+            if notes:
+                from .review_source_notes import with_source_notes
+                noted, _ = with_source_notes(published_parts, set(), notes, result,
+                                             original_drivers[iid], original_observations)
+                owned_count = 1 + len(noted)
+                acceptable = [[published, *noted]]
             if published != current_main and 'became ' in old[0] and ' negative from ' in old[0]:
                 signed,signed_parts=reader_copy(old[0],old[1],original_drivers[iid],original_observations,
                     context['source_rows'],result=result,signed_cash_caption=True)
@@ -168,11 +186,17 @@ def repair_retained_source_copy(gateway, result, previous=None, *, driver_wordin
             acceptable.append([prior_main,*prior_parts])
             from adaptive_document_agent.validation.flow_date_notation import expand_bound_flow_captions
             acceptable.append([expand_bound_flow_captions(prior_main, original_observations, result),*prior_parts])
-            from .chart_publication import reader_driver_windows
-            acceptable.append([acceptable[-1][0], *reader_driver_windows(
+            from .chart_publication import original_period_paragraphs, reader_driver_windows
+            expanded = acceptable[-1][0]
+            acceptable.append([expanded, *original_period_paragraphs(
+                old[1], original_drivers[iid], original_observations, result)])
+            acceptable.append([expanded, *reader_driver_windows(
                 prior_parts, original_drivers[iid], original_observations, result)])
-            copy,reported=reader_copy(copy,reported,page.source_context,[by_id[k] for k in ids],
-                                      context['source_rows'],result=result)
+            copy, reported, ids = bound_reader_copy(copy, reported, page.source_context,
+                                                   [by_id[k] for k in ids], context['source_rows'], result,
+                                                   notes=notes,note_rows=note_rows)
+        if not set(slide.observation_ids) <= ids:
+            raise ValueError('Local copy correction removed its compiled observation scope.')
         if not slide.bullets or slide.bullets[:owned_count] not in acceptable:
             raise ValueError('Local copy correction requires the original authored first bullet.')
         if record.get('chart_interpretation') and slide.visual_blocks and all(b.role=='table' for b in slide.visual_blocks):
@@ -192,7 +216,7 @@ def repair_retained_source_copy(gateway, result, previous=None, *, driver_wordin
                 raise ValueError('Retained finding exceeds complete calculation capacity')
         slide.bullets = [copy,*reported,*slide.bullets[owned_count:]]
         slide.observation_ids = sorted(ids)
-        slide.bullet_observation_ids = [sorted(ids),*[[] for _ in reported],
+        slide.bullet_observation_ids = [sorted(ids),*[[] for _ in range(len(reported)-len(note_rows))],*note_rows,
                                        *slide.bullet_observation_ids[owned_count:]]
         slide.section_title = slide.analytical_question = title
         slide.source_pages = sorted(set(evidence_pages(insight, [by_id[k] for k in ids], document=result.document))

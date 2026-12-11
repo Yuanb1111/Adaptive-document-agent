@@ -7,7 +7,7 @@ from adaptive_document_agent.services.calendar_claims import literal_calendar_da
 
 
 _YEAR = r'(?:19|20)\d{2}'
-_YEAR_ROW = re.compile(rf'\s*{_YEAR}(?:\s+{_YEAR})+\s*')
+_YEAR_ROW = re.compile(rf'\s*(?:Notes?\s+)?{_YEAR}(?:\s+{_YEAR})+\s*', re.I)
 _DURATION = r'(?:years?|(?:' + '|'.join(MONTH_COUNTS) + r'|1[0-2]|[1-9]) months?)'
 _END = r'(?:[A-Za-z]+ \d{1,2}|\d{1,2} [A-Za-z]+)'
 _HEADING = rf'(?:(?P<duration>{_DURATION}) ended|as (?:at|of)) (?P<end>{_END})'

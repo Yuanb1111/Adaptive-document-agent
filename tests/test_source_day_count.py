@@ -30,6 +30,22 @@ def test_annual_and_interim_conventions_require_one_unambiguous_literal_definiti
         assert expand_day_count_basis(copy, [BriefQuote(page=1, text=foreign)]) == copy
 
 
+def test_duration_adjustment_keeps_only_the_matched_numerator_and_denominator_convention():
+    from adaptive_document_agent.services.source_day_count import expand_day_count_basis
+    from adaptive_document_agent.models.executive_brief import BriefQuote
+    copy = ('Uses the arithmetic mean of opening and ending receivables divided by revenue for '
+            'the corresponding period, then adjusted for that period’s duration.')
+    source = ('Divide the arithmetic mean of the opening and ending balance of receivables by revenue '
+              'for the corresponding period and then multiplying by the number of days in that period '
+              '(i.e., 360 days for a given year and 180 days for a six-month period).')
+    def expand(*sources):
+        return expand_day_count_basis(copy, [BriefQuote(page=1, text=s) for s in sources])
+    assert '360 days for a given year and 180 days for a six-month period' in expand(source)
+    assert expand(source.replace('receivables','inventory')) == copy
+    assert expand(source.replace('by revenue','by cost')) == copy
+    assert expand(source, source.replace('360','365')) == copy
+
+
 def test_literal_parameters_preserve_values_and_do_not_expand_measurements():
     phrases = literal_day_count_conventions(DEFINITION)
     assert phrases == {'360 days for a given year', '180 days for a six-month period'}

@@ -8,6 +8,7 @@ from adaptive_document_agent.validation.presentation_plan_validator import Prese
 from .prompting import untrusted_document_message
 from .retained_analysis import selected_record, selection_context, fingerprint, RetainedAnalysisSelection
 from .retained_copy_review import MAX_COPY_REVIEW_REASON_CHARACTERS
+from .review_source_notes import ReviewSourceNote
 from .retained_audit_scope import (
     ASSURANCE_REVIEW_RULES, AssuranceChange, contradicted_assurance, verified_column_assurance,
 )
@@ -49,6 +50,14 @@ class RetainedSlideVerdict(BaseModel):
     accepted: bool
     reason: str = Field(min_length=1, max_length=MAX_COPY_REVIEW_REASON_CHARACTERS)
     assurance_changes: list[AssuranceChange] | None = Field(default=None, max_length=40)
+    source_note: ReviewSourceNote | None = Field(default=None, description=
+        'For missing counterevidence or a precisely located incorrect attribution. Supply one complete '
+        'original sentence from its cited pages that the audience could read verbatim. For an omitted '
+        'related table give its exact scope-defining sentence and the material row labels, column period '
+        'and raw cell strings. Otherwise null. A proposal grants no publication approval.')
+    additional_source_notes: list[ReviewSourceNote] | None = Field(default=None, max_length=3,
+        description='Only distinct material source disclosures required on the same rejected chart '
+                    'that its first note cannot resolve. Prefer complete original sentences with their timing and population.')
 
 
 class RetainedAnalysisReview(BaseModel):
@@ -228,7 +237,12 @@ def review_retained_analysis(gateway, result, *, progress=None, repair_copy=Fals
                             for iid in slide.insight_ids}
                 fresh_copy = bool(findings - edited_findings)
                 focused = attempt >= 2 and not fresh_copy and can_focus_chart_wording(result, review)
-                if attempt >= 2 and review.omissions_accepted and not focused:
+                from .review_source_notes import apply_review_notes
+                from .retained_selection_feedback import retain_selection_feedback
+                feedback = (retain_selection_feedback(result,live_review=True) if any(v.source_note or
+                            v.additional_source_notes for v in review.verdicts if not v.accepted) else None)
+                attached = review.omissions_accepted and apply_review_notes(result, review)
+                if attempt >= 2 and review.omissions_accepted and not focused and not attached:
                     # A complete recheck can identify a material defect on a
                     # different chart for the first time.
                     if (not rejected_ids or (attempt > 2 and not fresh_copy)
@@ -245,6 +259,15 @@ def review_retained_analysis(gateway, result, *, progress=None, repair_copy=Fals
                     replaced_omission = True
                     if progress:
                         progress('Replaced a retained finding after independent omission review')
+                elif attached:
+                    if progress:
+                        progress('Checking cited counterevidence requested by the original-page reviewer')
+                    remaining = {iid for slide in result.presentation_plan.slides
+                                 if slide.id in rejected_ids - attached for iid in slide.insight_ids}
+                    if remaining:
+                        from .retained_source_retry import repair_retained_source_copy
+                        repair_retained_source_copy(gateway,result,review_feedback=feedback,only_findings=remaining)
+                        edited_findings.update(remaining)
                 elif any(not v.accepted for v in review.verdicts):
                     from .retained_source_retry import repair_retained_source_copy
                     edited_findings.update(findings)
@@ -369,7 +392,9 @@ def _review_retained_analysis(gateway, result, *, progress=None, rejected_review
         'missing chart scale assumptions: source_values explicitly distinguish raw source amounts '
         'from normalized base-unit values. Web charts use normalized values; native PPT charts '
         'use the supplied renderer divisor and visible unit. Check these conversions against the '
-        'source; ChartPlan axis titles alone are not the native PPT unit label. Final rendered '
+        'source. In native_ppt_scale a null value_axis_title means the PowerPoint value axis has no '
+        'title; visible_unit is its separate chart-panel caption. Compare its native plotted values '
+        'to that caption. Compare web_chart_axis_titles only to the web normalized values. Final rendered '
         'geometry and labels remain subject to export validation. Never invent '
         'missing values. Reject misleading comparisons or omitted material qualifications, '
         'latest comparable periods, definitions, counterevidence or source caveats. Unknown '
@@ -381,7 +406,19 @@ def _review_retained_analysis(gateway, result, *, progress=None, rejected_review
         'rate can have both provenances. An annualized rate and a cumulative change measure different things. '
         'Other source prose can require a material qualitative '
         'qualification, but cannot authorize an additional amount, percentage, count or '
-        'numeric threshold on that page. Distinguish annualized rates from cumulative changes. '
+        'numeric threshold in the analyst’s own prose. A source_note is a separately attributed '
+        'verbatim quotation. When the existing chart is correct but its summary loses a material '
+        'qualification or adverse effect, supply one complete, self-contained original sentence '
+        'with its physical page. For material related-table counterevidence, select its exact '
+        'introductory sentence and the raw row, period and amount of each material cell. Only use '
+        'a source page already cited by this slide. The application rechecks the literal sentence, '
+        'row and column before attaching a note. If an existing source-attributed sentence names '
+        'the wrong comparison window, set replaces to that exact displayed sentence and quote the '
+        'complete original sentence with its explicit measure, timing and cause. Where a separate '
+        'material qualification or distinct dated evidentiary basis is missing from the same chart, '
+        'include its stand-alone, source-defined sentence in additional_source_notes in this review. '
+        'Keep dependent qualifications with their named subject. Read previously attached notes in the visible '
+        'bullets. They are part of the published text. Distinguish annualized rates from cumulative changes. '
         'When the page gives a calculated rate '
         'for the same metric and interval, do not demand a second numeric transcription from '
         'prose as if it were a reported table cell. Flag differing rates or bases when material. '

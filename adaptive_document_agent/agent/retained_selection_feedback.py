@@ -6,9 +6,11 @@ from adaptive_document_agent.models import PipelineResult, ValidationIssue
 CODE = 'retained_selection_retry_feedback'
 
 
-def publication_copy_questions(result, feedback):
+def publication_copy_questions(result, feedback, *, include_history=True):
     """Carry prior objections only to current target findings with the same source context."""
     current = {iid:list(reasons) for iid,reasons in feedback.get('earlier_page_issues', {}).items()}
+    if not include_history:
+        return current
     for w in reversed(result.validation_warnings):
         if w.code != CODE:
             continue

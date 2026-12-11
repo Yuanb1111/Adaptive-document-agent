@@ -331,6 +331,18 @@ def quoted_table_context(item, result, *, excerpts=None):
     quoted_by_page = defaultdict(list)
     for passage in passages:
         quoted_by_page[passage.page].append(normalize_quote(passage.text))
+    from .brief_last_column import quoted_last_column
+    for number, quotes in quoted_by_page.items():
+        page = pages.get(number)
+        if page:
+            source = excerpts.get(number, '') if excerpts is not None else page.text
+            for quantity in quoted_last_column(page, quotes, source):
+                context.quantities.add(quantity)
+                if quantity[1].startswith('-'):
+                    context.signed_numbers.add(quantity[1])
+                    context.misparsed_positive_numbers.add(quantity[1][1:])
+                else:
+                    positive_coefficients.add(quantity[1])
     chart_units = defaultdict(set)
     for observation in result.observations:
         for axis in observation.evidence:

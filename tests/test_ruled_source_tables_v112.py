@@ -13,6 +13,30 @@ from adaptive_document_agent.services.requested_tables import render_requested_t
 from tests.test_report_customization import table_result,presentation
 
 
+def test_detached_leader_does_not_own_the_next_wrapped_measure(monkeypatch):
+    from adaptive_document_agent.extraction import ruled_source_tables as ruled
+    from adaptive_document_agent.extraction.source_geometry import GeometryLine, Glyph
+    from adaptive_document_agent.extraction.observation_extractor import ObservationExtractor
+    from adaptive_document_agent.extraction.table_extractor import TableExtractor
+    from adaptive_document_agent.models.table import ExtractedTable
+    def line(y, words):
+        glyphs=[Glyph(text,x,y,x+min(35,len(text)*3),y+6,8) for x,text in words]
+        return GeometryLine(glyphs,y,y+6,8)
+    lines=[line(10,[(10,'Adjustments for:')]),line(21,[(90,'. . . .')]),
+           line(29,[(10,'Change in contract')]),line(37,[(18,'liabilities'),(200,'24'),(300,'38')]),
+           line(47,[(10,'Change in deferred income'),(200,'16'),(300,'17')])]
+    monkeypatch.setattr(ruled,'_anchors',lambda *a: [(195,220,'right'),(295,320,'right')])
+    monkeypatch.setattr(ruled,'_body_start',lambda *a: 0)
+    _, grid, _=ruled._grid(lines,0,350,[])
+    assert ['Change in contract liabilities','24','38'] in grid
+    table=ExtractedTable(table_id='cash',page=3,headers=['','FY2022','FY2023'],column_periods=[None,'FY2022','FY2023'],
+        raw_cells=grid,rows=TableExtractor()._build_table_rows(grid,3),default_unit='currency',default_currency='USD')
+    observations=ObservationExtractor()._table_observations(table)
+    assert len(observations)==4 and all(o.parent_section is None for o in observations)
+    assert [(o.metric_original,o.raw_value,o.evidence[0].page) for o in observations[-2:]]==[
+        ('Change in deferred income','16',3),('Change in deferred income','17',3)]
+
+
 def ruled_pdf(*,rotation=0,mixed=False):
     doc=pymupdf.open()
     page=doc.new_page(width=600,height=500)

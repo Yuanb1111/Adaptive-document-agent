@@ -43,6 +43,8 @@ def test_review_scale_matches_actual_native_chart_workbook(scale,unit,raw,base,e
     assert native.series[0].values == (expected,)
     assert packet['native_ppt_scale']['values'][0]['value'] == expected
     assert packet['native_ppt_scale']['divisor'] == divisor
+    assert packet['native_ppt_scale']['value_axis_title'] is None
+    assert packet['web_chart_axis_titles']['y'] == chart.y_axis_title
     assert packet['source_values'][0]['raw_value'] == raw
     assert packet['source_values'][0]['normalized_value'] == base
     assert obs.model_dump() == before

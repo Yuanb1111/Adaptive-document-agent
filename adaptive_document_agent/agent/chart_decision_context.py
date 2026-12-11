@@ -172,6 +172,14 @@ def edit_chart_context(gateway, problems, catalog, by_ref, earlier, source, requ
         grouped = aggregate_passages(packet[ref]['passages'])
         if grouped:
             packet[ref]['aggregate_passages'] = grouped
+        from .chart_passages import ExhibitPassages
+        if isinstance(source, ExhibitPassages):
+            for published, driver in zip(packet[ref]['published_context'], old.get('source_context', [])):
+                proofs = [driver.get('quote'), *driver.get('continuation_quotes', [])]
+                owned = list(dict.fromkeys(k for q in proofs if q for k in source.keys_within_quote(q)))
+                if owned:
+                    published['cited_passages'] = owned
+                    packet[ref]['passages'].update({k: source[k].text for k in owned})
     schema = create_model('ChartDecisionContextEdits', __config__=ConfigDict(extra='forbid'),
                           **{ref:(ChartDecisionContext, ...) for ref in problems})
     messages=[dict(role='system',content=
@@ -184,7 +192,10 @@ def edit_chart_context(gateway, problems, catalog, by_ref, earlier, source, requ
         'contrary evidence and limitations in drivers. Each driver has a scope (a source period label or '
         'the actual topic or population in the quoted source) and a qualitative description beginning with '
         'a reporting verb such as "attributes" or "describes". The application displays the scope and '
-        'supplies the source attribution. Keep period phrases grammatical, joining complete windows with '
+        'supplies the source attribution. Take the scope of a cause from the original clause that '
+        'attributes it. Annual chart endpoints can differ from that clause’s named reporting period. '
+        'When a later interval changes the interpretation, locate that interval’s own explanation, '
+        'offsets and supporting cells before writing its driver. Keep period phrases grammatical, joining complete windows with '
         '"and". Select the exact supporting passage IDs for every driver; the application '
         'binds the literal originals. For dates taken from a table, cite its period headings and year '
         'row along with the value row. Copy IDs only from this finding’s own supplied passages. '
@@ -218,6 +229,11 @@ def edit_chart_context(gateway, problems, catalog, by_ref, earlier, source, requ
         'driver text, labels and original passages so a new change preserves supported earlier fixes. '
         'If formatting already corrects the objection, keep the existing analytical meaning. In each '
         'historical directional clause repeat the exact measure and both endpoints, including after “then”. '
+        'For each offset, name the affected comparison and both of its periods in the same clause. '
+        'Where multiple movements appear, a reference to the first or second change can assign the '
+        'offset to the wrong pair. Use the cited passages of each published driver to check it. '
+        'When a method is applied at multiple levels, state what was tested, what was measured or '
+        'assessed at each level and the reported conclusion in distinct grammatical clauses. '
         'Keep materially different populations and timeframes distinct. Preserve source weighting and '
         'attribution in separate clauses: do not place additional factors under a primary cause, or an '
         'offset under an adverse factor. Keep already supported descriptions verbatim when addressing '
@@ -227,7 +243,9 @@ def edit_chart_context(gateway, problems, catalog, by_ref, earlier, source, requ
         'budget. Keep earlier supported explanations when adding the new one. In a '
         'reconciliation distinguish its starting basis, adjustments and offsets when the source makes '
         'that distinction. Include the actual adverse and '
-        'offsetting effects in words. Preserve still-supported published context while fixing the specific '
+        'offsetting effects in words. Keep each component attached to its own action, source and destination '
+        'where those differ. Do not let one verb govern several components with different causes. '
+        'Preserve still-supported published context while fixing the specific '
         'objection. Check the newly supplied neighboring and remote passages before declaring that a source '
         'provides no explanation. Never infer absence from a selected passage. For a historical increase, '
         'decrease, shorter/longer or higher/lower comparison, name the measure and both exact periods in '
@@ -239,7 +257,11 @@ def edit_chart_context(gateway, problems, catalog, by_ref, earlier, source, requ
         'business mechanism that does not assert a direction need not repeat the endpoints. Keep amounts '
         'and percentages out of your judgment and drivers. For a calculation definition, cite the '
         'complete method and preserve exact day-count parameters with their own period wording. '
-        'When a stated term range matters, start a driver with "states that " followed by the entire '
+        'Preserve the scale of a material partial outcome in words, including its population, dates and '
+        'what remains unknown. A generic "some" can hide how much a source says was accounted for. '
+        'If a source embeds a contractual term in a sentence with unrelated numbers, copy the complete '
+        'named modifier beginning with "with" and ending at its second duration, retaining the subject '
+        'and conditions in your description. When a standalone term sentence matters, start a driver with "states that " followed by the entire '
         'original sentence naming the subject, qualifiers and duration range verbatim. '
         'For an attributed outlook or assessment, '
         'preserve the actual conclusion, its author, forecast horizon and material assumptions, '

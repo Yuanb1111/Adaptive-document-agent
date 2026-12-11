@@ -133,13 +133,19 @@ def complete_attribution(text):
                   '; the source ', text)
 
 
+def original_period_paragraphs(paragraphs, drivers, observations, result):
+    """Reproduce the published paragraphs from before comparison wording was normalized."""
+    return reader_driver_windows([reader_periods(part, drivers) for part in paragraphs],
+                                 drivers, observations, result)
+
+
 def reader_copy(message, paragraphs, drivers, observations, source_rows, *, result=None, legacy_scopes=False,
-                signed_cash_caption=False):
+                signed_cash_caption=False, rate_proofs=None):
     from .chart_comparison_copy import reader_comparisons, published_driver_scopes, source_owned_chart_sentences
     from adaptive_document_agent.validation.flow_date_notation import expand_bound_flow_captions
     if result is not None and not legacy_scopes:
         from .chart_rate_attribution import corroborated_chart_rate
-        message = corroborated_chart_rate(message, drivers, observations, result)
+        message = corroborated_chart_rate(message, drivers, observations, result, proofs=rate_proofs)
     message=reader_balance(reader_periods(message,drivers),observations,source_rows)
     if result is not None and not legacy_scopes and not signed_cash_caption:
         from .chart_series_context import reader_cash_use
@@ -152,7 +158,24 @@ def reader_copy(message, paragraphs, drivers, observations, source_rows, *, resu
     parts = [reader_comparisons(part, named_periods=result is not None) for part in displayed]
     if result is not None and not legacy_scopes:
         parts = source_owned_chart_sentences(published_driver_scopes(parts, drivers), drivers)
+        from .chart_security_disclosure import restore_security_disclosures
+        parts = restore_security_disclosures(parts, drivers, result)
     return message, parts
+
+
+def bound_reader_copy(message, paragraphs, drivers, observations, source_rows, result, *, notes=(), note_rows=None):
+    """Bind any separately disclosed cell used by the final caption to its slide."""
+    proofs = []
+    message, paragraphs = reader_copy(message, paragraphs, drivers, observations, source_rows,
+                                      result=result, rate_proofs=proofs)
+    ids = {o.id for o in observations}
+    ids.update(p['reported_observation_id'] for p in proofs if 'reported_observation_id' in p)
+    if len(ids) > 40:
+        raise ValueError('The published comparison exceeds the 40-row slide limit')
+    if notes:
+        from .review_source_notes import with_source_notes
+        paragraphs, ids = with_source_notes(paragraphs, ids, notes, result, drivers, observations, bullet_rows=note_rows)
+    return message, paragraphs, ids
 
 
 def distinct_table_rows(observations):

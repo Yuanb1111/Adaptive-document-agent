@@ -4,6 +4,22 @@ import json
 import pytest
 from pptx import Presentation
 
+
+def test_source_review_references_only_identical_evidence_and_keeps_current_qualifiers_visible():
+    from adaptive_document_agent.agent.source_appendix_review import _appendix_review_copy
+    from adaptive_document_agent.models.executive_brief import ExecutiveBrief, ExecutiveBriefItem
+    quote = dict(page=2, text='As of the survey date, no orders had been placed.')
+    item = ExecutiveBriefItem(label='Orders', text=quote['text'], evidence=[quote])
+    base = ExecutiveBrief(items=[item])
+    merged = ExecutiveBrief(items=[item, item.model_copy(update={'label':'Status'})])
+    context = {'current_brief':base.model_dump()}
+    passages = {'p':quote, 'q':{**quote, 'page':3}}
+    wire, current = _appendix_review_copy(context, merged, {'0':['q'], '1':['p']}, passages)
+    assert wire == {'original_body_item_indexes':[0]} and context['current_brief'] == base.model_dump()
+    assert current['items'][0] == merged.items[0].model_dump()
+    assert current['items'][1]['text'] == quote['text'] and current['items'][1]['evidence_passage_ids'] == ['p']
+    assert 'evidence' not in current['items'][1] and merged.items[1].evidence[0].page == 2
+
 from adaptive_document_agent.agent.retained_analysis import SELECTION_CODE
 from adaptive_document_agent.agent.source_integration_review import review_supplementary_sources, resolved_source_check_ids
 from adaptive_document_agent.models import ValidationIssue
@@ -224,6 +240,25 @@ def test_rejected_aggregate_is_rewritten_only_against_its_own_evidence():
                                      {'plan': section}, passages, {})
     assert section.conclusions[0].text == proof
     assert section.conclusions[0].references == ['p']
+
+
+@pytest.mark.parametrize('ambiguous', [False, True])
+def test_missing_amount_can_use_one_adjacent_passage_without_rewriting_the_finding(ambiguous):
+    from adaptive_document_agent.agent.appendix_conclusion_numbers import _missing_passage
+    from adaptive_document_agent.models.executive_brief import ExecutiveBriefItem
+    result, _ = fixture()
+    lines = ['Initial design costs HK$8.1 million.' if ambiguous else 'Funding comes from cash.',
+             'These estimates relate to product development.', 'Pilot testing costs HK$8.1 million.']
+    result.document.pages[0].text = ' '.join(lines)
+    passages = {}
+    start = 0
+    for i, line in enumerate(lines):
+        text = line + (' ' if i < 2 else '')
+        passages[str(i)] = dict(page=1, text=text, start=start, end=start + len(text))
+        start += len(text)
+    item = ExecutiveBriefItem(label='Pilot testing', text='The project estimates HK$8.1 million.',
+                              evidence=[dict(page=1, text=lines[1])])
+    assert _missing_passage(item, ['1'], passages, result) == (None if ambiguous else '2')
 
 
 @pytest.mark.parametrize('alternative', ['The plan concerns equipment.', 'The plan costs HK$43.7 million.'])

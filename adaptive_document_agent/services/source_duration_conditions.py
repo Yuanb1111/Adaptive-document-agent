@@ -26,6 +26,9 @@ _TERM_SENTENCE = re.compile(
     r'(?:^|(?<=[.!?])\s+)(?P<subject>(?:the |our )?[a-z][a-z -]{0,65}\b(?:periods?|terms?|windows?)'
     r'(?: [a-z-]+){0,12} (?:is|are) (?:generally |typically |normally )?)'
     r'(?P<range>(?P<low>\d{1,4}) to (?P<high>\d{1,4}) (?:days|weeks|months|years))(?=\.(?:\s|$))', re.I)
+_TERM_ENDPOINT = rf'{_ENDPOINT} (?:days?|weeks?|months?|years?)'
+_TERM_MODIFIER = re.compile(rf'\bwith (?:a |an |the )?(?:maturity (?:profile|periods?)|'
+    rf'payment terms?|repayment periods?|contract terms?) ranging from {_TERM_ENDPOINT} to {_TERM_ENDPOINT}\b', re.I)
 
 
 _QUALIFIED_YEAR = re.compile(
@@ -53,6 +56,16 @@ def mask_literal_timing(description, quotes):
 
 def mask_literal_term_ranges(description, quotes):
     """Bind the whole attributed term sentence, including its subject and qualifications."""
+    if _TERM_MODIFIER.search(description):
+        # A source can give its term as the final modifier of a sentence
+        # containing other measurements. Only the literal named term is exempt.
+        owned = set()
+        for quote in quotes:
+            text = ' '.join(quote.text.split())
+            for match in _TERM_MODIFIER.finditer(text):
+                if text[:match.start()].rstrip().endswith(',') and re.match(r'\.(?:\s|$)', text[match.end():]):
+                    owned.add(match[0].casefold())
+        description = _TERM_MODIFIER.sub(lambda m: ' ' if m[0].casefold() in owned else m[0], description)
     if not re.search(r'\d+ to \d+ (?:days|weeks|months|years)\b', description, re.I):
         return description
     for quote in quotes:

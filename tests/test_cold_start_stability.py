@@ -167,6 +167,20 @@ def test_chart_reporting_clause_keeps_subject_and_raw_wording():
     assert item.description == explicit
 
 
+@pytest.mark.parametrize('change', [{}, {'currency':'USD'}, {'unit_scale':1}, {'row_id':5},
+                                    {'period':'9M2025'}, {'raw_value':'(35)'}])
+def test_negative_cash_companions_keep_the_sign_currency_scale_and_duration(change):
+    from adaptive_document_agent.agent.chart_series_context import companion_directions
+    base = dict(id='a', table_id='t', row_id=2, metric_original='Cash movement', unit='currency',
+                period='6M2024', value=-40000, raw_value='(40)', category_dimensions={}, dimensions={},
+                entity='issuer', currency='RMB', raw_unit='RMB thousand', unit_family='currency',
+                unit_scale=1000, anomaly_notes=[])
+    rows = [SimpleNamespace(**base), SimpleNamespace(**{**base, 'id':'b', 'period':'6M2025',
+            'value':-30000, 'raw_value':'(30)', **change})]
+    expected = [] if change else ['Cash movement became less negative from 6M2024 to 6M2025.']
+    assert companion_directions(SimpleNamespace(observations=rows), ['b','a']) == expected
+
+
 def test_late_review_requires_distinct_grounded_objections_for_every_reopened_point():
     from adaptive_document_agent.agent.linked_decision_brief import _new_source_objections
     blocks = dict.fromkeys(('p2_b1', 'p3_b2', 'p3_b3'))

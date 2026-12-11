@@ -116,3 +116,19 @@ def test_standalone_annual_caption_must_touch_both_stored_header_tiers():
     assert not mask_cited_table_windows(text,quotes,[page]).strip()
     table.raw_header_lines=[years,'A different table']
     assert mask_cited_table_windows(text,quotes,[page])==text
+
+
+def test_note_column_does_not_displace_years_in_a_mixed_flow_header():
+    header = '                Year ended 31 December              Six months ended 30 June'
+    years = 'Notes       2021         2022         2023           2023          2024'
+    table = SimpleNamespace(raw_header_lines=[header, years],
+        column_periods=[None, None, 'FY2021', 'FY2022', 'FY2023', '6M2023', '6M2024'])
+    page = SimpleNamespace(page_number=1, text=header+'\n'+years, tables=[table])
+    proof = [BriefQuote(page=1, text=line.strip()) for line in (header, years)]
+    text = 'Six months ended June 30, 2023 and 2024'
+    assert not mask_cited_table_windows(text, proof, [page]).strip()
+    for wrong in (text.replace('June', 'December'), text.replace('2024', '2022')):
+        assert mask_cited_table_windows(wrong, proof, [page]) == wrong
+    assert mask_cited_table_windows(text, proof[:1], [page]) == text
+    page.text = page.text.replace('Notes', 'Subsequent events')
+    assert mask_cited_table_windows(text, proof, [page]) == text

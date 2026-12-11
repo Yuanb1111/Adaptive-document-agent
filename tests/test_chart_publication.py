@@ -202,3 +202,36 @@ def test_balance_after_another_columns_assurance_preserves_both_dates():
     expected = 'Monitor collections. 2024-10-31 (unaudited). Trade receivables — USD 90 thousand as of December 31, 2023.'
     assert reader_balance(text,[earlier,latest],source) == expected
     assert reader_balance(text,[earlier],source) == text
+
+
+def test_original_as_of_paragraph_retains_the_published_preamble():
+    from adaptive_document_agent.agent.chart_publication import original_period_paragraphs, reader_copy
+    paragraph = 'For As of 2022-03-31 to 2023-03-31, the source describes the balances.'
+    assert original_period_paragraphs([paragraph], [], [], None) == [paragraph]
+    assert reader_copy('Review the balances.', [paragraph], [], [], [])[1] == [
+        'From 2022-03-31 to 2023-03-31, the source describes the balances.']
+
+
+def test_attribution_preserves_the_subject_of_a_reported_movement():
+    from types import SimpleNamespace
+    from adaptive_document_agent.agent.chart_comparison_copy import source_owned_chart_sentences
+    driver = SimpleNamespace(description='The closing balance rose in the period.')
+    original = 'Cash — The source the closing balance rose in the period.'
+    unrelated = 'Cash — The source the balance fell in the period.'
+    assert source_owned_chart_sentences([original, unrelated], [driver]) == [
+        'Cash — The source reports that the closing balance rose in the period.', unrelated]
+
+
+def test_publication_preserves_a_named_speaker_and_the_subject_of_a_composition_statement():
+    from types import SimpleNamespace
+    from adaptive_document_agent.agent.chart_comparison_copy import source_owned_chart_sentences
+    confirmation = 'The Directors confirmed compliance throughout the review period.'
+    composition = 'The composition includes inventory and cash, with different liquidity.'
+    drivers = [SimpleNamespace(scope='Review period', description=confirmation),
+               SimpleNamespace(scope='Asset composition', description=composition)]
+    raw = ['During the review period, the source the Directors confirmed compliance throughout the review period.',
+           'Asset composition — The source the composition includes inventory and cash, with different liquidity.']
+    expected = ['During the review period, the Directors confirmed compliance throughout the review period.',
+                'Asset composition — The source reports that the composition includes inventory and cash, with different liquidity.']
+    assert source_owned_chart_sentences(raw, drivers) == expected
+    assert source_owned_chart_sentences(expected, drivers) == expected

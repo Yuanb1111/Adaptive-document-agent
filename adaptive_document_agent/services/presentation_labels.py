@@ -35,7 +35,28 @@ def qualify_heading(title: str, observations: list[Observation], *, separator: s
 
 
 def qualified_metric_name(observation: Observation) -> str:
-    return qualify_heading(display_metric_name(observation), [observation])
+    return period_measure_heading([observation])
+
+
+def period_measure_heading(observations: list[Observation]) -> str:
+    """Keep the source table's identity on an otherwise unqualified subtotal."""
+    metric = display_metric_name(observations[0])
+    heading = qualify_heading(metric, observations)
+    return source_subtotal_heading(heading, metric, observations)
+
+
+def source_subtotal_heading(heading, metric, observations):
+    if not re.fullmatch(r'total(?: (?:non[- ]?)?current)?|sub[- ]?total', metric, re.I):
+        return heading
+    owners = {(o.effective_table_id, o.source_table) for o in observations}
+    if len(owners) != 1 or any(display_metric_name(o) != metric for o in observations):
+        return heading
+    table, caption = owners.pop()
+    if not table or not caption or any(o.dimensions.get('table_context') != caption for o in observations):
+        return heading
+    if len(caption) > 72 or not re.search(r'[^\W\d_]', caption) or _contains(heading, caption):
+        return heading
+    return f'{heading} ({caption})'
 
 
 def table_row_heading(title, rows, source_rows, *, separator=', '):

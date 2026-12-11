@@ -244,13 +244,17 @@ def _grid(lines,left,right,guides):
             prior,previous=merged[-1]
             # A preceding label-only line and the numeric continuation share
             # a hanging indent. Preserve section titles/colon parents separately.
-            if not any(prior[1:]) and abs(previous.size-line.size)<2 and line.top-previous.bottom<10:
+            # A detached dot leader has its own horizontal origin. Using
+            # it as the start of the next label destroys the hanging indent
+            # that binds that label to its numeric continuation.
+            if (not any(prior[1:]) and prior[0].strip(' .…·') and row[0].strip(' .…·')
+                    and abs(previous.size-line.size)<2 and line.top-previous.bottom<10):
                 prior[0]+=' '+row[0]
                 previous.bottom=line.bottom
                 continue
         if merged and values:
             prior,previous=merged[-1]
-            if (not any(prior[1:]) and prior[0] and not prior[0].endswith(':')
+            if (not any(prior[1:]) and prior[0].strip(' .…·') and not prior[0].endswith(':')
                     and line.top-previous.bottom<10 and row[0]
                     and line.words[0].left>previous.words[0].left+2):
                 row[0]=prior[0]+' '+row[0]

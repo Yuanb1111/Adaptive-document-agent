@@ -141,6 +141,19 @@ def test_second_window_requires_an_original_cross_reference_and_its_own_full_lit
     assert not bind_comparison_scope(separate, {'a':first,'b':second}).continuation_quotes
 
 
+def test_published_driver_citations_use_original_page_offsets():
+    from adaptive_document_agent.agent.chart_passages import ExhibitPassages
+    lead = 'Movement for the earlier interval.'
+    offset = 'A partial offset arose in the later interval.'
+    common = 'Repeated heading.'
+    source = ExhibitPassages([dict(page=7, text='\n\n'.join((common, lead, offset, common))),
+                              dict(page=9, text=offset)])
+    assert source.keys_within_quote(dict(page=7, text=lead+'\n\n'+offset)) == ['p7.2', 'p7.3']
+    assert source.keys_within_quote(dict(page=9, text=offset)) == ['p9.1']
+    assert source.keys_within_quote(dict(page=7, text=common)) == []
+    assert source.keys_within_quote(dict(page=7, text=lead+' '+offset)) == []
+
+
 def test_correction_receives_new_source_paragraph_and_existing_qualification():
     import json
     from types import SimpleNamespace

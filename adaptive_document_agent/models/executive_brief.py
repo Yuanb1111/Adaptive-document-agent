@@ -5,6 +5,7 @@ from typing import Literal
 
 BRIEF_EVIDENCE_LIMIT = 6
 BRIEF_LABEL_LIMIT = 60
+BRIEF_TABLE_CELL_LIMIT = 180
 
 
 class BriefQuote(BaseModel):
@@ -31,7 +32,7 @@ class BriefComparisonTable(BaseModel):
     def rectangular(self):
         if any(len(row) != len(self.headers) for row in self.rows):
             raise ValueError('Brief comparison tables must be rectangular.')
-        if any(not cell.strip() or len(cell) > 180 for row in [self.headers, *self.rows] for cell in row):
+        if any(not cell.strip() or len(cell) > BRIEF_TABLE_CELL_LIMIT for row in [self.headers, *self.rows] for cell in row):
             raise ValueError('Brief table cells must be nonempty and at most 180 characters.')
         return self
 

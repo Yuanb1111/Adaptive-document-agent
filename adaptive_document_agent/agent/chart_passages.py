@@ -24,6 +24,17 @@ class ExhibitPassages(dict):
         self.spans = {key:(row['page'], row['start'], row['end'])
                       for key, row in zip(self, rows, strict=True)}
 
+    def keys_within_quote(self, proof):
+        """Recover passage IDs inside one unambiguous, previously published quotation."""
+        page, literal = proof['page'], proof['text']
+        original = self.pages.get(page, '')
+        start = original.find(literal)
+        if not literal or start < 0 or original.rfind(literal) != start:
+            return []
+        stop = start + len(literal)
+        return [key for key, (number, first, last) in self.spans.items()
+                if number == page and start <= first < last <= stop]
+
     def _locate(self, ref):
         if ref in self.spans:
             return self.spans[ref]

@@ -52,11 +52,12 @@ def test_interim_caption_states_signed_direction_only_for_two_verified_closings(
 
 
 @pytest.mark.parametrize(('signed_values','direction'), [((-12.,-45.),'increased'),((-45.,-12.),'decreased')])
-def test_outflow_caption_preserves_exact_amounts_and_requires_an_explicit_cash_use(signed_values, direction):
+@pytest.mark.parametrize('metric', ['Cash used in operating activities', 'Cash generated from/(used in) operating activities'])
+def test_outflow_caption_preserves_exact_amounts_and_requires_an_explicit_cash_use(signed_values, direction, metric):
     from adaptive_document_agent.agent.chart_series_context import interim_comparison, reader_cash_use
     result, rows, _ = case()
     for row, value in zip(rows, signed_values):
-        row.metric_original = 'Cash used in operating activities'
+        row.metric_original = metric
         row.unit, row.currency, row.value = 'currency', 'USD', value
     annual = rows[0].model_copy(update={'id':'annual','period':'FY2023'})
     result.observations = [annual,*rows]
@@ -65,6 +66,11 @@ def test_outflow_caption_preserves_exact_amounts_and_requires_an_explicit_cash_u
     shown = reader_cash_use(caption, result.observations, source, result)
     assert shown.startswith('The amount of cash used in operating activities ' + direction + ' from 9M2023 to 9M2024')
     assert shown.split(' — ')[1] == caption.split(' — ')[1]
+    lead, _, values = caption.partition(' — ')
+    cells = [metric + ' — ' + s + '.' for s in values.removesuffix('.').split('; ')]
+    separate = ' '.join([*cells, lead + '.'])
+    assert ('cash used in operating activities ' + direction) in reader_cash_use(separate, result.observations, source, result)
+    assert reader_cash_use(cells[0] + ' ' + lead + '.', result.observations, source, result) == cells[0] + ' ' + lead + '.'
     wrong = caption.replace('9M2023','6M2023',1)
     assert reader_cash_use(wrong, result.observations, source, result) == wrong
     for row in result.observations:
