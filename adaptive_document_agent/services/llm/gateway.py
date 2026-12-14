@@ -17,6 +17,7 @@ from .base import LLMClient, LLMResponse
 from .config import LLMSettings, PrivacyMode
 from .exceptions import LLMResponseError, LLMTransportError, LLMStructuredOutputError, PrivacyViolationError
 from .structured import preserves_json_content, repair_extra_null_fields, validate_structured_text
+from .usage import attempt_metadata
 from adaptive_document_agent.services.analysis_deadline import AnalysisTimeLimitExceeded
 
 T = TypeVar("T", bound=BaseModel)
@@ -314,7 +315,7 @@ class LLMGateway:
                                "estimated_cost": None,
                                "requested_service_tier": last_attempt.get("requested_service_tier"),
                                "model": self.settings.model_for(stage), "status": "request_failed",
-                               "attempts": exc.attempts})
+                               "attempts": attempt_metadata(exc.attempts)})
 
     def _located_failure(self, exc: LLMTransportError, stage: str, operation: str) -> LLMTransportError:
         status = exc.attempts[-1].get('http_status') if exc.attempts else None
@@ -342,4 +343,4 @@ class LLMGateway:
         }
         with self._usage_lock:
             self.usage.append({**metadata, **_request_metadata(request_metadata), "stage": stage, "operation": operation,
-                               "status": status, "attempts": response.attempts})
+                               "status": status, "attempts": attempt_metadata(response.attempts)})

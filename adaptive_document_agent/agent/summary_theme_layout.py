@@ -105,6 +105,21 @@ def pack_theme_pages(pages: list[SummarySlidePage]) -> list[SummarySlidePage]:
     return [page.model_copy(update={'id': f'theme_page_{i+1}'}) for i, page in enumerate(packed)]
 
 
+def fit_paragraph_pair(page):
+    """Opt in a complete two-paragraph group for the bounded layout retry."""
+    from adaptive_document_agent.models.summary_display import SummaryDisplay
+
+    if len(page.items) != 2 or any(item.display and (
+            item.display.layout != 'paragraphs' or item.display.break_after) for item in page.items):
+        return False
+    changed = False
+    for item in page.items:
+        if not item.display or not item.display.fit_body:
+            item.display = SummaryDisplay(fit_body=True)
+            changed = True
+    return changed
+
+
 def fit_split_paragraphs(draft, pages, catalog, review, expand):
     """Try the native readable body layout on the exact paragraphs that split."""
     from hashlib import sha256
@@ -113,13 +128,23 @@ def fit_split_paragraphs(draft, pages, catalog, review, expand):
     splits = {(page.title, item.label, item.continuation_digest)
               for page in pages if page.placement == 'body'
               for item in page.items if item.continuation_group}
-    if not splits:
-        return draft, pages
+    # A repeated title alone cannot identify a split. Separate groups may
+    # share a heading and already fit. Only retry complete paragraphs that
+    # actually landed on different pages.
+    positions = {}
+    for index, physical in enumerate(pages):
+        if physical.placement == 'body':
+            for item in physical.items:
+                positions.setdefault((physical.title, item.label, item.text), set()).add(index)
     revised = draft.model_copy(deep=True)
     changed = False
     for page in revised.pages:
         if getattr(page, 'placement', 'body') != 'body':
             continue
+        if len(page.items) == 2:
+            left, right = (positions.get((page.title, item.label, item.text)) for item in page.items)
+            if left and right and left.isdisjoint(right) and fit_paragraph_pair(page):
+                changed = True
         for item in page.items:
             key = (page.title, item.label, sha256(item.text.encode('utf-8')).hexdigest())
             display = item.display or SummaryDisplay()

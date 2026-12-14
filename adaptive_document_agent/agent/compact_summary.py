@@ -53,6 +53,24 @@ class CompactSummaryDraft(BaseModel):
     stock_code_page: int | None = None
 
 
+def _identity_evidence(field, value, quote, source):
+    """Allow PDF label spacing while binding the complete identity to one page."""
+    literal = normalize_quote(quote).replace(' :', ':')
+    page_text = normalize_quote(source).replace(' :', ':')
+    token = normalize_quote(value)
+    if not literal or not token or literal not in page_text or token not in literal:
+        raise ValueError('Compact identity field lacks its literal source quote: '+field)
+    if field == 'stock_code':
+        # Both boundaries must also hold on the page, even if the writer
+        # returned a truncated quotation ending mid-code.
+        pattern = r'(?<![A-Za-z0-9])' + re.escape(value) + r'(?![A-Za-z0-9])'
+        if not re.search(pattern, quote) or not any(
+                re.search(r'(?<![a-z0-9])' + re.escape(token) + r'(?![a-z0-9])',
+                          page_text[max(0, m.start()-1):m.end()+1])
+                for m in re.finditer(re.escape(literal), page_text)):
+            raise ValueError('Stock code must retain its complete literal spelling, including leading zeros')
+
+
 class CompactPartVerdict(BaseModel):
     part_id: str
     accepted: bool
@@ -193,7 +211,7 @@ def expand_compact(draft,catalog,review):
 
 def generate_compact_summary(gateway,result,review,company,*,cancelled=None,
                              group_title=None, require_opening=True,
-                             draft_schema=CompactSummaryDraft):
+                             draft_schema=CompactSummaryDraft, layout_draft=None):
     payload,catalog = compact_input(review)
     if review.audience_part_ids is not None:
         payload['meaning_inventory'] = meaning_inventory(payload)
@@ -412,7 +430,12 @@ def generate_compact_summary(gateway,result,review,company,*,cancelled=None,
         source_failures = None
         try:
             with record_timing(review.timings_ms,'compact_editorial_attempt_'+str(attempt+1)):
-                if revision_base is not None:
+                if attempt == 0 and layout_draft is not None:
+                    # Reuse only the source-bound draft. Paginate it again and
+                    # require a new independent review of all visible meanings.
+                    draft = layout_draft
+                    audit['reflowed_group_draft'] = True
+                elif revision_base is not None:
                     from .summary_content_repair import revise_content
                     from functools import partial
                     from .summary_repair_progress import nonprogress_source_errors
@@ -579,10 +602,7 @@ def generate_compact_summary(gateway,result,review,company,*,cancelled=None,
                             raise ValueError('Empty identity field has unexpected source evidence')
                         continue
                     source = next((p.text for p in result.document.pages if p.page_number==page),'')
-                    if not quote or normalize_quote(quote) not in normalize_quote(source) or normalize_quote(value) not in normalize_quote(quote):
-                        raise ValueError('Compact identity field lacks its literal source quote: '+field)
-                    if field=='stock_code' and not re.search(r'(?<![A-Za-z0-9])'+re.escape(value)+r'(?![A-Za-z0-9])',quote):
-                        raise ValueError('Stock code must retain its complete literal spelling, including leading zeros')
+                    _identity_evidence(field, value, quote, source)
                     identity_updates[field]=(value,page)
                 for field,(value,page) in identity_updates.items():
                     setattr(company,field,value)

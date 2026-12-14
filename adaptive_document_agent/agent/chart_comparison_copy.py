@@ -119,6 +119,61 @@ def display_driver_scopes(paragraphs, drivers, *, legacy=False, speakers=()):
     return [render(text) for text in paragraphs]
 
 
+def complete_reporting_subjects(paragraphs, drivers):
+    """Carry the publisher's subject across verb-led sentences of the same driver."""
+    lines = list(paragraphs)
+    for driver in drivers:
+        description = getattr(driver, 'description', '')
+        if not re.match(r'^(?:Reports|Presents|Attributes|Describes|States|Discloses) ', description):
+            continue
+        # Match an entire authored description with the attribution already
+        # supplied by the publisher. Never rewrite the literal notes appended later.
+        body = description[0].lower() + description[1:]
+        revised = re.sub(r'(?<=[.!?]) Reports (?=(?:that|a|an|the|net|gross|total|higher|lower)\b)',
+                         ' The source reports ', body)
+        if revised != body:
+            pattern = re.compile(r'(\b[Tt]he source )' + re.escape(body) + r'(?=$|\s)')
+            lines = [pattern.sub(lambda m: m[1] + revised, line) for line in lines]
+    return lines
+
+
+def remove_repeated_annual_prefix(paragraphs, drivers):
+    """Omit a publisher prefix only when the sentence repeats its topic and every FY."""
+    from .reported_source_context import qualified_source_scope
+    labels = {qualified_source_scope(d) for d in drivers}
+
+    def concise(line):
+        start, separator, claim = line.partition(', the source reports ')
+        label = start.removeprefix('For ')
+        if not separator or start == label or label not in labels:
+            return line
+        years = r'FY((?:19|20)\d{2})[–-]FY((?:19|20)\d{2})'
+        topic = r'([A-Za-z-]+(?: [A-Za-z-]+){1,5})'
+        if m := re.fullmatch(topic + ', ' + years, label):
+            subject, first, last = m.groups()
+            if not re.match(re.escape(subject) + r'\b', claim, re.I):
+                return line
+        elif m := re.fullmatch(years + ' ' + topic, label):
+            first, last, subject = m.groups()
+            # A heading can put the qualified object first. Bind it to the
+            # exact opening noun phrase, never just to words elsewhere.
+            obj, noun = subject.split(' ', 1)
+            pattern = (r'that the ' + re.escape(noun) + r' for (?:[a-z-]+ ){0,4}'
+                       + re.escape(obj) + r' (?:was|were|is|are)\b')
+            if not re.match(pattern, claim, re.I):
+                return line
+        else:
+            return line
+        if not 1 <= int(last) - int(first) <= 9:
+            return line
+        sentence = re.split(r'[.!?;]', claim, maxsplit=1)[0]
+        if re.findall(r'\bFY(\d{4})\b', sentence) != [str(y) for y in range(int(first), int(last)+1)]:
+            return line
+        return 'The source reports ' + claim
+
+    return [concise(line) for line in paragraphs]
+
+
 def published_driver_scopes(paragraphs, drivers, *, previous=False):
     lines = [spell_explicit_flow_dates(text) for text in display_driver_scopes(paragraphs, drivers)]
     if previous:

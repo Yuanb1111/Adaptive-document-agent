@@ -451,9 +451,11 @@ def bound_authored_context(result, plan):
                 display_driver_scopes(current_parts, decision.page.source_context, legacy=True)))
             bound[decision.insight_id].append((title, current, ids,
                 published_driver_scopes(current_parts, decision.page.source_context, previous=True)))
+            prior_parts = []
             published, published_parts, published_ids = bound_reader_copy(
                 message, paragraphs, decision.page.source_context, rows, context['source_rows'], result,
-                notes=record.get('review_source_notes', {}).get(decision.insight_id))
+                context_evidence=decision.page.context_evidence,
+                notes=record.get('review_source_notes', {}).get(decision.insight_id), previous_paragraphs=prior_parts)
             bound[decision.insight_id].append((title, published, published_ids, published_parts))
             bound[decision.insight_id].append((title, published, ids, published_parts))
             if published != current and 'became ' in message and ' negative from ' in message:
@@ -487,6 +489,10 @@ def bound_authored_context(result, plan):
                 bound[decision.insight_id].append((title, previous, ids, parts))
             if record.get('review_source_notes', {}).get(decision.insight_id):
                 bound[decision.insight_id] = [(title, published, published_ids, published_parts)]
+            # Earlier checkpoints printed a repeated annual heading. Match
+            # only the exact same rendered disclosures and underlying rows.
+            if prior_parts:
+                bound[decision.insight_id].append((title, published, published_ids, prior_parts))
         proofs[decision.insight_id] = [q.text for q in decision.page.context_evidence]
     output = {}
     for slide in plan.slides:
@@ -536,8 +542,15 @@ def reported_context_bullet_positions(result,plan, *, checked_context=None):
 
 def retained_context_dates(result, *, checked_citations=None):
     """Return only calendar identities from revalidated literal context quotes."""
-    from adaptive_document_agent.services.calendar_claims import literal_calendar_dates
-    return _retained_context_literals(result, literal_calendar_dates, checked_citations)
+    from .cited_table_coordinates import context_calendar_dates
+    from .retained_analysis import RetainedAnalysisSelection, selected_record
+    checked = retained_context_citations(result) if checked_citations is None else checked_citations
+    record = selected_record(result)
+    if not checked or not record:
+        return {}
+    selection = RetainedAnalysisSelection.model_validate(record['selection'])
+    return {d.insight_id: context_calendar_dates(d.page, result.document.pages, checked.get(d.insight_id, ()))
+            for d in selection.decisions if d.decision == 'include' and d.page}
 
 
 def retained_context_day_counts(result, *, checked_citations=None):
@@ -623,10 +636,11 @@ def page_bindings(page, insight, primary, context, result, *, _copy_errors=None,
                   with_source_context=False, rendered_descriptions=None):
     """Bind provenance first; optionally collect copy failures for combined diagnostics."""
     from .presentation_insight_recovery import _numeric_support
-    from adaptive_document_agent.services.calendar_claims import bound_period_dates, literal_calendar_dates
+    from adaptive_document_agent.services.calendar_claims import bound_period_dates
     from adaptive_document_agent.services.source_day_count import literal_day_count_conventions
     context_evidence_pages(page, context, result)
-    context_dates = set().union(*(literal_calendar_dates(q.text) for q in page.all_context_evidence))
+    from .cited_table_coordinates import context_calendar_dates
+    context_dates = context_calendar_dates(page, result.document.pages)
     day_counts = set().union(*(literal_day_count_conventions(q.text) for q in page.all_context_evidence))
     by_id = {o.id: o for o in result.observations}
     tables = {by_id[k].effective_table_id for k in primary}
@@ -829,7 +843,7 @@ def source_row_assurance(result, row_refs):
 
 def planned_source_citations(selection, context, result):
     """Expose the compiler's actual page references, never model-proposed citations."""
-    from adaptive_document_agent.services.calendar_claims import literal_calendar_dates
+    from .cited_table_coordinates import context_calendar_dates
     from adaptive_document_agent.services.source_day_count import literal_day_count_conventions
     from adaptive_document_agent.services.source_citations import evidence_pages, source_footer
     observations = {o.id: o for o in result.observations}
@@ -865,8 +879,8 @@ def planned_source_citations(selection, context, result):
                         bound_periods=sorted({o.period for o in bound if o.period}),
                         eligible_companion_rows=[r['id'] for r in context.get('source_rows', [])
                                                  if r['table_id'] in tables],
-                        context_calendar_dates=sorted(set().union(*(literal_calendar_dates(q.text)
-                            for q in decision.page.all_context_evidence))) if decision.page else [],
+                        context_calendar_dates=sorted(context_calendar_dates(decision.page,
+                            result.document.pages)) if decision.page else [],
                         context_day_count_conventions=sorted(set().union(*(literal_day_count_conventions(q.text)
                             for q in decision.page.all_context_evidence))) if decision.page else [])
         if decision.page and 'Calculated CAGR for ' in decision.page.message:
@@ -879,9 +893,15 @@ def planned_source_citations(selection, context, result):
                 citation['observation_ids'] = sorted(ids | cited_cells)
         notes = context.get('selection_record', {}).get('review_source_notes', {}).get(decision.insight_id)
         if notes and decision.page:
-            from .review_source_notes import with_source_notes
-            text, linked = with_source_notes([], set(citation['observation_ids']), notes, result,
-                                            decision.page.source_context, bound)
+            from .review_source_notes import source_note_base, with_source_notes
+            # Replacements must match the same complete sentence as at publication.
+            # Send only the note text as a hint, not a duplicate of all slide copy.
+            _, parts, base_ids, rows = source_note_base(
+                decision.page, insights[decision.insight_id], primary, context, result, protected_notes=notes)
+            text = []
+            _, linked = with_source_notes(parts, base_ids, notes, result,
+                                         decision.page.source_context, rows, note_texts=text,
+                                         context_evidence=decision.page.context_evidence)
             citation.update(reviewed_source_notes=text, observation_ids=sorted(linked))
         marked_tables = {o.effective_table_id for o in bound
                          if o.effective_table_id and o.audited_status in {'audited', 'unaudited'}}

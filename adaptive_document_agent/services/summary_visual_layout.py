@@ -220,6 +220,15 @@ def render_structured_profile_group(presentation, title, items, *, notes='', com
         if plans and total + item_gap * (len(plans) - 1) <= capacity + 1e-6:
             selected = plans, item_gap
             break
+    # Retry only pairs marked for body fitting after a measured overflow.
+    # Keep the normal body size and respect authored breaks and structures.
+    if (selected is None and len(items) == 2 and not compact_pair
+            and all(item.display and item.display.fit_body and item.display.layout == 'paragraphs'
+                    and not item.display.break_after for item in items)
+            and _render_pair_columns(slide, items, top, width, capacity, join_sentences=True)):
+        # The column renderer already placed the complete items. Use the
+        # group's normal footer and evidence notes below.
+        selected = [], 0
     if selected is None:
         slide_id = presentation.slides._sldIdLst[-1]
         presentation.part.drop_rel(slide_id.rId)

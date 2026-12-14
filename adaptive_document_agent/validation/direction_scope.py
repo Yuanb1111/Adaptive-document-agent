@@ -32,6 +32,17 @@ def nonhistorical_direction(clause: str, start: int, end: int) -> bool:
     # still decides whether the decision condition is supported.
     if re.search(r'[\d;,]|\b(?:was|were|had|reported|previously|historically|last year)\b', clause, re.I):
         return False
+    # A plural change noun can be the object of a hypothetical dependency
+    # or the subject of a recurrence question. Keep other verbs independently bound.
+    if word in {'increases', 'decreases'} and not re.search(
+            r'\b(?:actual|past|prior|previous|recent|recorded|historical|observed|last)\b', clause, re.I):
+        if (re.search(r'\b(?:whether|if)\s+(?:[\w-]+\s+){1,6}(?:can|could|would|will)\s+'
+                      r'(?:[\w-]+\s+){1,6}without\s+(?:relying|depending)\s+on\s+$', prefix, re.I)
+                and re.fullmatch(r'\s+in(?:\s+[\w-]+){1,6}[.!?]?\s*', suffix, re.I)):
+            return True
+        if (re.search(r'\bwhether\s+(?:[\w-]+\s+){1,5}$', prefix, re.I)
+                and re.match(r'\s+(?:will|could|might|would)\s+recur(?=[.!?]?$|\s+or\s+whether\b)', suffix, re.I)):
+            return True
     if word in {'growth', 'expansion'}:
         # The object of a prospective ability to fund two activities does not
         # describe a change in the funding source. Do not match a dated target.

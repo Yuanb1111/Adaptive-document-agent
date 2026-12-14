@@ -163,7 +163,7 @@ def retained_brief_reporting(previous, current, gateway, requested_focus=None, s
             from .chart_planner import ChartPlanner
             by_id = {o.id: o for o in candidate.observations}
             candidate.charts = [ChartPlanner.refresh_period_labels(c, by_id) for c in candidate.charts]
-            from .retained_source_retry import repair_retained_source_copy
+            from .retained_source_retry import repair_retained_source_copy, restore_reviewed_copy
             from adaptive_document_agent.services.llm.exceptions import LLMResponseError
             try:
                 if verdict.omissions_accepted:
@@ -172,6 +172,14 @@ def retained_brief_reporting(previous, current, gateway, requested_focus=None, s
                     from .presentation_budget_refinement import measure
                     measure(candidate)
                     from .retained_analysis_review import REVIEW_CODE, can_focus_chart_wording
+                    try:
+                        restored = restore_reviewed_copy(candidate, verdict)
+                    except ValueError:
+                        restored = False
+                    if restored:
+                        # No acceptance transfers to the revised plan. The
+                        # normal budget, source review and export gates follow.
+                        return candidate
                     if (sum(w.code == REVIEW_CODE for w in previous.validation_warnings) > 1
                             and (previous.failure_details.get('error_type') == 'AuthoredPageErrors'
                                  or previous.failure_details.get('message', '').startswith('Retained-analysis evidence review rejected'))
@@ -223,6 +231,7 @@ def checked_published_brief(previous, current):
     from adaptive_document_agent.services.pipeline_completion import source_review_complete
     from adaptive_document_agent.services.executive_brief import validate_executive_brief
     from .source_integration_review import _fingerprint
+    from .closing_comparison import same_chart_inputs
     if previous is not None and not (previous.profile.source_coverage
             and previous.profile.source_coverage.checks_by_review_id()):
         return checked_integration_input(previous, current)
@@ -234,9 +243,11 @@ def checked_published_brief(previous, current):
             or [s for s in current.presentation_plan.slides if s.slide_type != 'analysis']
                 != [s for s in previous.presentation_plan.slides if s.slide_type != 'analysis']
             or any(getattr(previous, key) != getattr(current, key) for key in
-                   ('document', 'observations', 'analysis_plan', 'analysis_results', 'insights', 'report_plan', 'charts'))):
+                   ('document', 'observations', 'analysis_plan', 'analysis_results', 'insights', 'report_plan'))):
         return None
     try:
+        if not same_chart_inputs(previous, current):
+            return None
         record = selected_record(current)
         old_order = selected_record(previous)['selection']['ordered_insight_ids']
         new_order = record['selection']['ordered_insight_ids'] if record else []

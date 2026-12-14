@@ -15,7 +15,10 @@ def quarantine_empty_terminal_layout(response, blocks, record):
         length = lengths.get(part.block_id)
         if length is None:
             return response
-        if part.role == 'layout' and not part.facts and part.start_line == part.end_line == length + 1:
+        # Both [N+1, N] (an empty inclusive range) and [N+1, N+1]
+        # describe no real line. Never normalize a reversed span inside the block.
+        if (part.role == 'layout' and not part.facts and part.start_line == length + 1
+                and part.end_line in (length, length + 1)):
             candidates.append(part)
         elif 1 <= part.start_line <= part.end_line <= length:
             owners[part.block_id].update(range(part.start_line, part.end_line + 1))

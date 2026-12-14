@@ -6,6 +6,59 @@ from adaptive_document_agent.services.pptx_export import _add_native_chart
 from tests.test_p0_composition import observation
 
 
+@pytest.mark.parametrize('invalid', ['', 'section', 'subtotal', 'evidence', 'category', 'custom', 'reason', 'message'])
+def test_rebind_wrapped_section_only_from_authored_copy_and_original_grid(invalid):
+    from types import SimpleNamespace as NS
+    from adaptive_document_agent.agent.chart_section_repair import repair_chart_section
+    from adaptive_document_agent.models.table import ExtractedTable, TableRow
+    from adaptive_document_agent.models import DocumentPage
+    from adaptive_document_agent.ui.charts import chart_rows
+    from adaptive_document_agent.document_model import DocumentIndex
+    section = 'parts and'
+    grid = [['Other supplies','',''],[section,'',''],['tools','2','3'],
+            ['Sub-total','4','6'],['Net costs','12','13']]
+    table = ExtractedTable(table_id='t', page=3,
+        rows=[TableRow(page=3, cells=row, is_section_header=i<2, is_subtotal=i==3 and invalid!='subtotal')
+              for i,row in enumerate(grid)],
+        raw_body_lines=['Other supplies',section,'Tools 2 3' if invalid=='section' else 'tools 2 3'])
+    rows = [observation(str(i), 'Net costs', 12+i, f'FY{2021+i}') for i in range(2)]
+    for i,row in enumerate(rows):
+        row.parent_section = row.dimensions['section'] = section
+        row.table_id = row.evidence[0].table_id = 't'
+        row.row_id, row.column_id = 4, i+1
+    if invalid=='category':
+        rows[0].category_dimensions['region']='South'
+    if invalid=='evidence':
+        rows[0].evidence[0].text='11'
+    old = ChartPlan(id='c', title='Custom' if invalid=='custom' else 'parts and: Net costs — Reported Values',
+        x_axis_title='Period', y_axis_title='Parts And: Net Costs (USD)', question='Cost trend', chart_type='bar',
+        source_pages=[3], observation_ids=['0','1'])
+    before = [o.model_dump() for o in rows]
+    result = NS(document=NS(pages=[DocumentPage(page_number=3,tables=[table])]),charts=[old],observations=rows)
+    heading = 'Consolidated net costs'
+    slide = NS(title=heading, chart_ids=['c'], observation_ids=['0','1'])
+    page = NS(title=heading, message='Costs' if invalid=='message' else heading+' increased.',source_context=['source'])
+    reason = 'Check narrative' if invalid=='reason' else 'Wrong chart label: parts and: Net costs'
+    assert repair_chart_section(result,slide,page,reason) == (not invalid)
+    assert [o.model_dump() for o in rows]==before
+    assert 'bound_measure_heading' not in old.model_dump()
+    if invalid:
+        assert result.charts == [old]
+        return
+    chart = ChartPlan.model_validate_json(result.charts[0].model_dump_json())
+    assert not repair_chart_section(result,slide,page,reason)
+    packet = chart_scale_evidence(chart,rows)
+    assert packet['native_ppt_scale']['measure_heading'] == heading
+    assert packet['native_ppt_scale']['series_names'] == [heading]
+    assert packet['web_chart_axis_titles']['y'] == 'Consolidated Net Costs (USD)'
+    assert {v['Series'] for v in chart_rows(chart,DocumentIndex(rows))} == {heading}
+    deck = Presentation()
+    native_slide = deck.slides.add_slide(deck.slide_layouts[6])
+    _add_native_chart(native_slide,chart,rows,(1,1,6,4))
+    native = next(s.chart for s in native_slide.shapes if s.has_chart)
+    assert native.series[0].name == heading and native.series[0].values == (12,13)
+
+
 def test_period_chart_keeps_the_bound_category_in_plan_and_resume():
     from adaptive_document_agent.agent.chart_planner import ChartPlanner
     from adaptive_document_agent.document_model import DocumentIndex

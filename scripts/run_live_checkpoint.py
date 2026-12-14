@@ -17,9 +17,12 @@ from dotenv import dotenv_values
 from pydantic import SecretStr
 
 from adaptive_document_agent.models import PipelineResult
-from adaptive_document_agent.services.analysis_deadline import AnalysisDeadline
+from adaptive_document_agent.services.analysis_deadline import ANALYSIS_LIMIT_SECONDS, AnalysisDeadline
 from adaptive_document_agent.services.llm import LLMGateway, LLMSettings, PrivacyMode, ProviderName
+from adaptive_document_agent.services.llm.credentials import DEFAULT_ENDPOINTS, provider_endpoint
+from adaptive_document_agent.services.llm.exceptions import LLMTransportError
 from adaptive_document_agent.services.llm.routing import create_llm_client
+from adaptive_document_agent.services.llm.usage import attempt_metadata
 from adaptive_document_agent.services.pipeline_completion import is_complete
 
 
@@ -58,16 +61,30 @@ def export_verified(result, source_pdf, args):
 
 
 def settings_for(path: Path, provider: str, model: str) -> LLMSettings:
-    values = {**dotenv_values(path), **os.environ}
-    configured = values.get('LLM_PROVIDER', 'deepseek').lower()
+    file_values = dotenv_values(path)
+    values = {**file_values, **os.environ}
     selected = ProviderName(provider)
     if selected == ProviderName.MOCK:
         raise ValueError('Live checkpoint execution forbids the mock provider')
-    matching = configured == provider
-    key = ((values.get('LLM_API_KEY') if matching else None)
-           or values.get(provider.upper() + '_API_KEY'))
-    base_url = (values.get(provider.upper() + '_BASE_URL')
-                or (values.get('LLM_BASE_URL') if matching else None))
+
+    def configured(suffix):
+        # A process-level provider override must never relabel another
+        # provider's file-level credential or destination.
+        for source in (os.environ, file_values):
+            specific = source.get(f'{provider.upper()}_{suffix}')
+            if specific:
+                return specific
+            if (source.get('LLM_PROVIDER') or '').lower() == provider:
+                generic = source.get(f'LLM_{suffix}')
+                if generic:
+                    return generic
+        return None
+
+    key = configured('API_KEY')
+    base_url = configured('BASE_URL')
+    if selected == ProviderName.OPENAI and provider_endpoint(selected, base_url) != DEFAULT_ENDPOINTS[selected]:
+        raise ValueError('OpenAI live runs require the direct OpenAI endpoint. '
+                         'Use openai_compatible with separate credentials for a custom endpoint.')
     mode = ('local_only' if values.get('LOCAL_ONLY', 'false').lower() == 'true'
             else values.get('EXECUTION_MODE', 'auto').lower())
     if not key and selected not in {ProviderName.OLLAMA, ProviderName.OPENAI_COMPATIBLE}:
@@ -117,6 +134,11 @@ def run(args) -> dict:
             except Exception as exc:
                 chain, current = [], exc
                 while current is not None:
+                    if isinstance(current, LLMTransportError):
+                        # Provider errors can echo credentials, including in
+                        # nested response bodies. Keep only gateway metadata.
+                        chain.append(dict(type=type(current).__name__, attempts=attempt_metadata(current.attempts)))
+                        break
                     entry = dict(type=type(current).__name__, message=str(current))
                     response = getattr(current, 'response', None)
                     if response is not None:
@@ -141,6 +163,7 @@ def run(args) -> dict:
     gateway.run_deadline = AnalysisDeadline(limit_seconds=args.analysis_timeout_seconds)
     summary = dict(started_at=datetime.now(timezone.utc).isoformat(),
         provider=settings.provider.value, model=settings.model, original_sha256=source_hash,
+        openai_fast_mode=settings.openai_fast_mode,
         checkpoint=None if args.fresh else str(args.checkpoint), resume_supplied=source is not None,
         request_cache_enabled=False, strict_cold=strict_cold, request_timeout_seconds=settings.timeout_seconds,
         cloud_request_limit=gateway.discovery_workers,
@@ -227,7 +250,8 @@ if __name__ == '__main__':
     parser.add_argument('--export-pptx', action='store_true')
     parser.add_argument('--fresh', action='store_true', help='Read only the original PDF; ignore checkpoints and start from ingestion without any saved analysis')
     parser.add_argument('--strict-cold', action='store_true', help='Isolate each OpenAI request and require zero reported cached input tokens')
-    parser.add_argument('--analysis-timeout-seconds', type=float, help='One shared attempt budget, 60–7200 seconds; default ANALYSIS_TIMEOUT_SECONDS or 900')
+    parser.add_argument('--analysis-timeout-seconds', type=float,
+                        help=f'One shared attempt budget, 60–7200 seconds. Defaults to ANALYSIS_TIMEOUT_SECONDS or {ANALYSIS_LIMIT_SECONDS}.')
     parser.add_argument('--request-timeout-seconds', type=float,
                         help='Per-provider request timeout, capped by remaining analysis time. Defaults to LLM_TIMEOUT_SECONDS.')
     parser.add_argument('--workers', type=int, choices=range(1, 9), help='Shared cloud request limit (1–8); local and stateful clients remain serial')

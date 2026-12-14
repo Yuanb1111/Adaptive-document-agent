@@ -218,6 +218,17 @@ def _split_repeated_headers(region):
             for start,end in zip(bounds,bounds[1:])]
 
 
+def _shared_hanging_indent(previous, line, following):
+    """Two wrapped lines can share an indent despite a bad font-size estimate."""
+    if not following:
+        return False
+    cells, end = following
+    return (any(cells[1:]) and bool(cells[0]) and end.top-line.bottom < 10
+            and line.words[0].left > previous.words[0].left + 2
+            and abs(end.words[0].left-line.words[0].left) < 2
+            and abs(end.size-line.size) < 2)
+
+
 def _grid(lines,left,right,guides):
     anchors=_anchors(lines,left)
     if not anchors:
@@ -248,7 +259,9 @@ def _grid(lines,left,right,guides):
             # it as the start of the next label destroys the hanging indent
             # that binds that label to its numeric continuation.
             if (not any(prior[1:]) and prior[0].strip(' .…·') and row[0].strip(' .…·')
-                    and abs(previous.size-line.size)<2 and line.top-previous.bottom<10):
+                    and not prior[0].endswith((':','：')) and line.top-previous.bottom<10
+                    and (abs(previous.size-line.size)<2
+                         or _shared_hanging_indent(previous,line,body[i+1] if i+1<len(body) else None))):
                 prior[0]+=' '+row[0]
                 previous.bottom=line.bottom
                 continue

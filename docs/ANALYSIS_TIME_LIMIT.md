@@ -1,7 +1,8 @@
 # Analysis spending deadline
 
-Each analysis attempt has a shared monotonic deadline of 900 seconds. The UI
-starts it when the attempt is created; direct orchestrator calls start it at
+Each analysis attempt defaults to a shared monotonic deadline of 1800 seconds
+(30 minutes). Set `ANALYSIS_TIMEOUT_SECONDS` to override it. The UI
+starts it when the attempt is created. Direct orchestrator calls start it at
 entry. Parallel workers and all format, capacity, compatibility and transport
 retries share the deadline. A retry inside an attempt never resets it.
 
@@ -14,7 +15,7 @@ Completed evidence, available validation diagnostics and all recorded usage are
 retained in a partial result with `failed_stage=analysis_time_limit`. Reporting
 can resume only when its stable extraction/calculation checkpoint exists. A
 partial result cannot be published as a completed report. Polling does not
-start another attempt; an explicit user retry starts a new 15-minute budget.
+start another attempt. An explicit user retry starts a new budget with the configured duration.
 
 This bounds admission of paid work, not remote billing or process termination.
 Already-submitted requests can still incur charges. SDK timeout handling,

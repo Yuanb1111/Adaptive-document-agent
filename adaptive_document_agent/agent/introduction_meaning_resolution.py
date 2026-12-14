@@ -324,7 +324,8 @@ def _quoted_trailing_clause(findings):
 
 
 def resolve_meaning_findings(gateway, source, selection, values, verdict, review, *,
-                             cancelled=None, recurring_meaning=False, contested_exclusion=None):
+                             cancelled=None, recurring_meaning=False, contested_exclusion=None,
+                             targeted_retry=False):
     """Correct exact current findings within the caller's bounded review budget."""
     findings = finding_inventory(verdict)
     editable_meaning_ids = sorted({finding['meaning_id'] for finding in findings
@@ -366,6 +367,9 @@ def resolve_meaning_findings(gateway, source, selection, values, verdict, review
         'qualification, correcting unsupported stronger wording to its own source scope. '
         'For a finding about a single missing or incorrect qualifier, make the smallest source-supported '
         'change to the affected wording and retain the rest of its already supported comparison. '
+          'Check who or what the percentage measures. Revenue from a customer group cannot be '
+          'restated as revenue from a product category. When a rank is paired with a share, '
+          'state each basis only as supported and make any unresolved denominator explicit. '
         + MERGE_INSTRUCTIONS +
         'Return edits ONLY for exact current meaning IDs named by meaning findings; every other '
         'existing meaning is mechanically protected. The editable_meaning_ids list names these '
@@ -401,6 +405,23 @@ def resolve_meaning_findings(gateway, source, selection, values, verdict, review
                   'parallel clauses in the same passage for other material limits on this assertion.')
     packet = dict(source=source, current_meanings=meanings, findings=findings,
                   editable_meaning_ids=editable_meaning_ids, eligible_inclusions=eligible_inclusions)
+    if targeted_retry:
+        # Supply complete passages for the editable claims. The independent
+        # reviewer still gets all original parts and the full revised inventory.
+        owners = {f['part_id'] for f in findings}
+        packet['source'] = {**source, 'parts': [p for p in source['parts'] if p['id'] in owners]}
+        packet['current_meanings'] = [m for m in meanings if m['part_id'] in owners]
+        rules += (
+            ' This repair addresses the exact current objections on the supplied original passages. '
+            'For atomicity, put each independently checkable comparison in its OWN required_meanings '
+            'entry under the original edit ID. Put a separate causal explanation in another entry, '
+            'identifying the change it explains, the periods and all stated drivers. Preserve bounds, '
+            'approximations and partial-period versus annual comparisons. Do not split a measure from '
+            'its own conditions. When a reported rank and share have different certainty, keep the rank '
+            'with its explicit criterion in one entry. Give the quoted share and attribution separately '
+            'with its basis uncertainty in that same entry. Never infer a denominator or connect them '
+            'with wording that assigns the rank criterion to the share. Use only before-edit IDs in '
+            'referenced_meaning_ids. These edits must still pass full independent review.')
     located_clause = _quoted_trailing_clause(findings)
     if contested_exclusion or recurring_meaning or located_clause:
         # A single source owner is editable. The complete current inventory
@@ -426,6 +447,16 @@ def resolve_meaning_findings(gateway, source, selection, values, verdict, review
     try:
         def validate(response):
             bound_response = _bind_disposition_evidence(selection, response, findings, source)
+            if targeted_retry:
+                for finding in findings:
+                    if finding['issue_type'] != 'atomicity':
+                        continue
+                    replacements = {normalize_quote(m.meaning) for edit in response.edits
+                                    if edit.meaning_id == finding['meaning_id'] for m in edit.required_meanings}
+                    if len(replacements - {''}) < 2:
+                        raise UnappliedMeaningCorrection(
+                            'Split the identified bundled assertion into distinct, independently checkable '
+                            'required_meanings under its exact edit ID.', finding)
             record['bound_finding_dispositions'] = bound_response.model_dump(mode='json')['finding_dispositions']
             draft = apply_meaning_resolution(selection, bound_response, findings, source, transport_audit=record)
             if contested_exclusion and (draft == selection or any(

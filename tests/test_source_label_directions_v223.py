@@ -37,6 +37,14 @@ def observations(label, *, split):
     ('The group attributes expansion to costs.', 'expansion', False),
     ('The group attributes the result to growth in costs.', 'growth', False),
     ('The group attributes the result to expansion costs that rose.', 'rose', False),
+    ('Assess whether collections can meet needs without relying on increases in billing.', 'increases', True),
+    ('Test whether supply-related cost decreases will recur or whether cash can cover needs.', 'decreases', True),
+    ('Test whether cost increases will recur in FY2025.', 'increases', False),
+    ('Test whether reported cost increases will recur.', 'increases', False),
+    ('Sales increases from 10 to 14.', 'increases', False),
+    ('Assess whether demand increases in winter.', 'increases', False),
+    ('Cash rose without relying on increases in revenue.', 'increases', False),
+    ('Test whether cost increases will recur or whether sales rose.', 'rose', False),
 ])
 def test_undated_decision_preconditions_keep_historical_predicates(clause, word, expected):
     from adaptive_document_agent.validation.direction_scope import nonhistorical_direction

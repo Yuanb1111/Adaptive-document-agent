@@ -163,7 +163,8 @@ def reader_copy(message, paragraphs, drivers, observations, source_rows, *, resu
     return message, parts
 
 
-def bound_reader_copy(message, paragraphs, drivers, observations, source_rows, result, *, notes=(), note_rows=None):
+def bound_reader_copy(message, paragraphs, drivers, observations, source_rows, result, *, notes=(), note_rows=None,
+                      previous_paragraphs=None, protected_notes=(), context_evidence=()):
     """Bind any separately disclosed cell used by the final caption to its slide."""
     proofs = []
     message, paragraphs = reader_copy(message, paragraphs, drivers, observations, source_rows,
@@ -172,9 +173,28 @@ def bound_reader_copy(message, paragraphs, drivers, observations, source_rows, r
     ids.update(p['reported_observation_id'] for p in proofs if 'reported_observation_id' in p)
     if len(ids) > 40:
         raise ValueError('The published comparison exceeds the 40-row slide limit')
+    from .chart_comparison_copy import complete_reporting_subjects, remove_repeated_annual_prefix
+    original = paragraphs
+    paragraphs = complete_reporting_subjects(remove_repeated_annual_prefix(original, drivers), drivers)
+    # Previously verified literal edits must still see their original target.
+    targets = [n.get('replaces') if isinstance(n, dict) else n.replaces for n in (notes or protected_notes)]
+    if any(target and any(target in p for p in original) and not any(target in p for p in paragraphs)
+           for target in targets):
+        paragraphs = original
+    if (previous_paragraphs is not None and original != paragraphs
+            and all(not target or any(target in p for p in original) for target in targets)):
+        if notes:
+            from .review_source_notes import with_source_notes
+            original, _ = with_source_notes(original, ids, notes, result, drivers, observations,
+                                            context_evidence=context_evidence)
+        previous_paragraphs.extend(original)
     if notes:
         from .review_source_notes import with_source_notes
-        paragraphs, ids = with_source_notes(paragraphs, ids, notes, result, drivers, observations, bullet_rows=note_rows)
+        paragraphs, ids = with_source_notes(paragraphs, ids, notes, result, drivers, observations,
+                                            bullet_rows=note_rows, context_evidence=context_evidence)
+        if any(c.bound_closing_dates for c in getattr(result, 'charts', ())):
+            from .closing_comparison import project_comparison
+            message, paragraphs = project_comparison(result, observations, message, paragraphs, drivers, notes)
     return message, paragraphs, ids
 
 

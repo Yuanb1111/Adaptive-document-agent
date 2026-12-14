@@ -285,6 +285,26 @@ def test_wording_revision_is_bound_to_the_same_drivers_original_quote(monkeypatc
             run()
 
 
+@pytest.mark.parametrize('separate', [True, False])
+def test_wording_input_can_reference_many_fragments_but_requires_four_exact_quotes(separate):
+    from adaptive_document_agent.agent.chart_driver_wording import DriverWordingEdit
+    from adaptive_document_agent.agent.chart_decision_context import _pack_driver_quotes
+    from pydantic import ValidationError
+    refs = [f'row {i} original evidence' for i in range(6)]
+    edit = DriverWordingEdit(driver_index=0, description='Describes the reporting periods.',
+                             supporting_phrases=[refs[0]], additional_passages=refs)
+    original = (' Unrelated text. ' if separate else '\n').join(refs)
+    quotes = [BriefQuote(page=1, text=ref) for ref in edit.additional_passages]
+    if separate:
+        with pytest.raises(ValueError, match='four distinct quotations'):
+            _pack_driver_quotes(quotes, {1: original})
+    else:
+        packed = _pack_driver_quotes(quotes, {1: original})
+        assert len(packed) == 1 and packed[0].text == original
+    with pytest.raises(ValidationError):
+        DriverWordingEdit.model_validate({**edit.model_dump(), 'additional_passages': refs * 3})
+
+
 def test_section_reference_repair_cannot_change_conclusions_or_cross_pages():
     from adaptive_document_agent.agent.appendix_section_references import fit_section_references
     from adaptive_document_agent.agent.source_appendix_review import ReceivedAppendixDispositions, AppendixDispositions

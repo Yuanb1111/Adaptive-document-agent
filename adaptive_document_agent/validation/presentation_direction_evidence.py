@@ -45,7 +45,8 @@ def _on_displayed_series(observations, displayed, *, copy_text=''):
     return [item for item in observations if keep(item)]
 
 
-def validate_displayed_claims(validator, slide, observations, plan, charts, *, result=None):
+def validate_displayed_claims(validator, slide, observations, plan, charts, *, result=None,
+                              checked_context=None):
     """Read-only component views; raw references and independent bullets survive.
 
     A summary copy of a detailed claim follows that page's visible comparison.
@@ -61,7 +62,11 @@ def validate_displayed_claims(validator, slide, observations, plan, charts, *, r
                                         "bullet_observation_ids": [], field: text})
         issues.extend(validator.validate_slide(base, selected))
     scoped = bool(slide.bullet_observation_ids) and len(slide.bullet_observation_ids) == len(slide.bullets)
-    for index, text in enumerate(slide.bullets):
+    bullets = slide.bullets
+    if result is not None and slide.slide_type == 'analysis':
+        from adaptive_document_agent.agent.review_source_notes import direction_copy
+        bullets = direction_copy(slide, plan, result, checked_context=checked_context)
+    for index, text in enumerate(bullets):
         original_text = text
         owners_for_text = ([item for item in observations if item.id in slide.bullet_observation_ids[index]]
                            if scoped else observations)

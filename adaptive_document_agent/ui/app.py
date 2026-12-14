@@ -4,6 +4,7 @@ import logging
 from threading import Lock
 
 from adaptive_document_agent.agent.orchestrator import DocumentOrchestrator
+from adaptive_document_agent.services.analysis_deadline import analysis_limit_label
 from adaptive_document_agent.services.llm import LLMGateway
 from adaptive_document_agent.services.llm.routing import create_llm_client
 from adaptive_document_agent.utils.hashing import sha256_bytes
@@ -326,8 +327,8 @@ def run_app() -> None:
             )
         uploaded = st.file_uploader("Upload one PDF", type=["pdf"], accept_multiple_files=False)
         st.caption("Analysis starts automatically after upload unless page-scope review is enabled.")
-        st.caption('Each analysis has a 15-minute limit. After that, no new model requests or retries '
-                   'start; completed evidence is retained. In-flight requests may still be billed.')
+        st.caption(f'Each analysis has a {analysis_limit_label()} limit. After that, no new model requests or retries '
+                   'start. Completed evidence is retained. In-flight requests may still be billed.')
     from adaptive_document_agent.services.presentation_requirements import budget_request, fixed_presentation_budget
     presentation_budget = fixed_presentation_budget()
     scope_instructions = budget_request(analysis_focus, presentation_budget)

@@ -37,6 +37,25 @@ def test_detached_leader_does_not_own_the_next_wrapped_measure(monkeypatch):
         ('Change in deferred income','16',3),('Change in deferred income','17',3)]
 
 
+@pytest.mark.parametrize('first,offset,joined', [
+    ('Other installation', 16, True), ('Costs:', 16, False), ('Costs', 10, False),
+])
+def test_shared_indent_binds_three_lines_despite_mismatched_font(monkeypatch, first, offset, joined):
+    from adaptive_document_agent.extraction import ruled_source_tables as ruled
+    from adaptive_document_agent.extraction.source_geometry import GeometryLine, Glyph
+    def line(y, size, words):
+        return GeometryLine([Glyph(text, x, y, x+30, y+6, size) for x,text in words], y, y+6, size)
+    lines = [line(10,10,[(10,first)]), line(21,7,[(16,'products and')]),
+             line(31,7,[(offset,'services'),(195,'42')]), line(43,7,[(10,'Expenses'),(195,'17')])]
+    monkeypatch.setattr(ruled,'_anchors',lambda *a: [(195,225,'right')])
+    monkeypatch.setattr(ruled,'_body_start',lambda *a: 0)
+    raw = [l.text for l in lines]
+    _, rows, _ = ruled._grid(lines,0,240,[])
+    assert (rows[0] == [first+' products and services','42']) == joined
+    assert rows[-1] == ['Expenses','17']
+    assert raw == [l.text for l in lines]
+
+
 def ruled_pdf(*,rotation=0,mixed=False):
     doc=pymupdf.open()
     page=doc.new_page(width=600,height=500)

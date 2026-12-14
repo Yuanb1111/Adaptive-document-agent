@@ -530,6 +530,11 @@ def reported_source_components(text,quotes,*,periods=(),labels=(),declared=(),so
         # A two-sided line item names the measure without asserting a direction.
         # Require the whole label in both the selected row and this citation.
         if proof and literal_scope.casefold() in {normalize_quote(label).casefold() for label in labels}:
+            if (re.fullmatch(r'(?:increase|decrease) in [a-z]+(?:[ -][a-z]+)*', literal_scope, re.I)
+                    and not _QUANTITY.search(cardinal_claim_text(literal_scope))):
+                from .cited_table_coordinates import cited_row_label
+                if cited_row_label(literal_scope, proof_quotes, source_pages):
+                    return True
             neutral = re.sub(r'\b(?:increase/\(decrease\)|decrease/\(increase\))(?=\s|$)',
                              'movement', literal_scope, flags=re.I)
             if (neutral != literal_scope and not _QUANTITY.search(cardinal_claim_text(neutral))

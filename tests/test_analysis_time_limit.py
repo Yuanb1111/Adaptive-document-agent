@@ -6,7 +6,7 @@ import pytest
 from pydantic import BaseModel, SecretStr
 
 from adaptive_document_agent.services.analysis_deadline import (
-    AnalysisDeadline, AnalysisTimeLimitExceeded, request_deadline, request_timeout)
+    AnalysisDeadline, AnalysisTimeLimitExceeded, analysis_limit_label, request_deadline, request_timeout)
 from adaptive_document_agent.services.llm import LLMGateway, LLMSettings, MockLLMClient, ProviderName
 
 
@@ -17,11 +17,27 @@ class Answer(BaseModel):
 @pytest.fixture
 def budget():
     clock = SimpleNamespace(now=0.0)
-    return clock, AnalysisDeadline(clock=lambda: clock.now)
+    return clock, AnalysisDeadline(clock=lambda: clock.now, limit_seconds=900)
 
 
 def gateway(client=None):
     return LLMGateway(client or MockLLMClient(['ok']), LLMSettings(provider=ProviderName.MOCK, model='mock'))
+
+
+def test_default_deadline_allows_work_after_fifteen_minutes_and_stops_at_thirty(monkeypatch):
+    monkeypatch.delenv('ANALYSIS_TIMEOUT_SECONDS', raising=False)
+    clock = SimpleNamespace(now=0.0)
+    deadline = AnalysisDeadline(clock=lambda: clock.now)
+    assert deadline.limit_seconds == 1800
+    assert analysis_limit_label() == deadline.limit_label == '30-minute'
+    with request_deadline(deadline):
+        clock.now = 903
+        assert request_timeout(120) == 120
+        clock.now = 1799
+        assert request_timeout(120) == 1
+        clock.now = 1800
+        with pytest.raises(AnalysisTimeLimitExceeded, match='30-minute'):
+            deadline.check()
 
 
 def test_timeout_uses_remaining_budget_and_context_is_isolated(budget):
@@ -160,7 +176,8 @@ def test_orchestrator_returns_partial_evidence_with_usage_on_deadline(budget, mo
     assert stopped.pipeline_total_ms == 901000
 
 
-def test_ui_waits_for_worker_then_requires_explicit_retry(flow):
+def test_ui_waits_for_worker_then_requires_explicit_retry(flow, monkeypatch):
+    monkeypatch.delenv('ANALYSIS_TIMEOUT_SECONDS', raising=False)
     from adaptive_document_agent.ui.analysis_job import snapshot
     from tests.test_interrupted_analysis_reruns import run
     def late(*args, **kwargs):
@@ -168,7 +185,7 @@ def test_ui_waits_for_worker_then_requires_explicit_retry(flow):
         attempt['deadline'].expires_at = attempt['deadline'].clock() - 1
         state = snapshot(attempt)
         assert state['state'] == 'running'  # No overlapping replacement while draining.
-        assert '15-minute' in state['progress']['label']
+        assert '30-minute' in state['progress']['label']
         flow.gateway.usage.append({'output_tokens': 7})
         return flow.result
     flow.orchestrator.analyse_pdf.side_effect = late
@@ -180,7 +197,7 @@ def test_ui_waits_for_worker_then_requires_explicit_retry(flow):
     flow.orchestrator.analyse_pdf.side_effect = None
     run(flow, retry=True)
     assert flow.orchestrator.analyse_pdf.call_count == 2
-    assert flow.gateway.run_deadline.remaining > 899
+    assert flow.gateway.run_deadline.remaining > 1799
 
 
 def test_deadline_is_checked_after_background_cleanup(budget, monkeypatch):
@@ -208,6 +225,7 @@ def test_configured_budget_is_one_clock_including_workers_and_repairs(monkeypatc
     clock = SimpleNamespace(now=2690.)
     deadline = AnalysisDeadline(clock=lambda: clock.now, started_at=0)
     assert deadline.limit_seconds == 2700 and deadline.limit_label == '45-minute'
+    assert analysis_limit_label() == deadline.limit_label
     with request_deadline(deadline):
         assert request_timeout(120) == 10
         clock.now = 2700

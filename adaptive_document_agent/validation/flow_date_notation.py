@@ -113,6 +113,9 @@ _DISPLAY_PAIR = re.compile(
 
 def normalize_bound_comparisons(text, members, result):
     """Only invert an exact display projection proved by both original table cells."""
+    if result is not None and 'from ' in text and re.search(r'\bfrom \d{1,2} [A-Za-z]{3} \d{4} to ', text):
+        from adaptive_document_agent.agent.closing_comparison import normalize_closing_interval
+        text = normalize_closing_interval(text, members, result)
     if result is None or 'from the ' not in text:
         return text
 

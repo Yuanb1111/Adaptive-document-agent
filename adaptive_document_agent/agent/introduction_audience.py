@@ -219,8 +219,20 @@ def select_introduction_audience(gateway, result, review, *, cancelled=None):
     previous = rejected_scope_checkpoint(review, source, review_rules)
     if previous:
         selection, values, verdict, start = previous
-        selection, scope_revision = revise_scope(gateway, source, selection, values, verdict, review,
-                                                 cancelled=cancelled)
+        if start == MAX_SEMANTIC_REVIEWS:
+            from .introduction_meaning_resolution import resolve_meaning_findings
+            review.plan_audits.append({'introduction_meaning_retry': {
+                'rejected_selection_digest': verdict.selection_digest, 'semantic_approval': False}})
+            meaning_revision_base = values
+            selection, meaning_resolution = resolve_meaning_findings(
+                gateway, source, selection, values, verdict, review, cancelled=cancelled,
+                targeted_retry=True)
+            # One new independent review on this explicit retry. No automatic
+            # extension of the normal in-run correction budget.
+            start = MAX_SEMANTIC_REVIEWS - 1
+        else:
+            selection, scope_revision = revise_scope(gateway, source, selection, values, verdict, review,
+                                                     cancelled=cancelled)
     # Three standard rounds, then bounded recovery for newly discovered bound
     # source findings. Every correction still needs a fresh independent review.
     for attempt in range(start, MAX_SEMANTIC_REVIEWS):

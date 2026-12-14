@@ -618,7 +618,9 @@ def _render_composed_slide(presentation, slide_plan: PresentationSlide, charts: 
         heading = next((b.title for b in slide_plan.visual_blocks if b.chart_ids == [chart.id] and b.title), chart.title)
         values = [index.get(oid) for oid in chart.observation_ids if index.get(oid)]
         qualified = {display_metric_name(o) for o in values}
-        if len(qualified) == 1 and not any(o.category_dimensions for o in values) and any(o.parent_section or o.dimensions.get("section") for o in values):
+        if chart.bound_measure_heading:
+            heading = chart.bound_measure_heading
+        elif len(qualified) == 1 and not any(o.category_dimensions for o in values) and any(o.parent_section or o.dimensions.get("section") for o in values):
             heading = next(iter(qualified))
         from .composition_data import uses_composition_data
         if uses_composition_data(chart):
@@ -644,7 +646,8 @@ def _render_composed_slide(presentation, slide_plan: PresentationSlide, charts: 
         qualified = {display_metric_name(o) for o in values}
         # Retain an explicitly extracted parent even when the planned short
         # label names only the child. Do not turn grants into expense metrics.
-        if (not uses_composition_data(chart) and len(qualified) == 1 and not any(o.category_dimensions for o in values)
+        if (not chart.bound_measure_heading and not uses_composition_data(chart)
+                and len(qualified) == 1 and not any(o.category_dimensions for o in values)
                 and any(o.parent_section or o.dimensions.get("section") for o in values)):
             title = re.sub(r"(?i)^Adjusted for Adjusted\b", "Adjusted", next(iter(qualified)))
         from .composition_data import uses_composition_data

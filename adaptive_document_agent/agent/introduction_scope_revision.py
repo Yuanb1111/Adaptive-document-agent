@@ -31,6 +31,36 @@ def needs_scope_revision(verdict, values, target_words):
     return words > target_words
 
 
+def _fresh_meaning_retry(events, record, verdict):
+    """Consume a rejection once. A subsequent retry needs a new, independently bound target."""
+    retries = [i for i, e in enumerate(events) if 'introduction_meaning_retry' in e]
+    if not retries:
+        return True
+    # One follow-up to the original correction, never another in-run review loop.
+    if len(retries) != 1:
+        return False
+    pos = retries[0]
+    marker = events[pos]['introduction_meaning_retry']
+    if marker.get('semantic_approval') is not False:
+        return False
+    previous = next((e['introduction_audience_review'] for e in reversed(events[:pos])
+                     if 'introduction_audience_review' in e), None)
+    if (not previous or previous['status'] != 'bound' or previous['binding_errors']
+            or previous['selection_digest'] != marker.get('rejected_selection_digest')
+            or previous['selection_digest'] == record['selection_digest']
+            or previous['context_identity'] != record['context_identity']
+            or not any(e.get('introduction_meaning_resolution', {}).get('status') == 'protocol_validated'
+                       and e['introduction_meaning_resolution'].get('changed') for e in events[pos+1:])):
+        return False
+    old = IntroductionAudienceReview.model_validate(previous['review'])
+    # Ordinals can be renumbered when another claim was split. Only the exact
+    # source owner and earlier text identify a previously untouched assertion.
+    rejected = {(f.part_id, f.current_meaning) for f in old.findings}
+    originals = {(m['part_id'], m['meaning']) for m in current_meanings(previous['decisions'])}
+    return (not old.accepted and old.selection_digest == previous['selection_digest']
+            and all((f.part_id, f.current_meaning) in originals - rejected for f in verdict.findings))
+
+
 def rejected_scope_checkpoint(review, source, review_rules):
     """Reuse a bound rejection only as a draft for its exact source, rules and page budget."""
     from .introduction_audience import IntroductionAudienceSelection
@@ -46,8 +76,17 @@ def rejected_scope_checkpoint(review, source, review_rules):
         try:
             values = record['decisions']
             verdict = IntroductionAudienceReview.model_validate(record['review'])
-            if (record['status'] != 'bound' or record['binding_errors'] or not 0 < record['round'] < MAX_SEMANTIC_REVIEWS
-                    or not needs_scope_revision(verdict, values, source['audience_prose_target_words'])
+            # A later reporting retry may address the last review's specific
+            # source objections once, without reauthoring the whole inventory.
+            targeted = (record['round'] == MAX_SEMANTIC_REVIEWS and not verdict.accepted
+                        and verdict.repair_scope == 'meanings' and verdict.findings
+                        and all(f.kind == 'meaning' and f.issue_type in {'unsupported_assertion', 'atomicity'}
+                                and f.meaning_id for f in verdict.findings)
+                        and _fresh_meaning_retry(review.plan_audits, record, verdict))
+            scope = (0 < record['round'] < MAX_SEMANTIC_REVIEWS and
+                     not any('introduction_meaning_retry' in e for e in review.plan_audits) and
+                     needs_scope_revision(verdict, values, source['audience_prose_target_words']))
+            if (record['status'] != 'bound' or record['binding_errors'] or not (scope or targeted)
                     or record['context_identity'] != review_context_identity(source, review_rules, review)):
                 return None
             digest = selection_digest(review, values)
@@ -73,19 +112,30 @@ def prior_scope_reading(result, review, limit):
     from adaptive_document_agent.models.summary import SummaryReview
     from adaptive_document_agent.services.summary_validation import reading_errors
     for issue in reversed(result.validation_warnings):
-        if issue.code != 'introduction_selection_retry_input':
+        if issue.code not in {'introduction_selection_retry_input', 'introduction_reading_retry_input'}:
             continue
         try:
             old = SummaryReview.model_validate_json(issue.message)
-            if (limit and old.max_intro_slides == limit and old.version == review.version
-                    and old.document_id == review.document_id and old.document_sha256 == review.document_sha256
-                    and old.source_pages == review.source_pages
-                    and [(r.start_page, r.end_page) for r in old.scope_ranges]
-                    == [(r.start_page, r.end_page) for r in review.scope_ranges]
-                    and old.source_blocks == review.source_blocks and not old.audience_selection
-                    and old.audience_part_ids is None and not reading_errors(old, result)):
-                return old
-        except (ValueError, TypeError, AttributeError):
+            if (old.version != review.version or old.document_id != review.document_id
+                    or old.document_sha256 != review.document_sha256
+                    or old.source_pages != review.source_pages or old.source_blocks != review.source_blocks
+                    or [(r.start_page, r.end_page) for r in old.scope_ranges]
+                    != [(r.start_page, r.end_page) for r in review.scope_ranges]):
+                return None
+            if issue.code == 'introduction_reading_retry_input':
+                # The writer or a parallel stage may fail after a complete read.
+                # Rebind only the source reading to the newly selected scope.
+                # Never transplant audience decisions, wording or approvals.
+                if not reading_errors(old, result):
+                    return review.model_copy(update={'parts': old.parts, 'read_audits': old.read_audits})
+                return None
+            if limit and old.max_intro_slides == limit and not reading_errors(old, result):
+                if not old.audience_selection and old.audience_part_ids is None:
+                    return old
+                from .summary_layout_resume import pending_group_layout
+                if pending_group_layout(old):
+                    return old
+        except (ValueError, TypeError, AttributeError, KeyError):
             pass
         break
     return None

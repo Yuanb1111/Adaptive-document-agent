@@ -120,7 +120,7 @@ def test_expired_shared_deadline_blocks_all_parallel_requests():
     from adaptive_document_agent.services.analysis_deadline import AnalysisDeadline, AnalysisTimeLimitExceeded
     client = ReviewingClient()
     result, lookup, selection, gateway = fixture(client)
-    gateway.run_deadline = AnalysisDeadline(clock=lambda: 901, started_at=0)
+    gateway.run_deadline = AnalysisDeadline(clock=lambda: 901, started_at=0, limit_seconds=900)
     with pytest.raises(AnalysisTimeLimitExceeded):
         review_topic_evidence(selection, lookup, result, gateway, PresentationTopicSelector._validate)
     assert not client.calls

@@ -6,8 +6,20 @@ from time import monotonic
 import math
 import os
 
-ANALYSIS_LIMIT_SECONDS = 15 * 60
+ANALYSIS_LIMIT_SECONDS = 30 * 60
 _active = ContextVar('analysis_request_deadline', default=None)
+
+
+def analysis_limit_seconds(limit_seconds=None):
+    limit = float(os.getenv('ANALYSIS_TIMEOUT_SECONDS', str(ANALYSIS_LIMIT_SECONDS))
+                  if limit_seconds is None else limit_seconds)
+    if not math.isfinite(limit) or not 60 <= limit <= 7200:
+        raise ValueError('ANALYSIS_TIMEOUT_SECONDS must be between 60 and 7200 seconds')
+    return limit
+
+
+def analysis_limit_label(limit_seconds=None):
+    return f'{analysis_limit_seconds(limit_seconds) / 60:g}-minute'
 
 
 class AnalysisTimeLimitExceeded(CancelledError):
@@ -21,18 +33,14 @@ class AnalysisTimeLimitExceeded(CancelledError):
 
 class AnalysisDeadline:
     def __init__(self, *, clock=monotonic, started_at=None, limit_seconds=None):
-        limit = float(os.getenv('ANALYSIS_TIMEOUT_SECONDS', str(ANALYSIS_LIMIT_SECONDS))
-                      if limit_seconds is None else limit_seconds)
-        if not math.isfinite(limit) or not 60 <= limit <= 7200:
-            raise ValueError('ANALYSIS_TIMEOUT_SECONDS must be between 60 and 7200 seconds')
-        self.limit_seconds = limit
+        self.limit_seconds = analysis_limit_seconds(limit_seconds)
         self.clock = clock
         self.started_at = clock() if started_at is None else started_at
         self.expires_at = self.started_at + self.limit_seconds
 
     @property
     def limit_label(self):
-        return f'{self.limit_seconds / 60:g}-minute'
+        return analysis_limit_label(self.limit_seconds)
 
     @property
     def remaining(self):

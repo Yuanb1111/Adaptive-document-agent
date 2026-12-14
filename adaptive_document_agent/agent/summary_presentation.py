@@ -44,6 +44,15 @@ def generate_summary_presentation(gateway, result, pages, response_model, *, sco
         limit = introduction_limit(requirements)
         from .introduction_scope_revision import prior_scope_reading
         previous = prior_scope_reading(result, review, limit)
+        layout_draft = None
+        if previous is not None and previous.audience_selection:
+            from .summary_layout_resume import reflow_group_draft
+            try:
+                layout_draft = reflow_group_draft(previous, result)
+            except (ValueError, TypeError, AttributeError, KeyError, IndexError):
+                layout_draft = None
+            if layout_draft is None:
+                previous = None
         if previous is None:
             with record_timing(review.timings_ms, 'reading'):
                 read_summary(gateway, result, review, cancelled=cancelled)
@@ -57,12 +66,13 @@ def generate_summary_presentation(gateway, result, pages, response_model, *, sco
             # A body cap still bounds the audience introduction. Data Index
             # exemptions do not require every read passage on a visible slide.
             from .introduction_audience import select_introduction_audience
-            with record_timing(review.timings_ms, 'audience_selection'):
-                select_introduction_audience(gateway,result,review,cancelled=cancelled)
+            if layout_draft is None:
+                with record_timing(review.timings_ms, 'audience_selection'):
+                    select_introduction_audience(gateway,result,review,cancelled=cancelled)
             from .compact_summary import generate_compact_summary, SummarySynthesisDraft
             with record_timing(review.timings_ms, 'editorial'):
                 generate_compact_summary(gateway, result, review, company, cancelled=cancelled,
-                                         draft_schema=SummarySynthesisDraft)
+                                         draft_schema=SummarySynthesisDraft, layout_draft=layout_draft)
             errors = presentation_errors(review, company.summary_pages, result)
             if errors:
                 raise ValueError('Budgeted Summary failed validation: ' + '; '.join(errors))

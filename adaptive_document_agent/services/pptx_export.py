@@ -351,7 +351,7 @@ def _build_legacy_presentation(presentation: Any, result: PipelineResult) -> Non
         safe_charts = []
         for chart in group:
             values = [index.get(oid) for oid in chart.observation_ids if index.get(oid)]
-            safe_charts.append(chart.model_copy(update={"title": _presentation_chart_title(chart.title, values)}))
+            safe_charts.append(chart.model_copy(update={"title": _presentation_chart_title(chart, values)}))
         findings = _chart_findings(group, index)
         title = safe_charts[0].title if len(safe_charts) == 1 else " / ".join(c.title for c in safe_charts)
         # A long multi-chart heading needs separate pages, not a clipped label.
@@ -1575,7 +1575,7 @@ def _add_chart_slide(
 ) -> None:
     observations = [index.get(identifier) for identifier in plan.observation_ids]
     values = [item for item in observations if item and item.value is not None]
-    display_title = title or _presentation_chart_title(plan.title, values)
+    display_title = title or _presentation_chart_title(plan, values)
     display_subtitle = subtitle or plan.question
     slide = _base_slide(presentation, display_title, display_subtitle)
     content_top, content_h = _content_zone(slide)
@@ -1624,7 +1624,7 @@ def _add_chart_plus_kpis_slide(
 ) -> None:
     observations = [index.get(identifier) for identifier in plan.observation_ids]
     values = [item for item in observations if item and item.value is not None]
-    display_title = title or _presentation_chart_title(plan.title, values)
+    display_title = title or _presentation_chart_title(plan, values)
     display_subtitle = subtitle or plan.question
     slide = _base_slide(presentation, display_title, display_subtitle)
     content_top, content_h = _content_zone(slide)
@@ -1712,8 +1712,8 @@ def _add_chart_cluster_slide(
         left, top, panel_width, panel_height = bounds
         _panel(slide, left, top, panel_width, panel_height, fill=FOURIER_BG_CARD)
 
-        metric_name = display_metric_name(values[0]) if values else ""
-        chart_title = _presentation_chart_title(plan.title, values)
+        metric_name = plan.bound_measure_heading or (display_metric_name(values[0]) if values else "")
+        chart_title = _presentation_chart_title(plan, values)
         if title and chart_title.casefold() == title.casefold():
             chart_title = metric_name or chart_title
         if chart_title.casefold() in seen_panel_titles:
@@ -2822,14 +2822,16 @@ def _series_rows(plan: ChartPlan, observations: list[Observation], *, is_balance
         # When the label is the observation's own period, use the full observation metadata
         # for accurate balance-sheet / unaudited detection (avoids FY2025 for Apr 30, 2025).
         if label == item.period and item.period:
-            label = format_observation_period(item) or label
+            label = plan.bound_closing_dates.get(item.id) or format_observation_period(item) or label
         else:
             label = format_period_label(label, is_balance_sheet=is_balance_sheet)
 
-        base_series = str(item.entity or display_metric_name(item))
+        base_series = str(item.entity or plan.bound_measure_heading or display_metric_name(item))
         if not item.entity and not plan.series_dimension:
             base_series = source_subtotal_heading(base_series, base_series, [item])
         ignored_dimensions = {axis_dimension, "table_context", "period_basis", "column_role"}
+        if plan.bound_measure_heading:
+            ignored_dimensions.add("section")
         repeated_values = {
             str(value).strip().casefold()
             for value in (label, item.period, item.entity, base_series)
@@ -2857,8 +2859,10 @@ def _series_rows(plan: ChartPlan, observations: list[Observation], *, is_balance
     ]
 
 
-def _presentation_chart_title(title: str, observations: list[Observation]) -> str:
+def _presentation_chart_title(title: str | ChartPlan, observations: list[Observation]) -> str:
     from .presentation_labels import qualified_metric_name
+    if isinstance(title, ChartPlan) and title.bound_measure_heading:
+        return title.bound_measure_heading
     series_names = {qualified_metric_name(item) for item in observations}
     if len(series_names) == 1:
         single = next(iter(series_names))

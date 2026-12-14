@@ -3,6 +3,42 @@ from types import SimpleNamespace
 from adaptive_document_agent.agent.chart_publication import distinct_table_rows, reader_balance, reader_periods
 
 
+def test_following_reporting_verbs_get_the_same_publisher_subject_once():
+    from adaptive_document_agent.agent.chart_comparison_copy import complete_reporting_subjects
+    driver = SimpleNamespace(description='Reports sales. Reports net costs. Reports that output fell.')
+    source = 'For FY2023, the source reports sales. Reports net costs. Reports that output fell.'
+    expected = 'For FY2023, the source reports sales. The source reports net costs. The source reports that output fell.'
+    unchanged = ['The source states, “Reports sales. Reports net costs. Reports that output fell.”',
+                 'The source reports sales. Reports net assets. Reports that output fell.',
+                 'The source reports sales. Reports are on file.']
+    result = complete_reporting_subjects([source, *unchanged], [driver])
+    assert result == [expected, *unchanged]
+    assert complete_reporting_subjects(result, [driver]) == result
+    assert complete_reporting_subjects([source], []) == [source]
+
+
+def test_reporting_subject_preserves_amounts_qualification_and_original_punctuation():
+    from adaptive_document_agent.agent.chart_comparison_copy import complete_reporting_subjects
+    driver = SimpleNamespace(description='Presents a reconciliation. Reports that costs fell 2.3% in Q2; Q2 is unaudited.')
+    text = 'Reconciliation — The source presents a reconciliation. Reports that costs fell 2.3% in Q2; Q2 is unaudited.'
+    assert complete_reporting_subjects([text],[driver]) == [text.replace('. Reports ','. The source reports ')]
+
+
+def test_redundant_annual_heading_requires_the_same_topic_and_all_explicit_years():
+    from adaptive_document_agent.agent.chart_comparison_copy import remove_repeated_annual_prefix
+    labels = ['Service costs, FY2022–FY2024', 'FY2022–FY2024 contracts revenue adjustment']
+    drivers = [SimpleNamespace(scope=s) for s in labels]
+    bodies = ['service costs for FY2022, FY2023 and FY2024. Evidence is limited.',
+              'that the revenue adjustment for new contracts was positive in FY2022 and FY2023 and negative in FY2024.']
+    lines = [f'For {label}, the source reports {body}' for label, body in zip(labels, bodies)]
+    assert remove_repeated_annual_prefix(lines, drivers) == ['The source reports '+body for body in bodies]
+    for bad in [lines[0].replace('FY2023', 'FY2021'), lines[0].replace(', FY2023', ''),
+                lines[0].replace('service costs', 'staff costs'), lines[1].replace('new contracts', 'new orders'),
+                lines[1].replace('FY2024.', 'FY2023.'), lines[0].replace('reports', 'disputes')]:
+        assert remove_repeated_annual_prefix([bad], drivers) == [bad]
+    assert remove_repeated_annual_prefix(lines, []) == lines
+
+
 def test_author_owned_periods_and_compound_subjects_survive_chart_publication():
     from adaptive_document_agent.agent.chart_comparison_copy import source_owned_chart_sentences
     period = SimpleNamespace(scope='Year ended June 30, 2021; year ended June 30, 2022',

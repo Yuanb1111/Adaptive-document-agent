@@ -73,7 +73,10 @@ class ReceivedDecisions(DecisionDraft):
 
 
 class NumericDecisionRevision(ProposedPoint):
-    qualitative_alternative: str = Field(default='', max_length=475, description=
+    # A discarded alternative must not invalidate an otherwise usable proposal.
+    # choose_numeric_wording accepts only complete options within the 475-character
+    # publication limit. Oversized primary text still goes through fit_decisions.
+    qualitative_alternative: str = Field(default='', max_length=1800, description=
         'An alternate complete judgment under the same heading, with the same source and chart links. '
         'Use relative chronology supported by those passages for nonessential numeric periods. '
         'Preserve every decision-changing threshold, comparison, qualification and condition.')

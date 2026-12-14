@@ -1,5 +1,6 @@
 """Publish independently requested counterevidence from a page's own original sources."""
 import re
+from decimal import Decimal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -24,9 +25,10 @@ class ReviewSourceNote(BaseModel):
         description='When a visible source-attributed sentence is materially misleading, copy that complete sentence exactly to replace it with this original quotation. Otherwise null.')
 
 
-def _original_sentence(page, sentence):
+def _original_sentence(page, sentence, *, table_intro=False):
     text = ' '.join(sentence.split())
-    if not re.fullmatch(r'.+[.!?]', text) or re.search(r'[.!?]\s+[A-Z]', text):
+    ending = r'.+[.!?:]' if table_intro else r'.+[.!?]'
+    if not re.fullmatch(ending, text) or re.search(r'[.!?]\s+[A-Z]', text):
         raise ValueError('A source note needs one complete sentence.')
     starts = []
     for paragraph in re.split(r'\n\s*\n', page.text):
@@ -37,11 +39,43 @@ def _original_sentence(page, sentence):
     return text
 
 
+def _category_cell(o, label, table, page_number):
+    """A category row and a measure column must both identify the same cell."""
+    j = o.column_id
+    return (o.dimensions.get('category') == label and o.category_dimensions.get('category') == label
+            and j is not None and 0 < j < len(table.headers) and table.headers[j] == o.metric_original
+            and any(e.page == page_number and e.table_id == table.table_id and e.text == o.raw_value
+                    and e.row_label == label and e.column_label == o.metric_original for e in o.evidence))
+
+
+def _section_label(table, row, label):
+    """Check a disambiguating section against the actual adjacent printed rows."""
+    section, sep, leaf = label.partition(' — ')
+    if not sep:
+        section, sep, leaf = label.partition(': ')
+    if not sep or leaf != row.metric_original or row.row_id is None:
+        return False
+    lines = getattr(table, 'raw_body_lines', [])
+    if len(lines) != len(table.rows) or not 0 <= row.row_id < len(lines):
+        return False
+    from .cited_table_coordinates import _row_quoted
+    if not _row_quoted(table.rows[row.row_id], [' '.join(lines[row.row_id].split())]):
+        return False
+    headers = getattr(table, 'raw_header_lines', [])
+    for line in reversed([*headers[-1:], *lines[:row.row_id]]):
+        if line.strip().endswith(':'):
+            return line.strip() == section + ':'
+    return False
+
+
 def _table_cells(note, page, result, sentence):
     tables = [t for t in page.tables if t.rows]
     scoped = [t for t in tables if sentence in ' '.join(' '.join(getattr(t,'raw_header_lines',[])).split())]
     if scoped:
         tables = scoped
+    elif len(tables) > 1 and sentence.endswith(':'):
+        tables = [t for t in tables if t.raw_header_lines and t.raw_header_lines[0].endswith(':')
+                  and sentence.endswith(' ' + t.raw_header_lines[0])]
     if len(tables) != 1:
         raise ValueError('A cited table note must identify one original table.')
     table, = tables
@@ -56,13 +90,17 @@ def _table_cells(note, page, result, sentence):
         if any(label in line for line in getattr(table,'raw_body_lines',[])):
             label = re.sub(r'\(\d+\)$', '', label).rstrip()
         rows = [o for o in result.observations if o.table_id == table.table_id
-                and o.metric_original == label and o.raw_value == cell.raw_value
+                and o.raw_value == cell.raw_value
+                and (o.metric_original == label or _section_label(table, o, label)
+                     or _category_cell(o, label, table, page.page_number))
                 and o.validation_status == 'valid' and any(e.page == page.page_number
                     and e.table_id == table.table_id and e.text == cell.raw_value for e in o.evidence)
                 and _same_period(o, cell.period, page)]
         if len(rows) != 1:
             raise ValueError('A review cell must identify one original observation.')
         o, = rows
+        if _section_label(table, o, label):
+            label = o.metric_original
         i, j = o.row_id, o.column_id
         if (i is None or j is None or not 0 <= i < len(table.rows) or not 0 < j < len(table.rows[i].cells)
                 or table.rows[i].alignment_status != 'resolved' or table.rows[i].cells[0] != label
@@ -78,7 +116,15 @@ def _table_cells(note, page, result, sentence):
 def _same_period(observation, period, page):
     if observation.period == period:
         return True
-    from adaptive_document_agent.services.calendar_claims import literal_calendar_dates
+    if (re.fullmatch(r'(?:19|20)\d{2}', period) and observation.period == 'FY' + period
+            and observation.period_type == 'fiscal_year' and observation.period_basis == 'FY'):
+        table = next((t for t in page.tables if t.table_id == observation.table_id), None)
+        return bool(table and any(re.search(r'\b' + period + r'\b', line) for line in table.raw_header_lines))
+    from adaptive_document_agent.services.calendar_claims import literal_calendar_dates, bound_period_dates
+    snapshot = re.fullmatch(r'as (?:of|at) (.+)', period, re.I)
+    if snapshot and re.fullmatch(r'\d{4}-\d{2}-\d{2}', observation.period or ''):
+        return (literal_calendar_dates(snapshot[1]) == {observation.period}
+                and bound_period_dates(snapshot[1], [observation.period]) == observation.period)
     from adaptive_document_agent.extraction.period_header_geometry import MONTH_COUNTS, month_count
     from adaptive_document_agent.validation.flow_date_notation import _column_closing
     match = re.fullmatch(r'(?:the )?(?:year|('+'|'.join(MONTH_COUNTS)+r'|1[0-2]|[1-9]) months?) ended (.+)', period, re.I)
@@ -91,6 +137,13 @@ def _same_period(observation, period, page):
 
 
 def _cell_literal(row, table, column):
+    if (row.unit == 'percent' and row.unit_family == 'percentage' and row.raw_unit == '%'
+            and not row.currency and row.unit_scale == 1 and row.value is not None
+            and column < min(len(table.column_types), len(table.column_scales), len(table.column_currencies))
+            and table.column_types[column] == 'percentage' and table.column_scales[column] == 1
+            and not table.column_currencies[column] and re.fullmatch(r'[+-]?\d+(?:\.\d+)?%?', row.raw_value)
+            and Decimal(row.raw_value.rstrip('%')) == Decimal(str(row.value))):
+        return row.raw_value.rstrip('%') + '%'
     if (column < len(table.column_currencies) and column < len(table.column_scales)
             and normalize_currency_symbol(table.column_currencies[column]) == normalize_currency_symbol(row.currency)
             and table.column_scales[column] == row.unit_scale and (amount := source_amount_literal(row))):
@@ -106,21 +159,34 @@ def render_source_note(note, result, allowed_pages):
     if note.page not in allowed_pages:
         raise ValueError('A review note references a page outside this finding.')
     page = next(p for p in result.document.pages if p.page_number == note.page)
-    sentence = _original_sentence(page, note.sentence)
+    sentence = _original_sentence(page, note.sentence, table_intro=bool(note.cells))
     rows = _table_cells(note, page, result, sentence) if note.cells else []
     tables = {t.table_id:t for t in page.tables}
-    facts = [f'{o.metric_original} ({cell.period}): {_cell_literal(o,tables[o.table_id],o.column_id)}.'
-             for o,cell in zip(rows,note.cells,strict=True)]
+    facts = []
+    for o, cell in zip(rows, note.cells, strict=True):
+        table = tables[o.table_id]
+        label = table.rows[o.row_id].cells[0]
+        title = o.metric_original if label == o.metric_original else f'{label} — {o.metric_original}'
+        if _section_label(table, o, cell.row_label):
+            title = cell.row_label
+        period = o.period if re.fullmatch(r'(?:19|20)\d{2}', cell.period) else cell.period
+        statuses = getattr(table, 'column_audit_statuses', [])
+        if o.column_id < len(statuses) and statuses[o.column_id] == 'unaudited':
+            period += ', unaudited'
+        facts.append(f'{title} ({period}): {_cell_literal(o,table,o.column_id)}.')
     return ' '.join([f'The source states, “{sentence}”', *facts]), {o.id for o in rows}
 
 
-def with_source_notes(parts, ids, notes, result, drivers, observations, *, bullet_rows=None):
+def with_source_notes(parts, ids, notes, result, drivers, observations, *, bullet_rows=None, note_texts=None,
+                      context_evidence=()):
     if not notes:
         return parts, ids
     pages = {q.page for driver in drivers for q in driver.proof_quotes}
+    pages.update(q.page for q in context_evidence)
     pages.update(e.page for o in observations for e in o.evidence)
     parts, ids = list(parts), set(ids)
     bindings = [[] for _ in parts]
+    rendered = []
     for raw in notes:
         note = ReviewSourceNote.model_validate(raw)
         text, cells = render_source_note(note, result, pages)
@@ -142,11 +208,87 @@ def with_source_notes(parts, ids, notes, result, drivers, observations, *, bulle
             bindings.append([])
         bindings[i] = sorted(set(bindings[i]) | cells)
         ids.update(cells)
-    if bullet_rows is not None:
-        bullet_rows.extend(bindings)
+        rendered.append(text)
+    if any(not any(text in part for part in parts) for text in rendered):
+        raise ValueError('A source correction removed an earlier source disclosure.')
     if len(ids) > 40:
         raise ValueError('The cited source cells exceed the slide observation limit.')
+    if bullet_rows is not None:
+        bullet_rows.extend(bindings)
+    if note_texts is not None:
+        note_texts.extend(rendered)
     return parts, ids
+
+
+def direction_copy(slide, plan, result, *, checked_context=None):
+    """Keep analytic prose separate from verbatim disclosures and their dated cells.
+
+    The same bullet can carry different measures. Rebuild each source note and
+    require its exact text, position and cell IDs before isolating its quotation.
+    Any remaining authored comparison still goes to the direction validator.
+    """
+    from .retained_analysis import selected_record
+    from .retained_page_sources import bound_authored_context
+
+    if (len(slide.insight_ids) != 1 or len(slide.bullets) != len(slide.bullet_observation_ids)
+            or not any('The source states, “' in part for part in slide.bullets)):
+        return slide.bullets
+    record = selected_record(result) or {}
+    notes = record.get('review_source_notes', {}).get(slide.insight_ids[0], [])
+    if not notes:
+        return slide.bullets
+    context = bound_authored_context(result, plan) if checked_context is None else checked_context
+    bound = context.get(slide.id)
+    if not bound or slide.bullets[1:1+len(bound.reported_paragraphs)] != bound.reported_paragraphs:
+        return slide.bullets
+    copy = list(slide.bullets)
+    cells = {}
+    for raw in notes:
+        note = ReviewSourceNote.model_validate(raw)
+        text, ids = render_source_note(note, result, set(slide.source_pages))
+        matches = [i for i, part in enumerate(bound.reported_paragraphs, 1) if text in part]
+        if len(matches) != 1 or copy[matches[0]].count(text) != 1:
+            return slide.bullets
+        index = matches[0]
+        cells.setdefault(index, set()).update(ids)
+        copy[index] = copy[index].replace(text, ' ').strip()
+    if any(set(slide.bullet_observation_ids[i]) != ids for i, ids in cells.items()):
+        return slide.bullets
+    return copy
+
+
+def revised_source_notes(notes, parts):
+    """Carry previously verified disclosures across an independently rewritten page.
+
+    Only callers that have matched the old notes to the published copy may
+    retire a replacement. The new text must still pass with_source_notes and
+    independent source review, including the original quotation and cells.
+    """
+    revised = []
+    for raw in notes:
+        note = ReviewSourceNote.model_validate(raw)
+        target = note.replaces
+        if target and not any(target in part for part in parts):
+            # A near match is not proof of removal. Fail closed on changes
+            # limited to case, whitespace or terminal punctuation.
+            needle = ' '.join(target[:-1].casefold().split())
+            if any(needle in ' '.join(part.casefold().split()) for part in parts):
+                raise ValueError('The source correction must identify one complete displayed sentence.')
+            note = note.model_copy(update={'replaces': None})
+        revised.append(note.model_dump(exclude_none=True))
+    return revised
+
+
+def source_note_base(page, insight, primary, context, result, *, protected_notes=()):
+    """Rebuild exactly the reader-facing paragraphs before any review edits."""
+    from .retained_page_sources import page_bindings
+    from .chart_publication import bound_reader_copy
+
+    _, message, ids, parts = page_bindings(page, insight, primary, context, result, with_source_context=True)
+    rows = [o for o in result.observations if o.id in ids]
+    message, parts, ids = bound_reader_copy(message, parts, page.source_context, rows, context['source_rows'],
+                                            result, protected_notes=protected_notes)
+    return message, parts, ids, rows
 
 
 def apply_review_notes(result, review):
@@ -156,8 +298,7 @@ def apply_review_notes(result, review):
     from adaptive_document_agent.services.presentation_editorial import stamp_editorial_review
     from adaptive_document_agent.validation.presentation_plan_validator import PresentationPlanValidator
     from .retained_analysis import SELECTION_CODE, selected_record, RetainedAnalysisSelection, selection_context, findings
-    from .retained_page_sources import bound_authored_context, page_bindings
-    from .chart_publication import bound_reader_copy
+    from .retained_page_sources import bound_authored_context
     proposed = {v.slide_id: [n for n in [v.source_note, *(v.additional_source_notes or [])] if n]
                 for v in review.verdicts if not v.accepted and not v.assurance_changes
                 and (v.source_note or v.additional_source_notes)}
@@ -173,6 +314,7 @@ def apply_review_notes(result, review):
     linked = findings(result, allow_new_copy=True)
     candidate = result.model_copy(deep=True)
     notes = dict(record.get('review_source_notes', {}))
+    verdicts = {v.slide_id:v for v in review.verdicts}
     added = set()
     for slide in candidate.presentation_plan.slides:
         if slide.id not in proposed or slide.id not in bindings or len(slide.insight_ids) != 1:
@@ -181,29 +323,47 @@ def apply_review_notes(result, review):
         existing = list(notes.get(owner, []))
         page = pages[owner]
         insight, primary, _ = linked[owner]
-        _, message, base_ids, parts = page_bindings(page,insight,primary,context,result,with_source_context=True)
-        rows = [o for o in result.observations if o.id in base_ids]
-        message, base, base_ids = bound_reader_copy(message,parts,page.source_context,rows,context['source_rows'],result)
+        message, base, base_ids, rows = source_note_base(page, insight, primary, context, result,
+                                                       protected_notes=existing)
         chosen = None
         for note in proposed[slide.id]:
             data = note.model_dump(exclude_none=True)
-            if len(existing) >= 6 or data in existing:
+            # A later reviewer may request the very same verbatim source
+            # sentence in place of an inaccurate paraphrase. Move the original
+            # disclosure only if its exact replacement also validates.
+            prior = note.model_dump(exclude_none=True, exclude={'replaces'})
+            proposed_notes = list(existing)
+            if note.replaces and prior in existing:
+                proposed_notes[existing.index(prior)] = data
+            else:
+                proposed_notes.append(data)
+            if len(proposed_notes) > 6 or data in existing:
                 continue
             try:
                 bullet_rows = []
-                new_parts, ids = with_source_notes(base,base_ids,[*existing,data],result,
-                    page.source_context,rows,bullet_rows=bullet_rows)
+                new_parts, ids = with_source_notes(base,base_ids,proposed_notes,result,
+                    page.source_context,rows,bullet_rows=bullet_rows,context_evidence=page.context_evidence)
             except ValueError:
                 continue
             chosen = new_parts, ids, bullet_rows
-            existing.append(data)
+            existing = proposed_notes
         if chosen is None:
             continue
         new_parts, ids, bullet_rows = chosen
         position = 1 + len(bindings[slide.id].reported_paragraphs)
-        bullets = [message,*new_parts,*slide.bullets[position:]]
-        if len(bullets) > 5:
+        if 1 + len(new_parts) + len(slide.bullets[position:]) > 5:
             continue
+        from .closing_comparison import bind_comparison, project_comparison
+        if bind_comparison(candidate, slide, rows, verdicts[slide.id]):
+            message, new_parts = project_comparison(candidate, rows, message, new_parts,
+                                                    page.source_context, existing)
+            if slide.selection_reason == slide.message:
+                slide.selection_reason = message
+            for theme in candidate.presentation_plan.themes:
+                if theme.id == slide.theme_id and theme.rationale == slide.message:
+                    theme.rationale = message
+            slide.message = message
+        bullets = [message,*new_parts,*slide.bullets[position:]]
         slide.bullets = bullets
         slide.bullet_observation_ids = [sorted(base_ids),*bullet_rows,*slide.bullet_observation_ids[position:]]
         slide.observation_ids = sorted(ids)
@@ -218,5 +378,6 @@ def apply_review_notes(result, review):
         severity='info', message=json.dumps({**record, 'review_source_notes':notes}, ensure_ascii=False)))
     PresentationPlanValidator().validate(candidate.presentation_plan, candidate)
     result.presentation_plan = stamp_editorial_review(candidate.presentation_plan, candidate, origin='repaired')
+    result.charts = candidate.charts
     result.validation_warnings = candidate.validation_warnings
     return added

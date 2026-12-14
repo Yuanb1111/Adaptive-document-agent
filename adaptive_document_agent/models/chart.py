@@ -28,4 +28,10 @@ class ChartPlan(BaseModel):
     total_observation_ids: list[str] = Field(default_factory=list)
     x_axis_title: str = "Category or period"
     y_axis_title: str = "Value"
+    # A source-bound page heading can supersede a misparsed section on resume.
+    # Keep pre-existing chart fingerprints unchanged until an actual repair.
+    bound_measure_heading: str = Field(default="", max_length=180, exclude_if=lambda value: not value)
+    # Display only. Keep the extracted period and the calculation inputs intact.
+    bound_closing_dates: dict[str, str] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    closing_change_id: str = Field(default="", exclude_if=lambda value: not value)
     show_data_labels: bool = True

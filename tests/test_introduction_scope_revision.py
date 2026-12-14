@@ -138,3 +138,113 @@ def test_retry_reading_requires_exact_current_sources_and_budget(changed):
         assert restored is None
     else:
         assert restored == old
+
+
+@pytest.mark.parametrize('changed', [None, 'document', 'text', 'parts', 'page', 'version'])
+def test_read_only_checkpoint_never_restores_old_approval_or_copy(changed):
+    result, old, _ = fixture(2)
+    current = old.model_copy(deep=True, update={'parts': [], 'decisions': [], 'plan_audits': []})
+    old.status = 'complete'
+    old.audience_selection = {'independent_review': {'accepted': True}}
+    old.audience_part_ids = ['part-0']
+    old.plan_audits.append({'compact_semantic_review': {'accepted': True}})
+    if changed == 'document':
+        old.document_sha256 = 'another-file'
+    elif changed == 'text':
+        old.source_blocks[0].text += ' Changed.'
+    elif changed == 'parts':
+        old.parts.pop()
+    elif changed == 'page':
+        old.source_pages = [2]
+    elif changed == 'version':
+        old.version = 'older'
+    result.validation_warnings.append(ValidationIssue(code='introduction_reading_retry_input',
+        severity='info', stage='presentation', message=old.model_dump_json()))
+    restored = prior_scope_reading(result, current, current.max_intro_slides)
+    if changed:
+        assert restored is None
+    else:
+        assert restored.parts == old.parts and restored.read_audits == old.read_audits
+        assert not restored.decisions and not restored.plan_audits
+        assert not restored.audience_selection and restored.audience_part_ids is None
+
+
+@pytest.mark.parametrize('case', ['accepted', 'rejected', 'changed', 'reused'])
+def test_last_bound_meaning_retry_requires_new_review_and_exact_context(case):
+    from adaptive_document_agent.agent.introduction_recovery import MAX_SEMANTIC_REVIEWS
+
+    class Client(ScopeClient):
+        def generate_structured(self, messages, schema, **kwargs):
+            name = schema.__name__
+            self.calls.append(name)
+            if name == 'IntroductionAudienceSelection':
+                if self.resume:
+                    raise InterruptedError('New selection required')
+                return schema(decisions=[dict(part_id='part-0', include=True, reason='Service terms.',
+                    required_meanings=[dict(meaning='All services are always available.')])])
+            if name == 'IntroductionMeaningRevision' and not self.resume:
+                raise InterruptedError('Initial writer stopped')
+            if name == 'IntroductionMeaningResolution':
+                return schema(edits=[dict(meaning_id='part-0:meaning-1',
+                    required_meanings=[dict(meaning=reading.parts[0].source_text.strip())])],
+                    finding_dispositions=[dict(finding_id='finding-0', classification='unsupported_assertion',
+                        action='corrected', referenced_meaning_ids=['part-0:meaning-1'], reason='Use exact scope.')])
+            assert name == 'IntroductionAudienceReview'
+            if self.resume and case == 'accepted':
+                return review_response(schema, messages, accepted=True, reason='Source confirmed.')
+            m = review_payload(messages)['current_meanings'][0]
+            return review_response(schema, messages, accepted=False, reason='Check source scope.',
+                repair_scope='meanings', findings=[dict(kind='meaning', issue_type='unsupported_assertion',
+                    part_id=m['part_id'], meaning_id=m['meaning_id'], current_meaning=m['meaning'],
+                    source_quote=m['source_quote'], reason='Preserve scope.')])
+
+    result, reading, _ = fixture(1)
+    with pytest.raises(InterruptedError):
+        select_introduction_audience(Client(), result, reading)
+    old = next(e['introduction_audience_review'] for e in reading.plan_audits if 'introduction_audience_review' in e)
+    old['round'] = MAX_SEMANTIC_REVIEWS
+    if case == 'changed':
+        old['selection_digest'] = 'stale'
+    if case == 'reused':
+        reading.plan_audits.append({'introduction_meaning_retry': {}})
+    client = Client(resume=True)
+    if case in {'changed', 'reused'}:
+        with pytest.raises(InterruptedError, match='New selection'):
+            select_introduction_audience(client, result, reading)
+        assert not reading.audience_selection
+        return
+    if case == 'accepted':
+        select_introduction_audience(client, result, reading)
+        assert reading.audience_part_ids == ['part-0']
+    else:
+        with pytest.raises(ValueError, match='not independently accepted'):
+            select_introduction_audience(client, result, reading)
+        assert not reading.audience_selection
+    assert client.calls == ['IntroductionMeaningResolution', 'IntroductionAudienceReview']
+
+
+@pytest.mark.parametrize('fault', [None, 'repeated_claim', 'unbound', 'same_digest', 'no_edit', 'duplicate'])
+def test_followup_retry_must_address_a_new_untouched_claim(fault):
+    from adaptive_document_agent.agent.introduction_scope_revision import _fresh_meaning_retry
+    from adaptive_document_agent.agent.introduction_audience_review import IntroductionAudienceReview
+    first, second = 'A first observation.', 'Two separate observations.'
+    def rejection(text, digest, kind):
+        return IntroductionAudienceReview(accepted=False, reason='Check the original scope.',
+            selection_digest=digest, repair_scope='meanings', findings=[dict(
+                kind='meaning', part_id='owner', meaning_id='owner:meaning-1', current_meaning=text,
+                source_quote='Source description and further details.', reason='Separate the claims.',
+                issue_type=kind)])
+    prior = dict(status='bound', binding_errors=[], selection_digest='original', context_identity='same',
+        review=rejection(first, 'original', 'unsupported_assertion').model_dump(),
+        decisions=[dict(part_id='owner', required_meanings=[
+            dict(meaning=t, source_quote='Source description and further details.') for t in (first, second)])])
+    marker = dict(introduction_meaning_retry=dict(rejected_selection_digest='original', semantic_approval=False))
+    events = [dict(introduction_audience_review=prior), marker, dict(
+        introduction_meaning_resolution=dict(status='protocol_validated', changed=fault != 'no_edit'))]
+    if fault == 'duplicate':
+        events.append(marker)
+    if fault == 'unbound':
+        prior['binding_errors'] = ['bad address']
+    digest = 'original' if fault == 'same_digest' else 'new'
+    verdict = rejection(first if fault == 'repeated_claim' else second, digest, 'atomicity')
+    assert _fresh_meaning_retry(events, dict(selection_digest=digest, context_identity='same'), verdict) is (fault is None)

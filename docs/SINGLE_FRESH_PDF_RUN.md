@@ -45,21 +45,19 @@ original evidence are unchanged.
 
 `ANALYSIS_TIMEOUT_SECONDS` configures a single monotonic clock shared by
 ingestion, all workers, queue admission, provider retries, corrections and
-report review. The default remains 900 seconds. Valid values are 60–7200;
+report review. The default is 1800 seconds (30 minutes). Valid values are 60–7200.
 NaN, infinity and invalid/out-of-range settings are rejected. An existing
 clock is never reset between phases. Exceptions, partial diagnostics and UI
 labels report the actual configured duration.
 
-The current performance requirement is completion within 900 seconds, including
-PPTX export and rendered QA. The fresh driver checks the same deadline before
-and after export: an artifact finishing after that boundary cannot be reported
-as a complete successful run. The earlier 2700-second baseline below did not
-meet this performance requirement.
+The fresh driver checks the same deadline before and after PPTX export and
+rendered QA. A run that finishes after the deadline cannot report success.
+The historical performance measurements below use a 900-second target.
 
 Example (supply the configured local renderer paths when needed):
 
 ```powershell
-python -m scripts.run_live_checkpoint --fresh --pdf input.pdf --env .env --provider openai --model gpt-6-luna --workers 8 --brief-findings 3 --analysis-timeout-seconds 900 --output output/fresh-run --export-pptx --render-node <node.exe> --render-module <artifact_tool.mjs>
+python -m scripts.run_live_checkpoint --fresh --pdf input.pdf --env .env --provider openai --model gpt-6-luna --workers 8 --brief-findings 3 --output output/fresh-run --export-pptx --render-node <node.exe> --render-module <artifact_tool.mjs>
 ```
 
 There is deliberately no `--checkpoint` argument in the fresh command.

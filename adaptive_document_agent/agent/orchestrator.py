@@ -172,9 +172,11 @@ class DocumentOrchestrator:
             if not incomplete_source_reads(profile):
                 attach_introduction = resources.enter_context(prepare_company_introduction(
                     self.gateway, PipelineResult(document=document, profile=profile,
-                        validation_warnings=[issue.model_copy(update={'code': 'introduction_selection_retry_input'})
+                        validation_warnings=[issue.model_copy(update={'code': 'introduction_selection_retry_input'
+                            if resume.failed_stage == 'introduction_editorial' else 'introduction_reading_retry_input'})
                             for issue in resume.validation_warnings if issue.code == 'company_introduction_summary_audit'
-                            and resume.failed_stage == 'introduction_editorial'][-1:],
+                            and resume.failed_stage in {'introduction_editorial', 'introduction_review',
+                                                        'presentation_selection'}][-1:],
                         presentation_plan=(resume.presentation_plan.model_copy(deep=True)
                             if resume.retry_from == 'reporting' and resume.presentation_plan else None)),
                     timings=details))

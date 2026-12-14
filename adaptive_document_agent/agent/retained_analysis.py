@@ -587,6 +587,7 @@ def compile_retained_analysis(result):
             from .chart_publication import bound_reader_copy
             copy, reported, ids = bound_reader_copy(copy, reported, decision.page.source_context,
                                                      observations, context['source_rows'], result,
+                                                     context_evidence=decision.page.context_evidence,
                                                      notes=record.get('review_source_notes', {}).get(iid),
                                                      note_rows=note_rows)
         reason = copy if decision.page else decision.reason

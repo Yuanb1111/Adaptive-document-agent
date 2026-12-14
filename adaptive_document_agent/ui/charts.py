@@ -34,8 +34,9 @@ def chart_rows(plan: ChartPlan, index: DocumentIndex) -> list[dict[str, Any]]:
     for item in sorted(values, key=lambda observation: period_sort_key(observation.period)):
         dimensions = {**item.dimensions, **item.category_dimensions}
         label = dimensions.get(plan.x_dimension) if plan.x_dimension else None
-        label = label or item.period or next(iter(item.dimensions.values()), item.entity or item.metric_original)
-        series = item.period if plan.x_dimension and item.period else item.entity
+        label = (label or plan.bound_closing_dates.get(item.id) or item.period
+                 or next(iter(item.dimensions.values()), item.entity or item.metric_original))
+        series = item.period if plan.x_dimension and item.period else item.entity or plan.bound_measure_heading
         if plan.series_dimension:
             series = dimensions.get(plan.series_dimension)
         rows.append(

@@ -3,6 +3,14 @@
 from pydantic import BaseModel, Field
 
 
+def attempt_metadata(attempts: list[dict]) -> list[dict]:
+    """Keep diagnostic fields only, never arbitrary provider error details or bodies."""
+    allowed = {'attempt', 'started_at', 'completed_at', 'kind', 'latency_ms', 'status',
+               'error_type', 'http_status', 'requested_service_tier', 'service_tier',
+               'reasoning_parameters', 'compatibility_downgrade'}
+    return [{k: v for k, v in row.items() if k in allowed} for row in attempts]
+
+
 class LLMUsage(BaseModel):
     provider: str
     model: str

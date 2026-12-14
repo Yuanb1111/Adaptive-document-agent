@@ -13,7 +13,9 @@ class DriverWordingEdit(BaseModel):
     driver_index: int = Field(ge=0)
     description: str = Field(min_length=10, max_length=600)
     supporting_phrases: list[str] = Field(min_length=1, max_length=6)
-    additional_passages: list[str] = Field(default_factory=list, max_length=5)
+    # Match SourceDriver intake. Original table rows may be split across many
+    # short IDs. _pack_driver_quotes still limits publication to four quotes.
+    additional_passages: list[str] = Field(default_factory=list, max_length=16)
 
 
 class DriverWordingSupplement(BaseModel):

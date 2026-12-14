@@ -9,12 +9,84 @@ from .retained_analysis import (
 )
 
 
+def restore_reviewed_copy(result, verdict):
+    """Try bound labels, exact source notes or repeated prefixes before paid rewriting.
+
+    The caller checks the rejected review fingerprint and selection. Work on a
+    separate plan and commit only a complete repair for another independent review.
+    """
+    from .chart_comparison_copy import complete_reporting_subjects, remove_repeated_annual_prefix
+    from .chart_section_repair import repair_chart_section
+    from .retained_page_sources import bound_authored_context
+    from .review_source_notes import apply_review_notes
+    from adaptive_document_agent.services.presentation_editorial import stamp_editorial_review
+
+    rejected = {v.slide_id: v for v in verdict.verdicts if not v.accepted}
+    record = selected_record(result) or {}
+    if (not rejected or not verdict.omissions_accepted or not record.get('chart_interpretation')
+            or any(v.assurance_changes for v in verdict.verdicts)):
+        return False
+    candidate = result.model_copy(update={'presentation_plan': result.presentation_plan.model_copy(deep=True),
+                                          'validation_warnings': list(result.validation_warnings)})
+    bound = bound_authored_context(candidate, candidate.presentation_plan)
+    if not rejected.keys() <= bound.keys():
+        return False
+    pages = {d.insight_id: d.page for d in RetainedAnalysisSelection.model_validate(record['selection']).decisions}
+    requested = {v.slide_id: [n for n in [v.source_note, *(v.additional_source_notes or [])] if n]
+                 for v in rejected.values() if v.source_note or v.additional_source_notes}
+    notes = record.get('review_source_notes', {})
+    missing = {s.id for s in candidate.presentation_plan.slides if s.id in requested
+               and any(n.model_dump(exclude_none=True) not in notes.get(s.insight_ids[0], [])
+                       for n in requested[s.id])}
+    if missing:
+        if apply_review_notes(candidate, verdict) != missing:
+            return False
+        notes = selected_record(candidate).get('review_source_notes', {})
+    for slide in candidate.presentation_plan.slides:
+        if slide.id not in rejected:
+            continue
+        owner, = slide.insight_ids
+        if slide.id not in requested:
+            from .closing_balance_dates import repair_closing_dates
+            if repair_closing_dates(candidate, slide, rejected[slide.id].reason):
+                continue
+        repaired = repair_chart_section(candidate, slide, pages[owner], rejected[slide.id].reason)
+        original = bound[slide.id].reported_paragraphs
+        drivers = pages[owner].source_context
+        if slide.id not in missing and 'Reports ' in rejected[slide.id].reason:
+            completed = complete_reporting_subjects(original, drivers)
+            if completed != original:
+                slide.bullets[1:1+len(original)] = completed
+                repaired = True
+        if slide.id in requested:
+            if any(n.model_dump(exclude_none=True) not in notes.get(owner, []) for n in requested[slide.id]):
+                return False
+            if not repaired and slide.id not in missing:
+                return False
+            continue
+        if repaired:
+            continue
+        revised = remove_repeated_annual_prefix(original, drivers)
+        changes = [before for before, after in zip(original, revised, strict=True) if before != after]
+        if not changes or any(line.partition(', the source reports ')[0] not in rejected[slide.id].reason
+                              for line in changes):
+            return False
+        slide.bullets[1:1+len(original)] = revised
+    if not rejected.keys() <= bound_authored_context(candidate, candidate.presentation_plan).keys():
+        return False
+    PresentationPlanValidator().validate(candidate.presentation_plan, candidate)
+    result.presentation_plan = stamp_editorial_review(candidate.presentation_plan, candidate, origin='repaired')
+    result.charts = candidate.charts
+    result.validation_warnings = candidate.validation_warnings
+    return True
+
+
 def repair_retained_source_copy(gateway, result, previous=None, *, driver_wording_only=False, review_feedback=None,
                                only_findings=None):
     from .retained_selection_feedback import retain_selection_feedback, publication_copy_questions
     from .retained_page_sources import (
         writer_context, source_row_assurance, validate_authored_pages, AuthoredPageErrors,
-        page_bindings, context_evidence_pages,authored_message,
+        authored_message,
     )
     from .retained_page_revision import revise_retained_pages
     issue = review_feedback or retain_selection_feedback(result if previous is None else previous,
@@ -39,17 +111,20 @@ def repair_retained_source_copy(gateway, result, previous=None, *, driver_wordin
     linked = findings(result, allow_new_copy=True)
     from .reported_source_context import (reported_source_components,observation_context_labels,
         source_context_paragraphs,source_context_scope_prefixes,qualified_source_statement)
-    from adaptive_document_agent.services.calendar_claims import bound_period_dates,literal_calendar_dates
+    from adaptive_document_agent.services.calendar_claims import bound_period_dates
+    from .cited_table_coordinates import context_calendar_dates
     original_parts={}
     original_drivers={}
+    original_evidence={}
     published_descriptions = {}
     for decision in selection.decisions:
         if decision.decision!='include' or decision.page is None:
             continue
         original_drivers[decision.insight_id]=decision.page.source_context
+        original_evidence[decision.insight_id]=decision.page.context_evidence
         ids=linked[decision.insight_id][1] | set(decision.page.companion_ids)
         periods=[o.period for o in result.observations if o.id in ids and o.period]
-        dates=set().union(*(literal_calendar_dates(q.text) for q in decision.page.all_context_evidence))
+        dates=context_calendar_dates(decision.page, result.document.pages)
         text=authored_message(decision.page,[*periods,*dates])
         original_parts[decision.insight_id]=reported_source_components(
             text,decision.page.all_context_evidence,periods=[*periods,*dates],
@@ -129,8 +204,25 @@ def repair_retained_source_copy(gateway, result, previous=None, *, driver_wordin
         validate_authored_pages(selection, context, result)
     updated = {**record, 'input_fingerprint': fingerprint(context),
                'selection': selection.model_dump(mode='json', exclude_none=True)}
-    result.validation_warnings.extend([issue, ValidationIssue(code=SELECTION_CODE,
-        stage='presentation', severity='info', message=json.dumps(updated, ensure_ascii=False))])
+    # Publish a selection and its matching slide text together. In particular,
+    # a failed edit must not leave the retry checkpoint pointing to new text
+    # while its presentation still contains the old paragraphs.
+    prior_plan = result.presentation_plan.model_copy(deep=True)
+    warning_count = len(result.validation_warnings)
+    try:
+        _publish_revised_copy(result, issue, record, updated, context, selection, revised,
+                              original_parts, original_drivers, original_evidence, calculation_bindings)
+    except Exception:
+        result.presentation_plan = prior_plan
+        del result.validation_warnings[warning_count:]
+        raise
+
+
+def _publish_revised_copy(result, issue, record, updated, context, selection, revised,
+                          original_parts, original_drivers, original_evidence, calculation_bindings):
+    from .retained_page_sources import page_bindings, context_evidence_pages
+    if record.get('review_source_notes'):
+        updated['review_source_notes'] = dict(record['review_source_notes'])
     linked = findings(result, allow_new_copy=True)
     by_id = {o.id: o for o in result.observations}
     from adaptive_document_agent.services.source_citations import evidence_pages
@@ -168,13 +260,27 @@ def repair_retained_source_copy(gateway, result, previous=None, *, driver_wordin
             published, published_parts = reader_copy(old[0], old[1], original_drivers[iid],
                 original_observations, context['source_rows'], result=result)
             acceptable.append([published,*published_parts])
+            from .chart_comparison_copy import complete_reporting_subjects, remove_repeated_annual_prefix
+            concise = remove_repeated_annual_prefix(published_parts, original_drivers[iid])
+            acceptable.append([published, *concise])
+            completed = complete_reporting_subjects(concise, original_drivers[iid])
+            acceptable.append([published, *completed])
             notes = record.get('review_source_notes', {}).get(iid)
             if notes:
                 from .review_source_notes import with_source_notes
-                noted, _ = with_source_notes(published_parts, set(), notes, result,
-                                             original_drivers[iid], original_observations)
-                owned_count = 1 + len(noted)
-                acceptable = [[published, *noted]]
+                for base in (completed, concise, published_parts):
+                    try:
+                        noted, _ = with_source_notes(base, set(), notes, result,
+                                                     original_drivers[iid], original_observations,
+                                                     context_evidence=original_evidence[iid])
+                    except ValueError:
+                        continue
+                    owned_count = 1 + len(noted)
+                    acceptable = [[published, *noted]]
+                    if slide.bullets[:owned_count] == acceptable[0]:
+                        break
+                else:
+                    raise ValueError('Local copy correction requires the original reviewed disclosures.')
             if published != current_main and 'became ' in old[0] and ' negative from ' in old[0]:
                 signed,signed_parts=reader_copy(old[0],old[1],original_drivers[iid],original_observations,
                     context['source_rows'],result=result,signed_cash_caption=True)
@@ -192,9 +298,16 @@ def repair_retained_source_copy(gateway, result, previous=None, *, driver_wordin
                 old[1], original_drivers[iid], original_observations, result)])
             acceptable.append([expanded, *reader_driver_windows(
                 prior_parts, original_drivers[iid], original_observations, result)])
+            rows = [by_id[k] for k in ids]
             copy, reported, ids = bound_reader_copy(copy, reported, page.source_context,
-                                                   [by_id[k] for k in ids], context['source_rows'], result,
-                                                   notes=notes,note_rows=note_rows)
+                                                   rows, context['source_rows'], result, protected_notes=notes or ())
+            if notes:
+                from .review_source_notes import revised_source_notes
+                revised_notes = revised_source_notes(notes, reported)
+                reported, ids = with_source_notes(reported, ids, revised_notes, result,
+                                                  page.source_context, rows, bullet_rows=note_rows,
+                                                  context_evidence=page.context_evidence)
+                updated['review_source_notes'][iid] = revised_notes
         if not set(slide.observation_ids) <= ids:
             raise ValueError('Local copy correction removed its compiled observation scope.')
         if not slide.bullets or slide.bullets[:owned_count] not in acceptable:
@@ -228,6 +341,8 @@ def repair_retained_source_copy(gateway, result, previous=None, *, driver_wordin
                 theme.title = theme.question = title
                 theme.observation_ids = sorted(ids)
                 theme.source_pages = list(slide.source_pages)
+    result.validation_warnings.extend([issue, ValidationIssue(code=SELECTION_CODE,
+        stage='presentation', severity='info', message=json.dumps(updated, ensure_ascii=False))])
     PresentationPlanValidator().validate(result.presentation_plan, result)
     from adaptive_document_agent.services.presentation_editorial import stamp_editorial_review
     result.presentation_plan = stamp_editorial_review(result.presentation_plan, result, origin='repaired')

@@ -79,6 +79,54 @@ def test_direct_source_fix_freezes_good_pages_data_and_selection_without_final_a
     assert not review_complete(current)
 
 
+def test_failed_repair_does_not_publish_a_selection_or_partially_changed_slide(monkeypatch):
+    previous, iid = rejected_checkpoint()
+    current = previous.model_copy(deep=True)
+    from adaptive_document_agent.validation.presentation_plan_validator import PresentationPlanValidator
+
+    def reject(*args, **kwargs):
+        raise ValueError('Invalid revised slide')
+
+    monkeypatch.setattr(PresentationPlanValidator, 'validate', reject)
+    text = retained.selected_record(previous)['selection']['decisions'][0]['page']['message']
+    mock = gateway([dict(edits={iid: dict(message=[dict(before=text,
+        after='The source reports revenue with its period labels.')])})])
+    with pytest.raises(ValueError, match='Invalid revised slide'):
+        repair_retained_source_copy(mock, current, previous)
+    assert current.presentation_plan == previous.presentation_plan
+    assert retained.selected_record(current) == retained.selected_record(previous)
+
+
+@pytest.mark.parametrize('fault', [None, 'wrong_page', 'missing_second_note', 'omitted_finding'])
+def test_checkpoint_disclosures_are_all_or_nothing_and_need_a_new_verdict(fault):
+    from adaptive_document_agent.agent.retained_analysis_review import RetainedAnalysisReview
+    from adaptive_document_agent.agent.retained_source_retry import restore_reviewed_copy
+    result, _, selection = fixture()
+    first = 'The source specifies the timing of the service delivery.'
+    second = 'It also explains why the new contract costs more.'
+    result.document.pages[0].text += '\n\n' + first + ' ' + second
+    retained.select_retained_analysis(gateway([selection.model_dump(),
+        dict(accepted=True, reason='Synthetic selection.')]), result)
+    result.presentation_plan = retained.compile_retained_analysis(result)
+    record = next(w for w in reversed(result.validation_warnings) if w.code == retained.SELECTION_CODE)
+    record.message = json.dumps({**json.loads(record.message), 'chart_interpretation': True})
+    slide = next(s for s in result.presentation_plan.slides if s.slide_type == 'analysis')
+    verdict = RetainedAnalysisReview(omissions_accepted=fault != 'omitted_finding',
+        omission_reason='Scope review.', verdicts=[dict(slide_id=slide.id, accepted=False,
+            reason='Add both supporting sentences.',
+            source_note=dict(page=237 if fault == 'wrong_page' else 234, sentence=first),
+            additional_source_notes=[dict(page=234, sentence='Missing original sentence.'
+                if fault == 'missing_second_note' else second)])])
+    before = result.model_copy(deep=True)
+    assert restore_reviewed_copy(result, verdict) is (fault is None)
+    if fault:
+        assert result == before
+    else:
+        updated = next(s for s in result.presentation_plan.slides if s.id == slide.id)
+        assert all(text in ' '.join(updated.bullets) for text in (first, second))
+        assert not review_complete(result)
+
+
 def test_local_source_fix_cannot_introduce_ineligible_companion_rows(monkeypatch):
     from adaptive_document_agent.agent import retained_page_revision
     previous, iid = rejected_checkpoint()

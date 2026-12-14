@@ -470,7 +470,8 @@ class PresentationPlanValidator:
                 from .claim_validator import ClaimValidator
                 from .presentation_direction_evidence import validate_displayed_claims
                 errors.extend(issue.message for issue in validate_displayed_claims(
-                    ClaimValidator(), slide, selected_observations, plan, chart_by_id, result=result)
+                    ClaimValidator(), slide, selected_observations, plan, chart_by_id, result=result,
+                    checked_context=authored_context)
                               if issue.code == "non_monotonic_claim" or slide.calculation_ids)
 
         summaries = [slide for slide in plan.slides if slide.slide_type == "executive_summary"]

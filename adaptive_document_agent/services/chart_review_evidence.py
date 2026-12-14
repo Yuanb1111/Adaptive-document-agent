@@ -18,11 +18,15 @@ def chart_scale_evidence(chart, observations):
     record['native_ppt_scale'] = dict(
         divisor=divisor, visible_unit=_unit_label(values, scale),
         value_axis_title=None, unit_location='Unit caption in the PowerPoint chart panel',
-        measure_heading=_presentation_chart_title(chart.title,values),
+        measure_heading=_presentation_chart_title(chart,values),
         series_names=list(dict.fromkeys(name for _,name,_ in _series_rows(chart,values))),
         values=[dict(observation_id=o.id, value=float(o.value) / divisor) for o in values],
         status='renderer inputs; final exported geometry and labels require export validation',
     )
+    if chart.bound_closing_dates:
+        record['native_ppt_scale']['displayed_categories'] = [
+            label for label, _, _ in _series_rows(chart, values)]
+        record['native_ppt_scale']['period_basis'] = 'Closing balances as of the displayed dates. FY keys identify the original table columns.'
     record['web_chart_values'] = 'normalized_value, not raw_value; ChartPlan axis titles describe these base units'
     record['web_chart_axis_titles'] = dict(x=chart.x_axis_title, y=chart.y_axis_title)
     return record

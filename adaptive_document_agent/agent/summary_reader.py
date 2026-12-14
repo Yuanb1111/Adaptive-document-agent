@@ -181,7 +181,8 @@ def _read_batch_impl(gateway, result, blocks, cancelled: Event) -> ReadOutcome:
                     'fact to another owner, omit qualifications or return top-level facts.')]
                 continue
             record['response'] = response.model_dump(mode='json')
-            parts, unknown = bind_reading(response, blocks, result, record, literal_fallback=bool(attempt))
+            parts, unknown = bind_reading(response, blocks, result, record,
+                                          literal_fallback=bool(attempt), full_reread=bool(attempt))
             parts = reconcile_layout(parts, blocks, record)
             probe = SummaryReview(document_id=result.document.document_id, document_sha256=result.document.sha256,
                 source_pages=sorted({b.page for b in blocks}), source_blocks=blocks, parts=parts)

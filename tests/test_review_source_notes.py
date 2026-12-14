@@ -32,6 +32,42 @@ def test_cited_table_note_preserves_measurement_and_original_period():
         render_source_note(note,result,{1})
 
 
+@pytest.mark.parametrize('fault', [None, 'category', 'header', 'column', 'period', 'unit', 'raw', 'value', 'year'])
+def test_percentage_cell_needs_its_row_column_units_and_own_year(fault):
+    result, note = note_data()
+    page = result.document.pages[0]
+    table, obs = page.tables[0], result.observations[0]
+    category = note.cells[0].row_label
+    obs.dimensions = {'category': category}
+    obs.category_dimensions = {'category': category}
+    obs.metric_original = 'Share of total'
+    obs.evidence[0].row_label, obs.evidence[0].column_label = category, obs.metric_original
+    obs.unit, obs.unit_family, obs.raw_unit = 'percent', 'percentage', '%'
+    obs.value, obs.unit_scale, obs.currency = 12.0, 1, None
+    obs.period, obs.period_type, obs.period_basis = 'FY2024', 'fiscal_year', 'FY'
+    note.cells[0].period = '2024'
+    table.headers = ['label', obs.metric_original]
+    table.column_periods[1] = obs.period
+    table.column_types = ['label', 'percentage']
+    table.column_scales[1], table.column_currencies[1] = 1, None
+    table.raw_header_lines = ['2024', 'Share of total (%)']
+    page.text = note.sentence + '\n\n2024\nShare of total (%)\nOver one year 12'
+    if fault == 'category': obs.category_dimensions['category'] = 'Other'
+    if fault == 'header': table.headers[1] = 'Other'
+    if fault == 'column': obs.evidence[0].column_label = 'Other'
+    if fault == 'period': table.column_periods[1] = '6M2024'
+    if fault == 'unit': table.column_types[1] = 'amount'
+    if fault == 'raw': table.rows[0].cells[1] = '12.5'
+    if fault == 'value': obs.value = 0.12
+    if fault == 'year': table.raw_header_lines[0] = '2023'
+    if fault:
+        with pytest.raises(ValueError):
+            render_source_note(note, result, {2})
+    else:
+        text, ids = render_source_note(note, result, {2})
+        assert 'Over one year — Share of total (FY2024): 12%.' in text and ids == {'a'}
+
+
 @pytest.mark.parametrize('change', ['foreign_sentence','clipped_qualifier','wrong_column','changed_scale',
                                    'changed_currency','changed_cell','ambiguous_table','ambiguous_row','other_subject'])
 def test_source_note_requires_one_exact_source_binding(change):
@@ -91,6 +127,54 @@ def test_replacement_targets_one_whole_reader_sentence():
         with_source_notes([target,target],set(),[note],result,[],result.observations)
     with pytest.raises(ValueError):
         with_source_notes(['Management said that '+target],set(),[note],result,[],result.observations)
+
+
+def test_reviewer_replays_replacement_on_reader_copy_and_sends_only_the_disclosures():
+    from adaptive_document_agent.agent.reported_source_context import QualifiedSourceCopy
+    from adaptive_document_agent.agent.retained_analysis import selection_context
+    from adaptive_document_agent.agent.retained_page_sources import planned_source_citations
+    from tests.test_retained_source_citations import fixture
+
+    result, _, selection = fixture()
+    first = 'Management attributed the change to delivery timing.'
+    second = 'The discussion concerns domestic sales only.'
+    result.document.pages[0].text += '\n\n' + first + ' ' + second
+    decision = selection.decisions[0]
+    decision.page.source_context = [QualifiedSourceCopy(
+        scope='FY2024', description='describes the sales mix. It attributes the change to timing.',
+        quote=dict(page=234, text=first))]
+    context = selection_context(result, source_authoring=True)
+    notes = [dict(page=234, sentence=first, replaces='It attributes the change to timing.'),
+             dict(page=234, sentence=second)]
+    context['selection_record'] = dict(review_source_notes={decision.insight_id: notes})
+    original = deepcopy(selection)
+    citation, = planned_source_citations(selection, context, result)
+    assert citation['reviewed_source_notes'] == [f'The source states, “{s}”' for s in (first,second)]
+    assert citation['source_pages'] == [234] and selection == original
+    notes[0]['replaces'] = 'It attributes the change to volume.'
+    with pytest.raises(ValueError, match='complete displayed sentence'):
+        planned_source_citations(selection, context, result)
+
+
+def test_rewritten_paragraph_keeps_previously_verified_disclosure_and_source_cells():
+    from adaptive_document_agent.agent.review_source_notes import revised_source_notes
+    result, note = note_data()
+    target = 'The filing reported a decline.'
+    note.replaces = target
+    original = [note.model_dump()]
+    assert revised_source_notes(original, [target]) == original
+    new = ['The filing describes a change in payment terms.']
+    revised = revised_source_notes(original, new)
+    assert 'replaces' not in revised[0] and original[0]['replaces'] == target
+    rows = []
+    parts, ids = with_source_notes(new, set(), revised, result, [], result.observations, bullet_rows=rows)
+    assert parts[0] == new[0] and note.sentence in parts[1] and ids == {'a'} and rows == [[], ['a']]
+    with pytest.raises(ValueError, match='outside this finding'):
+        with_source_notes(new, set(), revised, result, [], [])
+    for ambiguous in ([target, target], ['They wrote '+target], [target.lower()], [target[:-1]+'!']):
+        with pytest.raises(ValueError, match='complete displayed sentence'):
+            with_source_notes(ambiguous, set(), revised_source_notes(original, ambiguous),
+                              result, [], result.observations)
 
 
 def test_nested_publisher_attribution_preserves_the_authored_subject():

@@ -9,7 +9,8 @@ from .summary_literal_evidence import (
 )
 
 
-def bind_reading(response, blocks, result, record, *, literal_fallback=False, repair_owned_ranges=False):
+def bind_reading(response, blocks, result, record, *, literal_fallback=False, repair_owned_ranges=False,
+                 full_reread=False):
     if literal_fallback:
         from .summary_span_ownership import reconcile_contained_spans, quarantine_empty_terminal_layout
         response = reconcile_contained_spans(response, blocks, record)
@@ -26,7 +27,9 @@ def bind_reading(response, blocks, result, record, *, literal_fallback=False, re
             part = quarantine_annotation(part, block, record)
         lines = block.text.splitlines(keepends=True)
         source = ''.join(lines[part.start_line-1:part.end_line])
-        if repair_owned_ranges:
+        # A full reread can mislabel the printed footer just as a targeted
+        # repair can. Require the same literal page-end and line proof in both.
+        if full_reread or repair_owned_ranges:
             part = preserve_terminal_page_marker(part, block, lines, source, result, record)
         facts = []
         retain_full_passage = False

@@ -9,10 +9,67 @@ from adaptive_document_agent.services.llm import LLMSettings,ProviderName,MockLL
 from scripts import run_live_checkpoint as live
 
 
+def test_process_provider_switch_cannot_relabel_file_key_or_destination(tmp_path, monkeypatch):
+    config = tmp_path / '.env'
+    for name in ('LLM_API_KEY', 'LLM_BASE_URL', 'OPENAI_API_KEY', 'OPENAI_BASE_URL'):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv('LLM_PROVIDER', 'openai')
+    foreign = 'LLM_PROVIDER=deepseek\nLLM_BASE_URL=https://api.deepseek.com\nLLM_API_KEY=foreign\n'
+    config.write_text(foreign, encoding='utf8')
+    with pytest.raises(ValueError, match='No credential'):
+        live.settings_for(config, 'openai', 'gpt-6-luna')
+    config.write_text(foreign + 'OPENAI_API_KEY=direct-only\n', encoding='utf8')
+    settings = live.settings_for(config, 'openai', 'gpt-6-luna')
+    assert settings.base_url is None and settings.api_key.get_secret_value() == 'direct-only'
+
+
+@pytest.mark.parametrize('name', ['LLM_BASE_URL', 'OPENAI_BASE_URL'])
+@pytest.mark.parametrize('url', ['https://api.deepseek.com', 'https://api.openai.com.invalid/v1',
+                                 'https://api.openai.com/v1/other', 'http://api.openai.com/v1'])
+def test_openai_live_rejects_other_destinations_before_client_creation(tmp_path, monkeypatch, name, url):
+    monkeypatch.setenv('LLM_PROVIDER', 'openai')
+    monkeypatch.setenv('OPENAI_API_KEY', 'direct-only')
+    monkeypatch.delenv('OPENAI_BASE_URL', raising=False)
+    monkeypatch.setenv(name, url)
+    with pytest.raises(ValueError, match='direct OpenAI endpoint'):
+        live.settings_for(tmp_path / 'unused', 'openai', 'gpt-6-luna')
+
+
 def test_strict_cold_requires_fresh_and_forbids_checkpoint():
     for fresh, checkpoint in [(True, Path('forbidden')), (False, None)]:
         with pytest.raises(ValueError, match='--fresh'):
             live.run(SimpleNamespace(strict_cold=True, fresh=fresh, checkpoint=checkpoint, provider='openai'))
+
+
+def test_transport_diagnostics_exclude_provider_exception_and_raw_body(tmp_path, monkeypatch):
+    from adaptive_document_agent.agent.orchestrator import DocumentOrchestrator
+    from adaptive_document_agent.services.llm.exceptions import LLMTransportError
+
+    pdf = tmp_path / 'source.pdf'
+    pdf.write_bytes(b'%PDF synthetic')
+    args = SimpleNamespace(fresh=True, checkpoint=None, pdf=pdf, env=tmp_path/'unused',
+        provider='openai', model='gpt-6-luna', output=tmp_path/'run', analysis_timeout_seconds=900,
+        skip_probe=True, export_pptx=False)
+    client = MockLLMClient()
+    secret = 'dummy-transport-secret'
+
+    def reject(*args, **kwargs):
+        provider_error = RuntimeError(secret)
+        provider_error.response = SimpleNamespace(text=secret)
+        raise LLMTransportError('Transport unavailable', attempts=[
+            dict(status='failed', http_status=401, detail=secret)]) from provider_error
+
+    def analyse(self, *args, **kwargs):
+        return self.gateway.generate_structured([], DocumentProfile, stage='discovery')
+
+    monkeypatch.setattr(live, 'settings_for', lambda *a: LLMSettings(provider='openai', model=args.model))
+    monkeypatch.setattr(live, 'create_llm_client', lambda *a: client)
+    monkeypatch.setattr(client, 'generate_structured', reject)
+    monkeypatch.setattr(DocumentOrchestrator, 'analyse_pdf', analyse)
+    assert live.run(args)['failed_http_status'] == 401
+    diagnostic, = args.output.glob('structured-error-*.json')
+    assert '401' in diagnostic.read_text(encoding='utf8')
+    assert all(secret not in f.read_text(encoding='utf8') for f in args.output.glob('*.json'))
 
 
 def test_cold_rejected_request_stops_without_retry_or_cache_suggestion(tmp_path, monkeypatch):
@@ -42,6 +99,7 @@ def test_cold_rejected_request_stops_without_retry_or_cache_suggestion(tmp_path,
 
 @pytest.mark.parametrize('cached,retry', [(None, False), (1024, False), (0, False), (0, True)])
 def test_strict_cold_isolates_each_request_and_checks_reported_usage(tmp_path, monkeypatch, cached, retry):
+    monkeypatch.delenv('ANALYSIS_TIMEOUT_SECONDS', raising=False)
     import sys
     from contextlib import nullcontext
     from adaptive_document_agent.agent.orchestrator import DocumentOrchestrator
@@ -49,7 +107,7 @@ def test_strict_cold_isolates_each_request_and_checks_reported_usage(tmp_path, m
     pdf = tmp_path / 'source.pdf'
     pdf.write_bytes(b'%PDF synthetic')
     args = SimpleNamespace(strict_cold=True, fresh=True, checkpoint=None, pdf=pdf, env=Path('unused'),
-        provider='openai', model='gpt-6-luna', output=tmp_path/'run', analysis_timeout_seconds=900,
+        provider='openai', model='gpt-6-luna', output=tmp_path/'run', analysis_timeout_seconds=None,
         skip_probe=False, export_pptx=False)
     settings = LLMSettings(provider=ProviderName.OPENAI, model=args.model, api_key='test-only')
     monkeypatch.setattr(live, 'settings_for', lambda *a: settings)
@@ -80,6 +138,7 @@ def test_strict_cold_isolates_each_request_and_checks_reported_usage(tmp_path, m
     monkeypatch.setattr(DocumentOrchestrator, 'analyse_pdf', analyse)
     monkeypatch.setattr(live, 'is_complete', lambda result: True)
     outcome = live.run(args)
+    assert outcome['limit_seconds'] == 1800
     assert outcome['complete'] is (cached == 0)
     assert outcome['provider_cached_input_tokens'] == (cached or 0)
     assert outcome['missing_cache_metrics'] == int(cached is None)
