@@ -13,11 +13,14 @@ from .exports import render_report_downloads
 def render(st, result: PipelineResult, raw_pdf: bytes, progress) -> None:
     """Render all deliverables before the long result tabs."""
     st.subheader("Your presentation")
-    st.caption("Download PowerPoint here, then explore the analysis and supporting evidence below.")
+    st.caption("Up to 20 slides including the cover and closing. See the slide notes and analysis JSON for source evidence.")
 
     from adaptive_document_agent.services.presentation_editorial import review_presentation
 
     editorial = review_presentation(result.presentation_plan, result)
+    standard = any(item.code == 'standard_presentation_retained' for item in result.validation_warnings)
+    if standard:
+        st.info("Using the previously reviewed presentation. The optional revision did not pass its checks.")
     degraded = any(item.code in {"presentation_degraded", "presentation_legacy"} for item in editorial)
     legacy = result.presentation_plan is None
     stopped = any(item.code in {'editorial_stages_skipped', 'company_introduction_unavailable'}
@@ -156,6 +159,9 @@ def render(st, result: PipelineResult, raw_pdf: bytes, progress) -> None:
         # snapshot is used by the separate QA download, without changing the
         # analysis result or the inputs used by the native build cache.
         qa = export_diagnostics(result, qa_error, visual_report, preflight_report)
+        if raw_pdf and raw_pdf.startswith(b'%PDF-') and not artwork_error:
+            from .source_reading import render_source_copy
+            render_source_copy(st, raw_pdf, result.document.safe_filename)
     with st.expander("Other formats · Markdown, PDF, CSV & JSON", expanded=False):
         st.caption("Read the report separately or work with the extracted data and source evidence.")
         render_report_downloads(

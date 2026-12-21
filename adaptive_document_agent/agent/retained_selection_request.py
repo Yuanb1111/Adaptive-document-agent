@@ -13,6 +13,8 @@ def selection_request(gateway, messages, schema, result, attempt, *, max_tokens=
         return complete_budget_output(gateway, messages, schema, output,
             audit_key='attempts', token_limits=(max_tokens, capacity_tokens or max_tokens * 2))
     except LLMStructuredOutputError as exc:
+        if getattr(getattr(gateway, 'settings', None), 'stop_on_first_error', False):
+            raise
         diagnostic = dict(attempt=attempt + 1, error=str(exc),
                           validation_detail=str(exc.__cause__ or exc),
                           raw_response=exc.response.text)

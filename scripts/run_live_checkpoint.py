@@ -26,7 +26,7 @@ from adaptive_document_agent.services.llm.usage import attempt_metadata
 from adaptive_document_agent.services.pipeline_completion import is_complete
 
 
-def export_verified(result, source_pdf, args):
+def export_verified(result, source_pdf, args, *, diagnostic=False):
     """Use the application's real export gates and retain renderings for review."""
     from adaptive_document_agent.services.export import export_pptx_with_report
     from adaptive_document_agent.services.presentation_rendering import ArtifactRenderer, configured_renderer
@@ -51,7 +51,7 @@ def export_verified(result, source_pdf, args):
 
     verified = export_pptx_with_report(result, source_pdf=source_pdf, renderer=CaptureRenderer(),
                                       progress=lambda message: print(message, flush=True))
-    target = args.output / 'analysis_presentation.pptx'
+    target = args.output / ('unreviewed-preview.pptx' if diagnostic else 'analysis_presentation.pptx')
     target.write_bytes(verified.payload)
     (args.output / 'pptx_qa.json').write_text(json.dumps(verified.report.to_dict(),
         ensure_ascii=False, indent=2), encoding='utf-8')
@@ -99,8 +99,54 @@ def settings_for(path: Path, provider: str, model: str) -> LLMSettings:
         presentation_strategy='retained_analysis')
 
 
+def verify_replay_request(replay, source_hash, checkpoint_hash, messages):
+    """Match the current request to the successful offline run before a paid review."""
+    from adaptive_document_agent.agent.decision_edition import review_request_digest
+    actual = review_request_digest(messages)
+    if (replay.get('mode') != 'offline_review' or replay.get('status') != 'passed'
+            or replay.get('qa') != 'passed' or replay.get('calls') != 0
+            or replay.get('publication_approved') is not False
+            or replay.get('source') != source_hash or replay.get('checksum') != checkpoint_hash
+            or replay.get('request_sha256') != actual):
+        raise ValueError('The review request does not match a successful offline replay.')
+    return actual
+
+
+def check_staged_request(operation, steps, preview, allow_repair):
+    sequence = ('DecisionAgenda', 'DecisionDraft', 'SemanticReview')
+    if (allow_repair is not False or len(steps) >= len(sequence)
+            or operation != sequence[len(steps)] or (operation == 'SemanticReview' and preview is None)):
+        raise ValueError('Staged execution allows one preflight, one draft and one previewed review only.')
+
+
 def run(args) -> dict:
     strict_cold = getattr(args, 'strict_cold', False)
+    decision_only = getattr(args, 'decision_only', False)
+    seed_path = getattr(args, 'decision_seed', None)
+    resume_path = getattr(args, 'decision_resume', None)
+    agenda_path = getattr(args, 'decision_agenda', None)
+    if agenda_path and (not decision_only or seed_path or resume_path):
+        raise ValueError('--decision-agenda requires --decision-only without a seed or compiled draft.')
+    repair_path = getattr(args,'decision_repair',None)
+    replay_path = getattr(args, 'decision_replay', None)
+    staged = getattr(args, 'decision_staged', False)
+    if staged and (not decision_only or not args.skip_probe or not args.export_pptx or
+                   any((seed_path, resume_path, agenda_path, repair_path, replay_path))):
+        raise ValueError('--decision-staged requires --decision-only --skip-probe --export-pptx and no prior draft.')
+    if replay_path and (not resume_path or repair_path or not args.skip_probe):
+        raise ValueError('--decision-replay requires --decision-resume and --skip-probe without a repair.')
+    replay = json.loads(replay_path.read_bytes()) if replay_path else None
+    if replay_path and not isinstance(replay, dict):
+        raise ValueError('Expected an offline replay record.')
+    if repair_path and not resume_path:
+        raise ValueError('--decision-repair requires a paired --decision-resume checkpoint.')
+    active_checkpoint = None
+    if resume_path and (not decision_only or seed_path):
+        raise ValueError('--decision-resume requires --decision-only without --decision-seed')
+    if seed_path and not decision_only:
+        raise ValueError('--decision-seed requires --decision-only')
+    if decision_only and args.fresh:
+        raise ValueError('--decision-only requires a completed checkpoint')
     if strict_cold and (not args.fresh or args.checkpoint is not None or args.provider != 'openai'):
         raise ValueError('--strict-cold requires --fresh with OpenAI and no checkpoint argument')
     source = None
@@ -113,6 +159,8 @@ def run(args) -> dict:
     if source is not None and source_hash != source.document.sha256:
         raise ValueError('Original PDF does not match the saved checkpoint')
     settings = settings_for(args.env, args.provider, args.model)
+    if decision_only:
+        settings = settings.model_copy(update={'stop_on_first_error': True})
     overrides = {key: getattr(args, argument) for key, argument in (
         ('discovery_workers', 'workers'), ('brief_initial_findings', 'brief_findings'),
         ('openai_fast_mode', 'openai_fast_mode'), ('timeout_seconds', 'request_timeout_seconds'))
@@ -123,12 +171,27 @@ def run(args) -> dict:
     args.output.mkdir(parents=True, exist_ok=False)
 
     class DiagnosticGateway(LLMGateway):
+        def record_validation_failure(self, record):
+            super().record_validation_failure(record)
+            with (args.output / 'validation_failures.jsonl').open('a', encoding='utf-8') as stream:
+                print(json.dumps(record, ensure_ascii=False, default=str), file=stream)
+
         def _record(self, response, **kwargs):
             super()._record(response, **kwargs)
             if strict_cold and (response.usage is None or response.usage.cached_input_tokens != 0):
                 raise RuntimeError('Strict cold start requires a confirmed zero cached input token count.')
 
         def generate_structured(self, messages, response_model, **kwargs):
+            if staged:
+                steps = summary.setdefault('decision_steps', [])
+                check_staged_request(response_model.__name__, steps, replay, kwargs.get('allow_repair'))
+                steps.append(response_model.__name__)
+            if replay is not None:
+                if response_model.__name__ != 'SemanticReview' or 'review_request_sha256' in summary:
+                    raise ValueError('The offline replay permits one independent review only.')
+                summary['review_request_sha256'] = verify_replay_request(
+                    replay, source_hash, active_checkpoint, messages)
+                save_summary()
             try:
                 value = super().generate_structured(messages, response_model, **kwargs)
             except Exception as exc:
@@ -151,6 +214,14 @@ def run(args) -> dict:
                 raise
             finally:
                 save_summary()
+            if response_model.__name__ in {'DecisionFocus','DisclosureFocus','DecisionAgenda','DecisionDraft',
+                                           'FittedCopy','DecisionReview','SemanticReview','ScopedRepair'}:
+                record = dict(operation=response_model.__name__, source_sha256=source_hash,
+                              proposal=value.model_dump(mode='json'))
+                if response_model.__name__=='SemanticReview' and active_checkpoint:
+                    record['parent']=active_checkpoint
+                (args.output / f'{len(self.usage):03}-{response_model.__name__}.json').write_text(
+                    json.dumps(record, ensure_ascii=False, indent=2), encoding='utf-8')
             if response_model.__name__ in {'RetainedPageRevisions','PriorityPagePatch'}:
                 prefix='copy-revisions' if response_model.__name__=='RetainedPageRevisions' else 'priority-patch'
                 (args.output / f'{prefix}-{len(self.usage):03}-{uuid4().hex[:8]}.json').write_text(
@@ -168,7 +239,7 @@ def run(args) -> dict:
         request_cache_enabled=False, strict_cold=strict_cold, request_timeout_seconds=settings.timeout_seconds,
         cloud_request_limit=gateway.discovery_workers,
         initial_brief_capacity=settings.brief_initial_findings,
-        mode='live_fresh_pdf' if args.fresh else 'live_reporting_resume',
+        mode='live_decision_edition' if decision_only else 'live_fresh_pdf' if args.fresh else 'live_reporting_resume',
         limit_seconds=gateway.run_deadline.limit_seconds,
         limit_includes_pptx_qa=bool(args.export_pptx),
         status='running', complete=False)
@@ -199,8 +270,43 @@ def run(args) -> dict:
         progress('Analysing the original PDF from ingestion' if args.fresh
                  else 'Resuming the saved reporting checkpoint')
         from adaptive_document_agent.agent.orchestrator import DocumentOrchestrator
-        result = DocumentOrchestrator(gateway).analyse_pdf(raw_pdf,
-            resume=None if args.fresh else source, progress=progress)
+        if decision_only:
+            from adaptive_document_agent.agent.decision_edition import prepare_decision_edition
+            if source.decision_edition:
+                raise ValueError('Checkpoint already has a decision edition. Use the original analysis.')
+            result = source.model_copy(deep=True)
+            from adaptive_document_agent.agent.decision_checkpoint import read_candidate, rejection_feedback
+            candidate = read_candidate(seed_path, result) if seed_path else None
+            feedback = rejection_feedback(seed_path, result) if seed_path else None
+            summary['decision_seed_reused'] = candidate is not None
+            summary['prior_critique_supplied'] = feedback is not None
+            resume = json.loads(resume_path.read_bytes()) if resume_path else None
+            agenda = json.loads(agenda_path.read_bytes()) if agenda_path else None
+            if agenda is not None:
+                summary.update(decision_agenda_resumed=True,agenda_checksum=agenda['checksum'],
+                               decision_agenda=str(agenda_path))
+            summary['decision_review_resumed'] = resume is not None
+            def save_checkpoint(value):
+                nonlocal active_checkpoint, replay
+                active_checkpoint = value['checksum']
+                (args.output / 'compiled.json').write_text(
+                    json.dumps(value, ensure_ascii=False, indent=2), encoding='utf-8')
+                if staged:
+                    from scripts.replay_decisions import preview_for_review
+                    progress('Checking the compiled draft offline before independent review')
+                    replay = preview_for_review(source, raw_pdf, args)
+            if resume is not None:
+                if repair_path:
+                    from adaptive_document_agent.agent.decision_disclosures import repair_major_findings
+                    progress('Revising the cited major and minor findings together')
+                    resume = repair_major_findings(gateway,result,resume,json.loads(repair_path.read_bytes()))
+                save_checkpoint(resume)
+            prepare_decision_edition(gateway, result, progress=progress, required=True,
+                                     candidate=candidate, feedback=feedback, resume=resume,
+                                     save_checkpoint=save_checkpoint,agenda=agenda)
+        else:
+            result = DocumentOrchestrator(gateway).analyse_pdf(raw_pdf,
+                resume=None if args.fresh else source, progress=progress)
         if strict_cold and (not gateway.usage or any(u.get('cached_input_tokens') != 0 for u in gateway.usage)):
             raise RuntimeError('Unverified or cached input in strict cold start.')
         ready = is_complete(result)
@@ -242,6 +348,20 @@ def run(args) -> dict:
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--checkpoint', type=Path)
+    parser.add_argument('--decision-resume', type=Path,
+                        help='Revalidate an immutable compiled checkpoint and request only independent review.')
+    parser.add_argument('--decision-replay', type=Path,
+                        help='Match one review to the offline replay.json, including its prompt and schema.')
+    parser.add_argument('--decision-repair', type=Path,
+                        help='Request one bounded correction of all cited major and minor findings before review.')
+    parser.add_argument('--decision-seed', type=Path,
+                        help='Reuse evidence from a prior DecisionDraft for replanning with the same PDF.')
+    parser.add_argument('--decision-agenda',type=Path,
+                        help='Verify a saved preflight and resume with drafting, without repeating preflight.')
+    parser.add_argument('--decision-only', action='store_true',
+                        help='Use a completed analysis for one new reviewed edition. Stop at the first error.')
+    parser.add_argument('--decision-staged', action='store_true',
+                        help='Allow one preflight and draft, then require offline PPTX QA before one review.')
     parser.add_argument('--pdf', type=Path, required=True)
     parser.add_argument('--env', type=Path, required=True)
     parser.add_argument('--provider', required=True)

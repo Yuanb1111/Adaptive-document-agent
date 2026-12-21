@@ -115,7 +115,7 @@ def test_truncated_source_read_uses_remaining_semantic_attempt_with_complete_sou
             reads.append((messages, options['max_tokens']))
             response.usage.finish_reason = 'length' if len(reads) == 1 else second_finish
             if len(reads) == 1:
-                response.usage.output_tokens = response.usage.reasoning_tokens = 2048
+                response.usage.output_tokens = response.usage.reasoning_tokens = options['max_tokens']
         return response
 
     monkeypatch.setattr(gw.client, 'generate_text', generate_with_usage)
@@ -124,9 +124,11 @@ def test_truncated_source_read_uses_remaining_semantic_attempt_with_complete_sou
     assert check.status == expected_status
     assert ledger.calls_used == len(gw.client.calls) == 3
     assert ledger.max_calls == 7 and ledger.max_supplementary_pages == 6
-    assert [limit for _, limit in reads] == [2048, 8192]
+    first, second = [limit for _, limit in reads]
+    assert 0 < first < second <= 32768
+    assert [entry['max_output_tokens'] for entry in check.attempts] == [first, second]
     assert reads[0][0] == reads[1][0]
-    assert ledger.max_output_tokens_per_call == 8192
+    assert ledger.max_output_tokens_per_call == second
     assert check.attempts[0]['raw_response'] == ''
     assert check.attempts[0]['status'] == 'truncated'
     assert all('format_repair' not in entry for entry in check.attempts)

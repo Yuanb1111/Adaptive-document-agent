@@ -10,4 +10,5 @@ class ModelCapabilities(BaseModel):
     vision: bool = False
     reasoning: bool = False
     max_context_tokens: int | None = None
+    max_output_tokens: int | None = None
 

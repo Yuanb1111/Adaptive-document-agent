@@ -2,7 +2,10 @@
 from collections import Counter
 
 from adaptive_document_agent.models.summary import SummaryFact, SummaryPart
+from adaptive_document_agent.services.summary_reference import reader_identified_reference, standalone_reference
+from adaptive_document_agent.services.summary_ranges import locate_range
 from adaptive_document_agent.services.summary_validation import fact_errors
+from adaptive_document_agent.services.summary_value_binding import compile_values
 from adaptive_document_agent.utils.ids import stable_id
 from .summary_literal_evidence import (
     literal_facts, preserve_terminal_page_marker, quarantine_annotation, terminal_layout_endpoint,
@@ -27,6 +30,18 @@ def bind_reading(response, blocks, result, record, *, literal_fallback=False, re
             part = quarantine_annotation(part, block, record)
         lines = block.text.splitlines(keepends=True)
         source = ''.join(lines[part.start_line-1:part.end_line])
+        owned = 1 <= part.start_line <= part.end_line <= len(lines)
+        # A bridge remains substantive for downstream editorial coverage. A
+        # source-proved pointer retains its line ownership without a slide fact.
+        bridge = part.role == 'transition'
+        pointer = (owned and not part.facts and reader_identified_reference(part)
+                   and standalone_reference(source))
+        if bridge or pointer:
+            role = 'content' if bridge else 'reference'
+            record.setdefault('source_roles', []).append(dict(
+                block_id=block.id, page=block.page, start_line=part.start_line, end_line=part.end_line,
+                original_role=part.role, role=role))
+            part = part.model_copy(update={'role': role})
         # A full reread can mislabel the printed footer just as a targeted
         # repair can. Require the same literal page-end and line proof in both.
         if full_reread or repair_owned_ranges:
@@ -51,7 +66,8 @@ def bind_reading(response, blocks, result, record, *, literal_fallback=False, re
                 errors.append('Summary fact source span is outside its assigned part')
                 continue
             try:
-                quote = ''.join(lines[fact.quote_start_line-1:fact.quote_end_line]).strip()
+                quote = (locate_range(source, fact.evidence).text if fact.evidence is not None
+                         else ''.join(lines[fact.quote_start_line-1:fact.quote_end_line]).strip())
                 if literal_fallback and part.role == 'content' and 0 < len(quote) < 8:
                     # Quarantine the claim. Keep the complete owned passage,
                     # even when the passage itself is only a short source label.
@@ -71,7 +87,20 @@ def bind_reading(response, blocks, result, record, *, literal_fallback=False, re
                 bound = SummaryFact(label=fact.label, text=fact.text,
                     source_quote=quote,
                     source_pages=[block.page])
-                failures = fact_errors(bound, result, source, block.page, literal_reading=True)
+                failures = []
+                if fact.evidence is not None or fact.value_links or fact.text != quote:
+                    try:
+                        bound = compile_values(bound, result, source, block_id=block.id, page=block.page,
+                            first=part.start_line, start=fact.quote_start_line, end=fact.quote_end_line,
+                            links=fact.value_links, evidence=fact.evidence)
+                        if bound.value_evidence and not fact.value_links and 'value_links' in fact.model_fields_set:
+                            raise ValueError('Measured text cannot declare an empty value list')
+                    except ValueError as exc:
+                        failures.append(str(exc))
+                        if not literal_fallback:
+                            errors.extend(failures)
+                if literal_fallback:
+                    failures.extend(fact_errors(bound, result, source, block.page, literal_reading=True))
                 if failures and literal_fallback:
                     # This is internal evidence capture, never published slide copy.
                     record.setdefault('literal_extracts', []).append({
@@ -90,16 +119,18 @@ def bind_reading(response, blocks, result, record, *, literal_fallback=False, re
             # A rejected paraphrase can have omitted a header or qualification.
             # Give the editor the whole owned passage, not only the narrow quote.
             facts = literal_facts(source, block.page)
-        if (literal_fallback and part.role == 'content' and not part.facts and not facts
-                and 1 <= part.start_line <= part.end_line <= len(lines) and len(source.strip()) >= 8):
+        if (owned and part.role == 'content' and not part.facts and not facts and source.strip()
+                and (bridge or (len(source.strip()) >= 8
+                                and (literal_fallback or 'facts' in part.model_fields_set)))):
             # The model has classified and assigned this passage, but cannot
             # safely paraphrase it (e.g. a table lead-in). Retain literal internal
             # evidence, not an invented claim. The editor must still author copy.
             facts = literal_facts(source, block.page)
-            record.setdefault('literal_passages', []).append({'block_id': block.id,
+            record.setdefault('literal_passages', []).append({'block_id': block.id, 'page': block.page,
                 'start_line': part.start_line, 'end_line': part.end_line,
                 'reason': 'Model-assigned content has no safe paraphrase; retained literal evidence for editing.'})
         parts.append(SummaryPart(**part.model_dump(exclude={'facts'}), facts=facts,
+            bound_fact_indices=tuple(i for i, f in enumerate(facts) if f.value_evidence),
             id=stable_id('summary_part', block.id, part.start_line, part.end_line),
             source_page=block.page, source_text=source))
     return parts, errors

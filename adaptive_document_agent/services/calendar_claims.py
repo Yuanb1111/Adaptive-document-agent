@@ -32,6 +32,21 @@ _DATES = re.compile(
     r'|(?P<cn_month>1[0-2]|[1-9])\s*月\s*(?P<cn_day>3[01]|[12]\d|[1-9])\s*日')
 
 
+_CHINESE_DATE = re.compile(r'(?<![\d.])((?:19|20)\d{2})年(\d{1,2})月(\d{1,2})日(?!\d)')
+
+
+def _chinese_day(match):
+    try:
+        return date(*map(int, match.groups())).isoformat()
+    except ValueError:
+        return None
+
+
+def normalized_chinese_dates(text):
+    """Canonical dates for comparison only. Preserve invalid dates for rejection."""
+    return _CHINESE_DATE.sub(lambda m: _chinese_day(m) or m[0], text)
+
+
 def literal_calendar_dates(text: str) -> set[str]:
     """Extract complete literal calendar coordinates, without expanding period labels."""
     dates = set()
@@ -124,6 +139,14 @@ def bound_period_dates(text, periods, *, mask=False):
     for period in tuple(owners):
         if _DATED_PERIOD.fullmatch(period or '') or _COORDINATED_PERIOD.fullmatch(period or ''):
             owners.update(literal_calendar_dates(period))
+        if (m := _CHINESE_DATE.fullmatch(period or '')) and (day := _chinese_day(m)):
+            owners.add(day)
+    # The rendered Chinese label stays intact. In a numeric check all three
+    # coordinates must belong to one complete period, including the year.
+    if mask and '年' in text:
+        if any((day := _chinese_day(m)) is None or day not in owners for m in _CHINESE_DATE.finditer(text)):
+            return None
+        text = _CHINESE_DATE.sub(' ', text)
     unmatched = False
     def spelled(match):
         nonlocal unmatched

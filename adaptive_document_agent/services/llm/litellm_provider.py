@@ -18,7 +18,7 @@ from .config import LLMSettings, ProviderName
 from .credentials import DEFAULT_ENDPOINTS, provider_endpoint
 from .exceptions import LLMConfigurationError, LLMTransportError, LLMStructuredOutputError
 from .model_catalog import openai_model_family, supports_openai_fast_mode
-from .structured import validate_structured_text
+from .structured import StrictStructuredOutput, validate_structured_text
 from .usage import LLMUsage
 from .usage_parser import get_field, usage_counters
 from .costs import estimate_cost
@@ -37,7 +37,6 @@ class LiteLLMProvider(LLMClient):
     _OPTIONAL_GENERATION_PARAMS = {
         "frequency_penalty",
         "logprobs",
-        "max_tokens",
         "presence_penalty",
         "reasoning_effort",
         "seed",
@@ -59,6 +58,13 @@ class LiteLLMProvider(LLMClient):
 
     def supports(self, capability: str) -> bool:
         return bool(getattr(self.capabilities, capability, False))
+
+    def supports_strict_schema(self, model: str) -> bool:
+        return (self.settings.provider == ProviderName.OPENAI
+                and self.capabilities.json_mode
+                and provider_endpoint(self.settings.provider, self.settings.base_url) == DEFAULT_ENDPOINTS[ProviderName.OPENAI]
+                and openai_model_family(model) in {"gpt-6-luna", "gpt-6.2-sol", "gpt-6.2-astra",
+                                                   "gpt-5", "gpt-5-mini", "gpt-4.1", "gpt-4.1-mini"})
 
     @contextmanager
     def request_context(self, *, stage: str):
@@ -166,6 +172,12 @@ class LiteLLMProvider(LLMClient):
                 event.update(status="failed", error_type=type(exc).__name__)
                 if (status:=self._failure_status(exc)) is not None:
                     event['http_status']=status
+                    if status == 400:
+                        from .usage import request_error_category
+                        if category := request_error_category(exc):
+                            event['request_error_category'] = category
+                if getattr(self.settings, 'stop_on_first_error', False):
+                    raise
                 rejected_params = self._rejected_optional_params(exc, request_kwargs)
                 if rejected_params and not compatibility_retry_used:
                     event["compatibility_downgrade"] = sorted(rejected_params)
@@ -303,7 +315,8 @@ class LiteLLMProvider(LLMClient):
         prefix = self._provider_route + "/"
         return model if model.startswith(prefix) else prefix + model
 
-    def generate_text(self, messages: list[dict[str, Any]], *, temperature: float = 0, max_tokens: int | None = None, model: str | None = None) -> LLMResponse:
+    def generate_text(self, messages: list[dict[str, Any]], *, temperature: float = 0, max_tokens: int | None = None,
+                      model: str | None = None, _strict_model: type[StrictStructuredOutput] | None = None) -> LLMResponse:
         started = time.perf_counter()
         started_at = datetime.now(timezone.utc).isoformat()
         attempt_log = []
@@ -311,7 +324,13 @@ class LiteLLMProvider(LLMClient):
         try:
             policy = self.request_policy(stage=_stage.get(), operation=_operation.get(), model=model or self.settings.model)
             options = policy.pop("options")
-            if (self.settings.provider == ProviderName.OPENAI and self.capabilities.json_mode
+            if _strict_model is not None:
+                if not self.supports_strict_schema(model or self.settings.model):
+                    raise LLMConfigurationError('Strict structured output is unavailable on this route.')
+                options['response_format'] = {'type': 'json_schema', 'json_schema': {
+                    'name': _strict_model.__name__, 'strict': True, 'schema': _strict_model.wire_schema()}}
+                policy['response_format'] = 'json_schema_strict'
+            elif (self.settings.provider == ProviderName.OPENAI and self.capabilities.json_mode
                     and _operation.get() != 'text'):
                 options['response_format'] = {'type': 'json_object'}
             output_limit = max_tokens if max_tokens is not None else policy.get('output_token_limit')
@@ -354,12 +373,15 @@ class LiteLLMProvider(LLMClient):
             _attempts.reset(token)
 
     def generate_structured(self, messages: list[dict[str, Any]], response_model: type[BaseModel], *, temperature: float = 0, model: str | None = None) -> tuple[BaseModel, LLMResponse]:
-        schema_instruction = {
-            "role": "system",
-            "content": "Return only valid JSON matching this schema: " + json.dumps(response_model.model_json_schema(), ensure_ascii=False, separators=(",", ":")),
-        }
         with self.operation_context(operation=response_model.__name__):
-            response = self.generate_text([schema_instruction, *messages], temperature=temperature, model=model)
+            if issubclass(response_model, StrictStructuredOutput):
+                response = self.generate_text(messages, temperature=temperature, model=model, _strict_model=response_model)
+            else:
+                schema_instruction = {
+                    "role": "system",
+                    "content": "Return only valid JSON matching this schema: " + json.dumps(response_model.model_json_schema(), ensure_ascii=False, separators=(",", ":")),
+                }
+                response = self.generate_text([schema_instruction, *messages], temperature=temperature, model=model)
         if response.usage and response.usage.finish_reason == "length":
             raise LLMStructuredOutputError("Structured response was truncated by the model output limit.", response=response)
         try:

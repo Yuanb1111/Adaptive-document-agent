@@ -139,8 +139,11 @@ def compact_input(review):
         # citable evidence. No new semantic claim is manufactured here.
         citable = []
         for full in literal_facts(part.source_text, part.source_page):
+            # A selective measurement can span the entire passage without
+            # claiming its siblings' values. Keep the literal citation distinct.
             index = next((i for i, f in enumerate(part.facts)
-                          if normalize_quote(f.source_quote) == normalize_quote(full.source_quote)
+                          if f.value_evidence is None
+                          and normalize_quote(f.source_quote) == normalize_quote(full.source_quote)
                           and f.source_pages == full.source_pages), None)
             if index is None:
                 index = len(part.facts)
@@ -205,7 +208,7 @@ def expand_compact(draft,catalog,review):
     audience_reasons = {d['part_id']: d['reason'] for d in review.audience_selection.get('decisions',[])}
     review.decisions = [SummaryPartDecision(part_id=p.id,decision='include' if p.id in used else 'omit',
         reason='Model includes this source part in its thematic summary.' if p.id in used else
-               audience_reasons.get(p.id, 'Reading classified this source part as standalone heading or layout.')) for p in review.parts]
+               audience_reasons.get(p.id, f'Retained as {p.role} in the complete source reading.')) for p in review.parts]
     return pages
 
 

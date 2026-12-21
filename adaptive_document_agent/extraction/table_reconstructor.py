@@ -235,6 +235,11 @@ class TableReconstructor:
             elif sub:
                 headers[c] = sub
 
+        if header_row_count is None and not record_period:
+            # Geometry-backed grids apply this after checking explicit spans.
+            # Conventional grids retain the same literal field distinctions.
+            from .source_axes import apply_fields
+            apply_fields(header_rows, data_rows, headers, periods, col_types, col_currs, col_scales)
         return headers, periods, data_rows, col_types, col_currs, col_scales
 
     def reconstruct(self, table: ExtractedTable) -> ExtractedTable:

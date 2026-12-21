@@ -77,10 +77,16 @@ def _explicit_nonparenthesized_quantities(text):
     return output
 
 
+_CALENDAR_YEAR = re.compile(
+    r'\b(?:in|during|since|through|between|from|as of|fiscal year|year ended)\s+'
+    r'(?P<year>(?:19|20)\d{2})(?![\d.,]\d|\d)', re.I)
+
+
 def restore_percentage_symbols(text: str, quotes: list[str], *, source_percentages=frozenset()) -> str:
     """Restore only an unambiguous, item-bound literal percentage unit."""
     units = {}
     years = set()
+    calendar_positions = {m.start('year') for m in _CALENDAR_YEAR.finditer(text)}
     for quote in quotes:
         for line in quote.splitlines():
             if re.fullmatch(r'\s*(?:(?:19|20)\d{2}\s*)+', line):
@@ -91,7 +97,7 @@ def restore_percentage_symbols(text: str, quotes: list[str], *, source_percentag
     def replace(match):
         value = PresentationPlanValidator._normalize_number(match['value'])
         if (not match['currency'] and not match['currency_suffix'] and not match['unit']
-                and value not in years
+                and value not in years and match.start('value') not in calendar_positions
                 and units.get(value)
                 and (units[value] <= {('', '%'), ('', 'percent')}
                      or value in source_percentages and units[value] <= {('', ''), ('', '%'), ('', 'percent')})
@@ -325,6 +331,9 @@ def validate_executive_brief(brief: ExecutiveBrief, result: PipelineResult, *,
         claim_text = literal_quantity_text(claim_text)
         errors.extend(f'{item.label}: {error}.' for error in representation_errors)
         errors.extend(f'{item.label}: {error}.' for error in table_context.basis_errors(claim_text))
+        from .brief_percentage_rows import percentage_row_errors
+        errors.extend(f'{item.label}: {error}.' for error in
+                      percentage_row_errors(claim_text, table_context.percentage_rows))
         # The deterministic table model supplies a unit that a body-cell quote
         # cannot repeat.  Add only the exact resolved values, not every number
         # from a percentage-bearing page.

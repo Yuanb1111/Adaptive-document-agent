@@ -57,6 +57,14 @@ def metric_label(observation: Observation) -> str:
     canonical_folded = canonical.casefold()
     if original_folded == canonical_folded:
         return canonical
+    # A row category with named peer columns has a literal measure axis.
+    # A semantic alias must not coalesce two fields within that same row.
+    if observation.category_dimensions and any(
+        e.column_label and (original_folded == e.column_label.casefold()
+                            or original_folded.endswith(": " + e.column_label.casefold()))
+        for e in observation.evidence
+    ):
+        return original
     qualifier_terms = (
         "%", "percent", "percentage", "margin", "rate", "ratio", "share", " per ", " of ",
         "adjusted", "adj.", "non-ifrs", "non ifrs", "non-gaap", "经调整", "非国际",

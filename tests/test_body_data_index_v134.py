@@ -14,7 +14,7 @@ from tests.test_compact_summary_v111 import fixture
 
 def deck_with_index(body=20, index=3):
     result, _, _ = fixture(1)
-    result.profile.report_requirements = apply_presentation_budget(None, '', fixed_presentation_budget())
+    result.profile.report_requirements = apply_presentation_budget(None, '', fixed_presentation_budget().model_copy(update={'slide_scope':'body'}))
     result.presentation_plan = PresentationPlan(title='Deck', slides=[
         PresentationSlide(id='analysis', slide_type='analysis', title='Data Index'),
         PresentationSlide(id='intro', slide_type='company_overview', title='Introduction')])
@@ -74,7 +74,7 @@ def test_body_only_cap_does_not_trigger_paid_refinement_for_a_large_index(monkey
     from adaptive_document_agent.agent import presentation_budget_refinement as refinement
     from tests.test_physical_budget_refinement_v130 import source
     result, _, _, _ = source()
-    result.profile.report_requirements = apply_presentation_budget(None, '', fixed_presentation_budget())
+    result.profile.report_requirements = apply_presentation_budget(None, '', fixed_presentation_budget().model_copy(update={'slide_scope':'body'}))
     _, deck = deck_with_index(body=20, index=12)
     result.presentation_export_trace = []
     monkeypatch.setattr(refinement, 'measure', lambda current: (deck, slide_counts(deck, current)))

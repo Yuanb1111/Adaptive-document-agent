@@ -19,7 +19,8 @@ def reading_presentation(review, result, response_model):
     for part in payload:
         included = part['role'] == 'content'
         decisions.append(SummaryPartDecision(part_id=part['id'], decision='include' if included else 'omit',
-            reason='Retain every model-authored reading fact.' if included else 'Reading model classified this as heading/layout.'))
+            reason='Retain every model-authored reading fact.' if included
+            else f"Retained as {part['role']} in the complete source reading."))
         if not included:
             continue
         title = part['facts'][0]['label']  # Already authored by the reading model.

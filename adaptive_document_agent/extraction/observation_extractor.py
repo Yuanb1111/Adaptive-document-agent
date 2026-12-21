@@ -69,6 +69,8 @@ class ObservationExtractor:
         ]
         column_metric_mode = len(set(meaningful_header_list)) >= 2
         comparison_contexts = table_comparison_contexts(table)
+        from .source_axes import row_axes
+        axes = row_axes(table)
         current_section: str | None = None
         for row_index, row in enumerate(table.rows):
             if row.alignment_status == "ambiguous":
@@ -143,6 +145,8 @@ class ObservationExtractor:
                 is_pct_col = explicit_percentage(header) or explicit_percentage(row.cells[column])
                 dimensions: dict[str, str] = dict(field_dimensions)
                 cat_dims: dict[str, str] = dict(field_dimensions)
+                dimensions.update(axes.get(row_index, {}))
+                cat_dims.update(axes.get(row_index, {}))
 
                 if column_metric_mode and self._meaningful_header(header):
                     metric = f"{current_section}: {header}" if current_section else header

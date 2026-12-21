@@ -59,11 +59,13 @@ def test_model_assigned_unparaphrased_content_retains_evidence_and_requires_edit
     result, blocks, rows, _ = fixture()
     rows[1]['facts'] = []
     before = deepcopy(rows)
-    outcome = _read_batch(Responses([rows,rows]),result,blocks,Event())
+    client = Responses([rows])
+    outcome = _read_batch(client,result,blocks,Event())
     review = assert_complete(result,blocks,outcome)
     fact = next(p.facts[0] for p in review.parts if p.start_line==3)
     assert fact.evidence_only and fact.text == fact.source_quote == blocks[0].text.splitlines()[2]
-    assert rows == before and outcome.audit['attempts'][1]['literal_passages']
+    assert rows == before and outcome.audit['attempts'][0]['literal_passages']
+    assert len(client.calls) == 1
     with pytest.raises(ValueError,match='model-authored editorial'):
         reading_presentation(review,result,IntroductionDraft)
 

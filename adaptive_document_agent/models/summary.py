@@ -1,6 +1,6 @@
 """Complete source-bound introductory reading and model-authored slide decisions."""
 from typing import Literal
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, model_serializer, model_validator
 from .summary_display import SummaryDisplay
 
 
@@ -21,6 +21,83 @@ class SummarySourceBlock(BaseModel):
     text: str
 
 
+class SummaryOperand(BaseModel, frozen=True, extra='forbid'):
+    """A measurement as declared by the reader. Only Python supplies its coordinates."""
+
+    subject: str = Field(min_length=1)
+    value_text: str = Field(min_length=1)
+    period_text: str
+    role: Literal['reported', 'forecast', 'unspecified']
+    source_subject: str = Field(min_length=1)
+
+
+class SummaryValueLink(SummaryOperand):
+    """Historical input. Retain the submitted line separately from the verified location."""
+    source_line: int = Field(ge=1)
+
+
+class SummaryRange(BaseModel, frozen=True, extra='forbid'):
+    """Half-open interval in the owned, unmodified part."""
+    start: int = Field(ge=0)
+    end: int = Field(gt=0)
+    text: str = Field(min_length=1)
+
+
+class SummaryWitness(BaseModel, frozen=True, extra='forbid'):
+    """Grounded parts of one observation. Table coordinates live on SummaryValue."""
+    statement: SummaryRange
+    subject: SummaryRange
+    qualified_subject: SummaryRange | None = None
+    period: SummaryRange | None
+    forecast: SummaryRange | None
+
+
+class SummaryValue(BaseModel, frozen=True):
+    """One occurrence in fact.text and its original sentence or resolved table cell."""
+
+    start: int
+    end: int
+    subject: str
+    value_text: str
+    period_text: str
+    role: Literal['reported', 'forecast', 'unspecified']
+    coefficient: str
+    currency: str
+    unit: str
+    basis: str
+    periods: tuple[str, ...]
+    source_subject: str
+    source_value: str
+    source_period: str
+    source_line: int
+    source_quote: str
+    # Half-open character offsets in the unmodified SummaryPart.source_text.
+    source_start: int
+    source_end: int
+    table_id: str = ''
+    row: int | None = None
+    column: int | None = None
+    headers: tuple[str, ...] = ()
+    witness: SummaryWitness | None = None
+
+
+class SummaryValueEvidence(BaseModel, frozen=True):
+    """The original declared span stays separate from verified support."""
+
+    block_id: str
+    page: int
+    part_start: int
+    quote_start_line: int
+    quote_end_line: int
+    declared_quote: str
+    links: tuple[SummaryValueLink | SummaryOperand, ...]
+    values: tuple[SummaryValue, ...] = Field(min_length=1)
+    # New readers cite a continuous passage. Keep its submitted spelling and
+    # physical location separate, even when the PDF contains wrapped lines.
+    evidence: str | None = None
+    scope: SummaryRange | None = None
+
+
 class SummaryFact(BaseModel):
     # Internal reading metadata is retained verbatim; audience labels have
     # their own compact contract below.
@@ -29,6 +106,14 @@ class SummaryFact(BaseModel):
     source_quote: str = Field(min_length=1, max_length=6000)
     source_pages: list[int] = Field(min_length=1)
     evidence_only: bool = False
+    value_evidence: SummaryValueEvidence | None = None
+
+    @model_serializer(mode='wrap')
+    def retain_historical_copy(self, serialize):
+        data = serialize(self)
+        if self.value_evidence is None:
+            data.pop('value_evidence', None)
+        return data
 
     @model_validator(mode='after')
     def require_literal_short_evidence(self):
@@ -41,10 +126,13 @@ class SummaryFact(BaseModel):
         return self
 
 
+SummaryRole = Literal['content', 'heading', 'layout', 'reference']
+
+
 class SummaryPart(BaseModel):
     id: str
     title: str
-    role: Literal['content', 'heading', 'layout']
+    role: SummaryRole
     block_id: str
     start_line: int
     end_line: int
@@ -52,6 +140,14 @@ class SummaryPart(BaseModel):
     source_text: str
     reading_note: str
     facts: list[SummaryFact] = Field(default_factory=list)
+    bound_fact_indices: tuple[int, ...] = ()
+
+    @model_serializer(mode='wrap')
+    def retain_historical_part(self, serialize):
+        data = serialize(self)
+        if not self.bound_fact_indices:
+            data.pop('bound_fact_indices', None)
+        return data
 
 
 class SummaryFactRef(BaseModel):

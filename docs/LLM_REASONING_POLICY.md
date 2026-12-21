@@ -1,11 +1,85 @@
 # Operation-level reasoning policy
 
+## Structured completion capacity
+
+As of v321, effort selection and completion capacity have separate versioned
+policies. The gateway plans capacity from the current messages and response
+schema before sending a structured request. An operation name alone no longer
+selects a token limit. The earlier operation limits below describe historical
+versions.
+
+### What the gateway measures
+
+- The local input estimate includes message framing and one copy of the
+  schema. It uses three UTF-8 bytes per estimated token plus framing overhead.
+  Actual input and output counts remain the provider's own counters.
+- The visible answer estimate uses the JSON keys, required and optional
+  fields, enumerations, lengths, arrays, alternatives and local references in
+  the request schema. Repeated objects use typical occupancy. External
+  references are never fetched. Work and recursion limits keep estimation
+  bounded. A limited estimate is marked in the usage record.
+- The gateway retains at most 192 recent samples in memory. Reasoning samples
+  match the selected provider, model and applied effort mode. Visible lengths
+  additionally match the stage and operation. Estimates use the upper decile
+  with a larger margin for small samples. Changes in input scale and answer
+  shape have bounded influence on the reuse of previous measurements.
+  Unsupported requests to disable thinking use the default reasoning prior.
+- A length stop supplies a lower bound on total consumption. Its truncated
+  prefix contributes no example of a complete visible answer. Missing
+  reasoning counters remain unknown. Failed transports, application cache
+  hits and inconsistent counts contribute no samples. The history holds no
+  messages, source quotes, responses, credentials or document identifiers.
+
+### What is enforced
+
+The planner estimates reasoning and visible JSON separately, adds any
+application reserve and rounds automatic requests up to a multiple of 128.
+The automatic application ceiling is 32,768 tokens. Explicit caller limits
+are retained, including larger caller allocations. Declared output and
+remaining context capacity can lower either kind of allocation. Exact,
+already loaded official route metadata may supply these bounds. No model
+discovery runs during planning. Unknown capacities remain unknown.
+
+The transport receives **one shared limit**. The two components are planning
+estimates. Neither is an independently enforceable quota. A model can spend
+the entire limit on reasoning. The gateway still rejects a length stop,
+including one containing syntactically complete JSON. A rejected token cap
+cannot be removed in a compatibility retry.
+
+Source selection, supplementary reads and format-only repair use the actual
+request being sent. A permitted reread after truncation needs more capacity
+and stops if the previous request already reached its ceiling. Candidate
+scoring reserves space for the current decision count. In strict mode the
+bounded presentation workflow can use its existing aggregate allowance for
+one request, with no second attempt. Other explicit multi-attempt contracts
+keep their per-attempt caps. Planning itself triggers no model calls.
+
+### Diagnostics and cache identity
+
+Inspect `reasoning_policy.budget` for estimated input, estimated shape,
+sample counts, requested reasoning and visible demand, planned allocations,
+ceiling, limiting constraint and shortfall. The final wire allowance is
+`reasoning_policy.output_token_limit`. Compare these with the separate usage
+counters and finish reason. No estimate is a billing record or a guarantee
+that a subsequent answer will complete.
+
+The structured application cache includes messages, schema, route,
+policy versions, reasoning options, declared constraints and hard limits.
+Learning from a completed response does not invalidate that same validated
+response. A cache hit does not enter the observation history. A new gateway
+starts with no observations.
+
+## Effort controls and policy history
+
 The gateway distinguishes bounded retrieval/format and editorial operations from analysis,
 without changing prompts, response validation, routing, credentials or privacy:
 
 - `IntroductionPages` in `presentation` and `BriefSourcePages` in `report` reduce
   reasoning when the exact configured model and transport support it
 - The single existing format-only repair attempt uses the same reduction policy
+- Policy v12 preserves default reasoning for `SelectedExhibitCopy` when
+  `stop_on_first_error` is enabled. The former operation-specific ceilings
+  were replaced by the shared planner in v321.
 - Policy v11 adds `SourcePrioritySelection`: it only ranks the already validated
   finding catalog and emits one membership/order choice. `OwnedSourcePage`,
   `RetainedPriorityCoverage`, all independent page reviews and the final whole

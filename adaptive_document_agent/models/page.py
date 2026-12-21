@@ -29,4 +29,7 @@ class DocumentPage(BaseModel):
     extraction_quality: float = Field(default=1.0, ge=0.0, le=1.0)
     requires_ocr: bool = False
     text_blocks: list[dict[str, object]] = Field(default_factory=list)
+    # Local reading geometry before table discovery (left, top, right, bottom, text).
+    # Keep the original tokens, including separated annotations and accounting signs.
+    table_word_boxes: list[tuple[float, float, float, float, str]] = Field(default_factory=list, repr=False)
     warnings: list[str] = Field(default_factory=list)

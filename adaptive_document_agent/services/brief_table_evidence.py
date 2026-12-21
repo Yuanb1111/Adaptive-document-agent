@@ -7,6 +7,7 @@ import re
 from adaptive_document_agent.extraction.numeric_parser import parse_number
 from adaptive_document_agent.extraction.normalizer import infer_unit_defaults
 from adaptive_document_agent.extraction.unit_evidence import cell_unit_defaults, standalone_unit_declaration
+from .brief_percentage_rows import PercentageRow
 from .source_quotes import normalize_quote, continuous_quote_passages
 
 _SCALES = {1: "", 1000: "thousand", 1_000_000: "million",
@@ -77,8 +78,24 @@ def _number(value):
     return format(value, ".15g")
 
 
+@dataclass(frozen=True)
+class QuotedCell:
+    """Keep the grid identity before reducing evidence to allowed quantity sets."""
+    table_id: str
+    row: int
+    column: int
+    label: str
+    raw: str
+    period: str
+    quantity: tuple[str, str, str]
+    basis: str
+    row_cells: tuple[str, ...]
+    headers: tuple[str, ...]
+
+
 @dataclass
 class TableQuoteContext:
+    cells: list[QuotedCell] = field(default_factory=list)
     quantities: set[tuple[str, str, str]] = field(default_factory=set)
     signed_numbers: set[str] = field(default_factory=set)
     misparsed_positive_numbers: set[str] = field(default_factory=set)
@@ -87,6 +104,7 @@ class TableQuoteContext:
     month_years: set[tuple[str, str]] = field(default_factory=set)
     bases: dict[tuple[str, str, str], set[str]] = field(default_factory=dict)
     percentages: set[str] = field(default_factory=set)
+    percentage_rows: set[PercentageRow] = field(default_factory=set)
 
     def numeric_claim_text(self, text):
         """Exempt complete supported dates, never authorize their digits elsewhere."""
@@ -289,7 +307,7 @@ def _unit_supported(table, column, currency, scale, source, parsed, locate=_loca
     return paired_column_unit_supported(table, column, currency, scale, source, quoted, locate)
 
 
-def _quoted_complete_row(cells: list[str], quoted: str) -> bool:
+def _quoted_complete_row(cells: list[str], quoted: str, table=None) -> bool:
     """Match ordered cells, allowing only attached numeric label footnotes.
 
     Analytical labels may omit attached footnotes retained in raw source.
@@ -302,6 +320,17 @@ def _quoted_complete_row(cells: list[str], quoted: str) -> bool:
         return False
     label = re.escape(normalize_quote(cells[0]))
     values = re.escape(normalize_quote(" ".join(cells[1:])))
+    # A physically attached superscript may be separated in the text layer.
+    # Require its exact raw marker *and* identical remaining cells. Never
+    # remove an arbitrary parenthesized first amount to make a row fit.
+    if table is not None and table.positioned_percent_headers is not None:
+        for raw in table.raw_cells:
+            if not raw or not raw[0] or raw[1:] != cells[1:]:
+                continue
+            note = re.fullmatch(label + r'(\(\d+\))', normalize_quote(raw[0]))
+            if note and re.search(r'(?<!\w)' + label + r'\s+' + re.escape(note[1]) +
+                                  r'\s+' + values + r'(?![\w.])', quoted):
+                return True
     # A single table-leader dot survives general quote normalization, which
     # deliberately keeps ordinary punctuation. Accept it only between this
     # exact label and the complete ordered cells, never across prose or cells.
@@ -309,7 +338,7 @@ def _quoted_complete_row(cells: list[str], quoted: str) -> bool:
                           + values + r"(?![\w.])", quoted))
 
 
-def quoted_table_context(item, result, *, excerpts=None):
+def quoted_table_context(item, result, *, excerpts=None, retain_cells=False):
     """Return support only from a complete ordered row and one unambiguous table.
 
     Partial same-label rows also count as ambiguity. This prevents a shorter
@@ -442,7 +471,7 @@ def quoted_table_context(item, result, *, excerpts=None):
                         if (not labels or not values or label_key(labels[0]) not in gaps
                                 or label_key(labels[0]) in protected_labels
                                 or row.alignment_status != "resolved"
-                                or not _quoted_complete_row(cells, quoted)):
+                                or not _quoted_complete_row(cells, quoted, table)):
                             continue
                         recovered_rows.append((table, row))
                         if all(existing.table_id != table.table_id for existing in added):
@@ -459,7 +488,7 @@ def quoted_table_context(item, result, *, excerpts=None):
                 continue
             key = tuple(normalize_quote(label) for label in labels)
             plausible[key].add(table.table_id)
-            if row.alignment_status == "resolved" and _quoted_complete_row(cells, quoted):
+            if row.alignment_status == "resolved" and _quoted_complete_row(cells, quoted, table):
                 matched[key].append((table, row))
         complete = []
         # An exact distinctive unit declaration inside the quotation scopes its
@@ -491,6 +520,20 @@ def quoted_table_context(item, result, *, excerpts=None):
             complete.extend(rows)
         for table, row in complete:
             context.dates.update(_header_dates(table, source, locate, duration_bindings=context.duration_dates))
+            row_index = next(i for i, candidate in enumerate(table.rows) if candidate is row)
+            if retain_cells:
+                row_cells = tuple(str(c or '').strip() for c in row.cells)
+                raw_headers = tuple(header for raw in table.raw_header_lines
+                                    if (header := locate(raw, quote.text)))
+
+            def retain(column, quantity, basis=''):
+                if retain_cells and row_cells[0]:
+                    period = table.column_periods[column] if column < len(table.column_periods) else None
+                    context.cells.append(QuotedCell(table.table_id, row_index, column, row_cells[0],
+                        row_cells[column], period or '', quantity, basis, row_cells, raw_headers))
+
+            percent_cells = []
+            positioned = table.positioned_percent_headers
             for column, cell in enumerate(row.cells):
                 parsed = parse_number(str(cell).replace("−", "-")) if cell else None
                 if parsed is None:
@@ -498,11 +541,16 @@ def quoted_table_context(item, result, *, excerpts=None):
                 coefficient = _number(parsed.value / parsed.scale)
                 if column >= len(table.column_types) or table.column_types[column] != 'percentage':
                     non_percentage_coefficients.add(coefficient)
-                if (column < len(table.column_types) and table.column_types[column] == 'percentage'
-                        and any(value and ('%' in value or 'percent' in value.casefold())
-                                and bool(locate(value, source))
-                                for value in [*table.headers, table.default_raw_unit, *table.raw_header_lines])):
-                    context.percentages.add(coefficient)
+                else:
+                    # A mixed unit tier must locate the marker above this exact
+                    # column. A margin label and another column's % are insufficient.
+                    headers = ([positioned.get(column)] if positioned is not None else
+                               [*table.headers, table.default_raw_unit, *table.raw_header_lines])
+                    if any(value and re.search(r'[%％]|percent', value, re.I) and locate(value, source)
+                           for value in headers):
+                        context.percentages.add(coefficient)
+                        percent_cells.append((column, coefficient))
+                        retain(column, ('', coefficient, '%'))
                 if parsed.value < 0 and parsed.unit in {None, "currency"}:
                     context.signed_numbers.add(coefficient)
                 elif parsed.unit in {None, "currency"}:
@@ -512,13 +560,13 @@ def quoted_table_context(item, result, *, excerpts=None):
                     context.misparsed_positive_numbers.add(coefficient.lstrip("-"))
                 if column >= len(table.column_types) or table.column_types[column] not in {"amount", "numeric"}:
                     continue
-                row_index = next(i for i, candidate in enumerate(table.rows) if candidate is row)
                 axis_units = chart_units.get((quote.page, table.table_id, row_index, column, cell), ())
                 if len(axis_units) == 1 and column < len(table.column_periods):
                     currency, scale, period = next(iter(axis_units))
                     if currency and scale in _SCALES and period == table.column_periods[column]:
                         quantity = canonical_quantity(currency, coefficient, _SCALES[scale])
                         context.bases.setdefault(quantity, set()).add('')
+                        retain(column, quantity)
                         continue
                 defaults = cell_unit_defaults(table, row_index,
                     table.headers[column] if column < len(table.headers) else None)
@@ -541,6 +589,16 @@ def quoted_table_context(item, result, *, excerpts=None):
                     continue
                 quantity = (currency, coefficient, _SCALES[scale])
                 context.bases.setdefault(quantity, set()).add(basis)
+                retain(column, quantity, basis)
+            if (len(percent_cells) >= 2 and row.cells[0]
+                    and len(percent_cells) == table.column_types.count('percentage')
+                    and all(i < len(table.column_periods) and i < len(table.headers) for i, _ in percent_cells)):
+                periods = tuple(table.column_periods[i] for i, _ in percent_cells)
+                if (len(set(periods)) == len(periods)
+                        and all(re.fullmatch(r'(?:FY|\d{1,2}M)?(?:19|20)\d{2}', p or '') for p in periods)
+                        and len({table.headers[i] for i, _ in percent_cells}) == 1):
+                    context.percentage_rows.add(PercentageRow(row.cells[0], quote.page, periods,
+                                                              tuple(v for _, v in percent_cells)))
     context.quantities.update(q for q, bases in context.bases.items() if len(bases) == 1)
     context.misparsed_positive_numbers.difference_update(positive_coefficients)
     context.percentages.difference_update(non_percentage_coefficients)

@@ -15,9 +15,39 @@ def _latest_review_failure(result, reviewed, unresolved):
     return ''
 
 
+def validation_errors(result):
+    """Use structured severities, including in older, apparently complete results."""
+    return [item for item in result.validation_warnings if item.severity == 'error']
+
+
+def require_valid_evidence(result):
+    errors = validation_errors(result)
+    if errors:
+        raise ValueError(f'Unresolved validation errors ({len(errors)}). '
+                         f'First error [{errors[0].code}]: {errors[0].message}')
+    if any(p.table_extraction_status == 'failed' for p in result.document.pages):
+        raise ValueError('Table extraction failed on one or more pages.')
+
+
+def retain_validation_failure(result):
+    """Keep the problematic facts and diagnostic evidence. Rewriting cannot fix them."""
+    errors = validation_errors(result)
+    if not errors:
+        return False
+    result.pipeline_state = 'partial'
+    result.retry_from = None
+    result.failed_stage = errors[0].stage
+    result.failure_details = dict(component='Validation', error_type=errors[0].code,
+        message=errors[0].message, error_count=len(errors),
+        codes=sorted({e.code for e in errors}),
+        pages=sorted({s.page for e in errors for s in e.evidence}))
+    return True
+
+
 def is_reporting_ready(result) -> bool:
     """Basic readiness before the final source integration review runs."""
     return (result.pipeline_state == 'complete'
+        and not validation_errors(result)
         and not any(p.table_extraction_status == 'failed' for p in result.document.pages)
         and not any(
         issue.code in {'company_introduction_unavailable', 'editorial_stages_skipped'}

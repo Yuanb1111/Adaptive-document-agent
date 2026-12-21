@@ -1,5 +1,6 @@
 """Bounded format recovery and page locators for introductory reading calls."""
 from adaptive_document_agent.services.llm.exceptions import LLMStructuredOutputError, LLMTransportError
+from .summary_protocol import compile_ranges, schema_for, uses_scopes
 
 
 def reading_failure_kind(error, audit):
@@ -16,10 +17,28 @@ def reading_failure_kind(error, audit):
         elif isinstance(value, list):
             for child in value:
                 yield from repairs(child)
-    return 'format' if any(r.get('status') == 'failed' for r in repairs(audit)) else 'evidence'
+    return 'format' if any(r.get('status') in {'failed', 'disabled'} for r in repairs(audit)) else 'evidence'
 
 
 def reading_request(gateway, messages, schema, blocks, cancelled, record):
+    scoped = uses_scopes(gateway)
+    if scoped:
+        schema = schema_for(gateway)
+    response = _request(gateway, messages, schema, blocks, cancelled, record)
+    if not scoped:
+        return response
+    record['submitted'] = response.model_dump(mode='json')
+    try:
+        return compile_ranges(response, blocks)
+    except ValueError as exc:
+        record['errors'] = [str(exc)]
+        if getattr(getattr(gateway, 'settings', None), 'stop_on_first_error', False):
+            gateway.record_validation_failure(dict(validation='summary_reading',
+                source_pages=sorted({b.page for b in blocks}), errors=record['errors']))
+        raise
+
+
+def _request(gateway, messages, schema, blocks, cancelled, record):
     metadata = {'source_page_start': min(b.page for b in blocks),
                 'source_page_end': max(b.page for b in blocks)}
     try:
@@ -31,6 +50,9 @@ def reading_request(gateway, messages, schema, blocks, cancelled, record):
                           raw_response=exc.response.text)
         if exc.response.usage and exc.response.usage.finish_reason == 'length':
             diagnostic['status'] = 'truncated'
+            raise
+        if getattr(getattr(gateway, 'settings', None), 'stop_on_first_error', False):
+            diagnostic['status'] = 'disabled'
             raise
         try:
             from .summary_read_fact_format import repair_fact_lists

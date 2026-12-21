@@ -33,12 +33,13 @@ class SummaryEditorialDraft(BaseModel):
 def editorial_parts(parts):
     payload, catalog = [], {}
     for part in parts:
-        row = part.model_dump(mode='json', exclude={'source_text', 'block_id', 'start_line', 'end_line'})
+        row = part.model_dump(mode='json', exclude={'source_text', 'block_id', 'start_line',
+                                                   'end_line', 'bound_fact_indices', 'facts'})
         row['facts'] = []
         for index, fact in enumerate(part.facts):
             identifier = stable_id('summary_fact', part.id, index)
             catalog[identifier] = (part, fact)
-            row['facts'].append({'id': identifier, **fact.model_dump(mode='json')})
+            row['facts'].append({'id': identifier, **fact.model_dump(mode='json', exclude={'value_evidence'})})
         payload.append(row)
     return payload, catalog
 

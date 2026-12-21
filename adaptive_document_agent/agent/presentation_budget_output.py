@@ -1,5 +1,7 @@
 """Bounded output-capacity recovery without changing budget semantics or source context."""
 from concurrent.futures import CancelledError
+from adaptive_document_agent.services.llm import LLMGateway
+from adaptive_document_agent.services.llm.output_budget import CompletionBudget
 
 from adaptive_document_agent.services.llm.exceptions import (
     LLMStructuredOutputError, LLMTransportError, PrivacyViolationError,
@@ -23,10 +25,19 @@ def complete_budget_output(gateway, messages, schema, record, *, audit_key, toke
         physical = dict(attempt=attempt, requested_max_tokens=limit, status='pending',
                         capacity_retry=False)
         attempts.append(physical)
+        allocation = None
         try:
             cancellation = {'cancelled': cancelled} if cancelled is not None else {}
+            if isinstance(gateway, LLMGateway) and gateway.settings.stop_on_first_error:
+                # The strict path can never spend a second allowance. Plan a
+                # single call within the original aggregate workflow envelope.
+                allocation = CompletionBudget(inline_schema=True, total_floor=limit,
+                                              total_ceiling=sum(token_limits))
+                options = dict(budget=allocation)
+            else:
+                options = dict(max_tokens=limit)
             response = gateway.generate_structured(messages, schema, stage=stage,
-                allow_repair=False, max_tokens=limit, **cancellation)
+                allow_repair=False, **options, **cancellation)
         except Exception as exc:
             truncated = False
             if isinstance(exc, LLMStructuredOutputError):
@@ -46,9 +57,13 @@ def complete_budget_output(gateway, messages, schema, record, *, audit_key, toke
                       'transport_error' if isinstance(exc, LLMTransportError) else
                       'invalid_format' if isinstance(exc, LLMStructuredOutputError) else 'failed')
             physical.update(status=status, error_type=type(exc).__name__, error=str(exc),
-                            capacity_retry=truncated and attempt < len(token_limits))
+                            capacity_retry=truncated and attempt < len(token_limits)
+                            and not getattr(getattr(gateway, 'settings', None), 'stop_on_first_error', False))
             if physical['capacity_retry']:
                 continue
             raise
+        finally:
+            if allocation is not None and allocation.limit is not None:
+                physical['requested_max_tokens'] = allocation.limit
         physical['status'] = 'response_received'
         return response

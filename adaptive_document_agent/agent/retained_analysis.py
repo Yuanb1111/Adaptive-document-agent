@@ -559,6 +559,10 @@ def compile_retained_analysis(result):
     selection = RetainedAnalysisSelection.model_validate(record['selection'])
     _validate_selection(selection, context)
     linked = findings(result, allow_new_copy=bool(record.get('source_authoring')))
+    if record.get('fact_bindings') or record.get('fact_protocol') == 2:
+        from .exhibit_declarations import restored_decisions
+        restored_decisions(selection, record, context,
+            displays={iid: (result, values[1]) for iid, values in linked.items()})
     from .presentation_plan_recovery import PresentationPlanRecovery
     from adaptive_document_agent.services.presentation_evidence import calculation_catalog
     from adaptive_document_agent.services.presentation_editorial import stamp_editorial_review

@@ -91,6 +91,15 @@ def _identity(match: re.Match) -> tuple[str,str,str] | None:
     return _ALIASES[operator],number,match['unit'].casefold().rstrip('s')
 
 
+def duration_boundary(text: str, start: int):
+    """Parse a single positive literal limit at an already located subject boundary."""
+    match = _CONDITION.match(text, start)
+    if (not match or not match["number"].isdecimal() or match["number"].startswith("0")
+            or not match["gap"].isspace() or not text[match.end("number"):match.start("unit")].isspace()):
+        return None
+    return match, _identity(match)
+
+
 def mask_worded_duration_conditions(text: str,proof: str) -> str:
     """Only notation is reconciled; source population/meaning still needs review."""
     owned={identity for match in _CONDITION.finditer(proof) if (identity:=_identity(match))}

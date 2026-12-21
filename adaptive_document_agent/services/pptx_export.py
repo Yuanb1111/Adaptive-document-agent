@@ -127,8 +127,10 @@ def _resolve_template_path(template_path: str | Path | None = None) -> Path:
 def build_presentation(result: PipelineResult, template_path: str | Path | None = None, *, artwork: bytes | None = None,
                        source_pdf: bytes | None = None, preflight_report: PreflightReport | None = None) -> bytes:
     """Return an editable, presentation-ready PowerPoint based on the FOURIER Light Version Template."""
+    from .pipeline_completion import require_valid_evidence
     from .company_summary import require_verified_introduction
     require_verified_introduction(result)
+    require_valid_evidence(result)
     if result.pipeline_state == 'partial':
         raise ValueError('PowerPoint requires a completed analysis. Retain diagnostics and retry the incomplete stage.')
     from .pipeline_completion import require_source_integration, require_topic_coverage
@@ -265,17 +267,23 @@ def _compose_presentation(result, template_path=None, *, artwork=None, source_pd
     if result.presentation_plan:
         if validate_plan:
             PresentationPlanValidator().validate(result.presentation_plan, result)
-        _build_planned_presentation(presentation, result)
+        if result.decision_edition:
+            from .decision_render import render
+            render(presentation, result)
+        else:
+            _build_planned_presentation(presentation, result)
     else:
         _build_legacy_presentation(presentation, result)
 
-    if result.presentation_plan and any(p.placement == 'appendix' for p in result.presentation_plan.company.summary_pages):
+    if (result.presentation_plan and not result.decision_edition
+            and any(p.placement == 'appendix' for p in result.presentation_plan.company.summary_pages)):
         _add_company_at_a_glance(presentation, result, PresentationSlide(
             id='summary_supporting_appendix', slide_type='appendix', title='Supporting context'),
             placement='appendix')
 
     from .presentation_sparse_pages import fold_sparse_text_pages
-    fold_sparse_text_pages(presentation, result)
+    if not result.decision_edition:
+        fold_sparse_text_pages(presentation, result)
     from .presentation_source_appendix import render_source_appendix
     render_source_appendix(presentation, result)
     from .presentation_decision_links import render_decision_links
@@ -473,7 +481,9 @@ def _build_planned_presentation(presentation: Any, result: PipelineResult) -> No
             'title': localized_label(result, entry.title),
             'section_title': localized_label(result, entry.section_title),
         }))
-    _add_planned_contents(presentation, scoped_contents, include_key_figures=bool(key_figures),
+    from .compact_evidence import in_notes
+    _add_planned_contents(presentation, scoped_contents, evidence_in_notes=in_notes(result),
+                          include_key_figures=bool(key_figures),
                           include_value_chain=value_chain)
     company_start = len(presentation.slides)
     with (record_section(presentation, slides_by_type['company_overview'], result)
@@ -630,7 +640,12 @@ def _build_planned_presentation(presentation: Any, result: PipelineResult) -> No
                 continue
             elif slide_plan.slide_type == "appendix":
                 previous_slide_count = len(presentation.slides)
-                if compact_file:
+                # Only the source archive belongs in notes. Legacy plans can
+                # also contain a visible index without the source_data role.
+                if in_notes(result) and slide_plan.slide_role == 'source_data':
+                    from .compact_evidence import add_index
+                    add_index(presentation, result, index)
+                elif compact_file:
                     from .presentation_data_index import render_data_index
                     render_data_index(presentation, result, index)
                 elif rendered_charts or plan.themes:
@@ -712,7 +727,7 @@ def _add_planned_contents(
     for position, item in enumerate(contents_order):
         if item.slide_type not in defaults:
             continue
-        if evidence_in_notes and item.slide_type == "appendix":
+        if evidence_in_notes and item.slide_type == "appendix" and item.slide_role == 'source_data':
             continue
         section_label = item.section_title.strip()
         label = ("Data Index" if item.slide_type == "appendix" else defaults[item.slide_type]
@@ -786,7 +801,7 @@ def _add_company_at_a_glance(presentation: Any, result: PipelineResult, slide_pl
         from .localized_summary_copy import verify_summary_translations
         verify_summary_translations(result)
         from .company_summary import validate_summary
-        from .presentation_brief import BriefItem, render_profile
+        from .summary_pagination import render_reviewed_summary
         errors = validate_summary(plan.company, result)
         if errors:
             raise ValueError('Invalid complete Summary introduction: ' + '; '.join(errors))
@@ -794,47 +809,8 @@ def _add_company_at_a_glance(presentation: Any, result: PipelineResult, slide_pl
             presentation.slides[-1].notes_slide.notes_text_frame.text += (
                 '\n\nComplete Summary reading and omission decisions:\n'
                 + plan.company.summary_review.model_dump_json())
-        from .slide_budgets import report_budget
-        bounded_body = placement == 'body' and report_budget(result) is not None
-        paired_index = None
-        for index, page in enumerate(plan.company.summary_pages):
-            if index == paired_index or page.placement != placement:
-                continue
-            from .summary_visual_layout import summary_brief_items
-            from .localized_summary_copy import localized_label
-            items = summary_brief_items(result, page)
-            title = localized_label(result, page.title)
-            notes = page.model_dump_json()
-            if index == 0:
-                notes += '\n\nComplete Summary reading and decisions:\n' + (
-                    plan.company.summary_review.model_dump_json())
-            from .summary_export import bind_summary_pages
-            if bounded_body and page.compact and index + 1 < len(plan.company.summary_pages):
-                following = plan.company.summary_pages[index + 1]
-                if following.compact and following.placement == placement and following.title == page.title:
-                    from .summary_visual_layout import render_structured_profile_group
-                    pair_items = items + summary_brief_items(result, following)
-                    shared = render_structured_profile_group(presentation, title, pair_items,
-                        notes=notes + '\n\n' + following.model_dump_json(), compact_pair=True)
-                    if shared is not None:
-                        bind_summary_pages([shared], page, additional_pages=(following,),
-                                           texts=[item.text for item in pair_items])
-                        shared._ada_section_label = page.title
-                        paired_index = index + 1
-                        continue
-            source_visual = getattr(presentation, '_ada_source_visual', None)
-            if page.compact or plan.company.summary_review.max_intro_slides is not None:
-                rendered = render_profile(presentation,title,items,notes=notes)
-            elif index == 0 and source_visual:
-                from .presentation_source_visual import render_profile_with_source
-                rendered = render_profile_with_source(presentation, title, items, source_visual, notes=notes)
-            else:
-                rendered = render_profile(presentation, title, items, notes=notes)
-            bind_summary_pages(rendered, page, texts=[item.text for item in items])
-            for slide in rendered:
-                slide._ada_section_label = page.title
-                if placement == 'appendix':
-                    slide.element.cSld.set('name', 'ada:appendix')
+        render_reviewed_summary(presentation,result,placement=placement,
+                                decision=bool(getattr(result,'decision_edition',None)))
         # A fully read Summary with justified omissions needs no placeholder.
         return
 
@@ -1830,6 +1806,7 @@ def _add_native_chart(
     *,
     compact: bool = False,
     totals: list[Observation] | None = None,
+    source_window: bool = False,
 ) -> tuple[float, str]:
     from .composition_data import uses_composition_data
     if uses_composition_data(plan):
@@ -1847,6 +1824,10 @@ def _add_native_chart(
 
     max_abs = max(abs(float(item.value or 0)) for item in values)
     scale, scale_label = _display_scale(values, max_abs, prefer_source=True)
+    if source_window:
+        # Use the independently bound row's unscaled printed unit even for
+        # large counts. The decision renderer validates all cells on reopen.
+        scale, scale_label = float(values[0].unit_scale), values[0].raw_unit
     chart_left, chart_top, chart_width, chart_height = (Inches(value) for value in bounds)
 
     # Detect balance sheet metric for interim date formatting
@@ -1883,7 +1864,8 @@ def _add_native_chart(
             series.add_data_point(float(left.value or 0) / scale, float(right.value or 0) / scale)
         chart = slide.shapes.add_chart(XL_CHART_TYPE.XY_SCATTER, chart_left, chart_top, chart_width, chart_height, data).chart
     else:
-        rows = _series_rows(plan, values, is_balance_sheet=is_bs)
+        rows = ([(v.period, plan.title, v.value) for v in values] if source_window
+                else _series_rows(plan, values, is_balance_sheet=is_bs))
         has_negative = any(row[2] is not None and row[2] < 0 for row in rows)
         has_positive = any(row[2] is not None and row[2] > 0 for row in rows)
         numeric_vals = [row[2] for row in rows if row[2] is not None]
@@ -1896,7 +1878,7 @@ def _add_native_chart(
         data = CategoryChartData()
         from .presentation_axes import explicit_date_categories
         date_categories = (explicit_date_categories(values, categories)
-                           if effective_chart_type in {"line", "area"} else None)
+                           if effective_chart_type in {"line", "area"} and not source_window else None)
         data.categories = date_categories or _chart_category_labels(categories, bounds[2])
         if date_categories:
             data.categories.number_format = "dd mmm yyyy"
@@ -2616,11 +2598,15 @@ def update_geometry(
     shape.height = new_height
 
 
-def _base_slide(presentation: Any, title: str, subtitle: str = "", *, background: str | None = None) -> Any:
+def _base_slide(presentation: Any, title: str, subtitle: str = "", *, background: str | None = None,
+                measured_copy: bool = False) -> Any:
     from adaptive_document_agent.services.language_qa import clean_display_copy, polish_slide_title
 
-    clean_title = polish_slide_title(_summary_text(clean_display_copy(title), 118))
-    clean_subtitle = _summary_text(clean_display_copy(subtitle), 175) if subtitle else ""
+    if measured_copy:
+        clean_title, clean_subtitle = title, subtitle
+    else:
+        clean_title = polish_slide_title(_summary_text(clean_display_copy(title), 118))
+        clean_subtitle = _summary_text(clean_display_copy(subtitle), 175) if subtitle else ""
     layout_idx = 5 if len(clean_title) <= 52 else 6
     if layout_idx < len(presentation.slide_layouts):
         slide = presentation.slides.add_slide(presentation.slide_layouts[layout_idx])

@@ -31,7 +31,10 @@ from __future__ import annotations
 from collections import defaultdict
 from enum import Enum
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from adaptive_document_agent.services.claim_facts import BoundNarrative
 
 from adaptive_document_agent.document_model import (
     are_periods_comparable,
@@ -41,6 +44,8 @@ from adaptive_document_agent.document_model import (
 )
 from adaptive_document_agent.document_model.period_semantic_validator import extract_period_basis
 from adaptive_document_agent.models import ChartPlan, Observation, PresentationPlan, PresentationSlide, ValidationIssue
+from .bound_directions import direction_owners, narrative_clauses, predicate_conflicts
+from .decision_purpose import mask_purpose_nouns
 from .direction_scope import (
     COORDINATED_DATE_QUALIFIER,
     bind_endpoint_to_explicit_context,
@@ -48,6 +53,7 @@ from .direction_scope import (
     direction_context,
     has_temporal_sequence,
     inherited_period_range,
+    nonhistorical_direction,
     predicate_conjunctions,
     resolve_direction_scope,
 )
@@ -1485,13 +1491,48 @@ def associate_clause_directions(
         clause, metric_aliases_map, metric_values_map, is_only_metric, only_metric_name)]
 
 
+def _metric_occurrences(text, aliases):
+    for metric, labels in aliases.items():
+        for alias in labels:
+            for match in re.finditer(_metric_alias_pattern(alias), text, re.I):
+                yield match.start(), match.end(), metric
+
+
+def _direction_spans(clause, predicate_clause):
+    """Detect occurrences without making a series assignment. Preserve Unicode coordinates."""
+    dir_spans = []
+    occupied_dir = [False] * len(clause)
+    for dw in _ALL_DIRECTIONAL_WORDS:
+        pattern = r"\b" + re.escape(dw.casefold()) + r"\b"
+        for m in re.finditer(pattern, predicate_clause, re.I):
+            s, e = m.span()
+            # "Growth rate" names a measure. Keep subsequent predicates visible.
+            if dw.casefold() == 'growth' and re.match(r'\s+rates?\b', clause[e:], re.I):
+                continue
+            if not any(occupied_dir[s:e]):
+                dir_spans.append((s, e, dw))
+                occupied_dir[s:e] = [True] * (e - s)
+    return sorted(dir_spans)
+
+
 def _associate_clause_direction_spans(
     clause: str, metric_aliases_map: dict[str, list[str]],
     metric_values_map: dict[str, list[str]] | None = None,
     is_only_metric: bool = False, only_metric_name: str | None = None,
+    *, bound_metric: tuple[int, int, str] | None = None,
 ) -> list[tuple[str, str, int, int]]:
     """Find directional claims in a local clause and associate each only with its specific metric."""
     ambiguous_metric = "__ambiguous_source_metric__"
+
+    def local_claims(text, offset):
+        anchor = None
+        if bound_metric:
+            left, right, name = bound_metric
+            if offset <= left < right <= offset + len(text):
+                anchor = (left - offset, right - offset, name)
+        return _associate_clause_direction_spans(text, metric_aliases_map, metric_values_map,
+                                                 bound_metric=anchor)
+
     # Independently predicated conjuncts have independent subjects, even when
     # one subject has no known alias. Do not lend that predicate to the other
     # metric. Preserve joint subjects such as 'volume and price increased'.
@@ -1505,7 +1546,7 @@ def _associate_clause_direction_spans(
     if offset:
         associations = []
         for start, text in ((0, clause[:offset.start()]), (offset.end(), clause[offset.end():])):
-            local = _associate_clause_direction_spans(text, metric_aliases_map, metric_values_map)
+            local = local_claims(text, start)
             if not local:
                 local = [(ambiguous_metric, m[0], m.start(), m.end())
                          for m in re.finditer(direction_pattern, mask_metric_labels(text, metric_aliases_map), re.I)]
@@ -1519,8 +1560,8 @@ def _associate_clause_direction_spans(
             continue
         if (re.search(direction_pattern, predicate_clause[:boundary.start()], re.I)
                 and re.search(direction_pattern, predicate_clause[boundary.end():], re.I)):
-            a = _associate_clause_direction_spans(left, metric_aliases_map, metric_values_map)
-            b = _associate_clause_direction_spans(right, metric_aliases_map, metric_values_map)
+            a = local_claims(left, 0)
+            b = local_claims(right, boundary.end())
             owners = {metric for metric, _, _, _ in a}
             predicate = re.match(r'\s*' + direction_pattern, right, re.I)
             if (not b and len(owners) == 1 and ambiguous_metric not in owners and predicate
@@ -1568,8 +1609,8 @@ def _associate_clause_direction_spans(
     occupied = [False] * len(clause)
     metric_spans: list[tuple[int, int, str]] = []
     for _, alias, m_name in all_alias_pairs:
-        pattern = _metric_alias_pattern(alias.casefold())
-        for m in re.finditer(pattern, clause_lower):
+        pattern = _metric_alias_pattern(alias)
+        for m in re.finditer(pattern, clause, re.I):
             s, e = m.start(), m.end()
             if not any(occupied[s:e]):
                 joint = coordinated_alias_owners(clause[:s], alias_owners[alias.casefold()])
@@ -1578,26 +1619,14 @@ def _associate_clause_direction_spans(
                 for i in range(s, e):
                     occupied[i] = True
 
+    if bound_metric:
+        same = [item for item in metric_spans if item[:2] == bound_metric[:2]]
+        if len(same) <= 1:
+            if same:
+                metric_spans.remove(same[0])
+            metric_spans.append(bound_metric)
     metric_spans.sort(key=lambda x: x[0])
-
-    # Find directional words/phrases
-    dir_spans: list[tuple[int, int, str]] = []
-    occupied_dir = [False] * len(clause)
-    for dw in _ALL_DIRECTIONAL_WORDS:
-        pattern = r"\b" + re.escape(dw.casefold()) + r"\b"
-        for m in re.finditer(pattern, predicate_clause.casefold()):
-            s, e = m.start(), m.end()
-            # "Growth rate" names a measure; it does not assert an upward
-            # movement. A separate predicate (rose/declined/etc.) still needs
-            # its own uniquely bound metric, periods and source values.
-            if dw.casefold() == 'growth' and re.match(r'\s+rates?\b', clause_lower[e:]):
-                continue
-            if not any(occupied_dir[s:e]):
-                dir_spans.append((s, e, dw))
-                for i in range(s, e):
-                    occupied_dir[i] = True
-
-    dir_spans.sort(key=lambda x: x[0])
+    dir_spans = _direction_spans(clause, predicate_clause)
 
     if not dir_spans:
         return []
@@ -1704,6 +1733,15 @@ def _series_category_in_text(series: dict[str, Any], text: str) -> bool:
                for value in values if (needle := words(str(value))))
 
 
+def _caption_issue(slide, changed):
+    return DirectionalClaimIssue(
+        code="display_caption_mismatch", severity="error", stage="presentation",
+        message=f"Slide {slide.id} has a changed or missing generated comparison or disclosure.",
+        slide_id=slide.id, target_component="message", related_ids=slide.observation_ids,
+        claim_start=changed.start, claim_end=changed.end,
+        repair_blocked_reason="Rebuild the generated caption from its bound source rows.")
+
+
 class ClaimValidator:
     """Validates directional and numeric claims across presentation slides."""
 
@@ -1723,6 +1761,12 @@ class ClaimValidator:
         issues: list[ValidationIssue] = []
         obs_by_id = {obs.id: obs for obs in observations}
         chart_by_id = {chart.id: chart for chart in charts or []}
+        checked_context = None
+        caption_mismatches = {}
+        if self.result is not None and getattr(self.result, 'validation_warnings', None):
+            from adaptive_document_agent.agent.retained_page_sources import bound_authored_context
+            checked_context = bound_authored_context(self.result, evidence_plan or plan,
+                                                     caption_mismatches=caption_mismatches)
 
         for slide in plan.slides:
             # 1. Slide-type scoping: skip non-analytical slide types
@@ -1771,8 +1815,11 @@ class ClaimValidator:
                     continue
 
             from .presentation_direction_evidence import validate_displayed_claims
+            changed = caption_mismatches.get(slide.id)
+            if changed and changed.message == slide.message:
+                issues.append(_caption_issue(slide, changed))
             slide_issues = validate_displayed_claims(self, slide, slide_obs, evidence_plan or plan, chart_by_id,
-                                                     result=self.result)
+                result=self.result, checked_context=checked_context, changed_caption=changed)
             issues.extend(slide_issues)
 
         return issues
@@ -1781,22 +1828,36 @@ class ClaimValidator:
         self,
         slide: PresentationSlide,
         observations: list[Observation],
+        *,
+        judgment: str | BoundNarrative | None = None,
     ) -> list[ValidationIssue]:
         """Validate a single slide against observations, returning structured DirectionalClaimIssue objects."""
         if slide.bullet_observation_ids and len(slide.bullet_observation_ids) == len(slide.bullets):
             # Different summary bullets can discuss the same metric over annual
             # and interim periods. Never pool their evidence when checking text.
             base = slide.model_copy(update={"bullets": [], "bullet_observation_ids": []})
-            scoped_issues = self.validate_slide(base, observations)
+            scoped_issues = self.validate_slide(base, observations, judgment=judgment)
             for index, (bullet, ids) in enumerate(zip(slide.bullets, slide.bullet_observation_ids)):
                 part = slide.model_copy(update={"title": "", "message": "", "bullets": [bullet],
                                                 "bullet_observation_ids": []})
-                for issue in self.validate_slide(part, [o for o in observations if o.id in ids]):
+                same_claim = bullet == slide.message and set(ids) == set(slide.observation_ids)
+                for issue in self.validate_slide(part, [o for o in observations if o.id in ids],
+                                                 judgment=judgment if same_claim else None):
                     if getattr(issue, "target_component", None) == "bullet":
                         issue.bullet_index = index
                     scoped_issues.append(issue)
             return scoped_issues
         issues: list[ValidationIssue] = []
+
+        # A standalone, complete slide can carry the same retained judgment
+        # as a plan. Field-only views were already checked by validate_plan.
+        if (judgment and slide.title and slide.message and slide.slide_type == "analysis"
+                and len(slide.insight_ids) == 1 and getattr(self.result, "validation_warnings", None)):
+            from adaptive_document_agent.agent.retained_page_sources import bound_authored_slides
+            changed = {}
+            bound_authored_slides(self.result, [slide], caption_mismatches=changed)
+            if slide.id in changed:
+                issues.append(_caption_issue(slide, changed[slide.id]))
 
         by_metric: dict[str, list[Observation]] = {}
         for obs in observations:
@@ -1858,6 +1919,7 @@ class ClaimValidator:
 
         seen_issues: set[tuple] = set()
         shared_predicates: dict[tuple, set[str]] = defaultdict(set)
+        located_claims = defaultdict(list)
 
         for comp_type, comp_text, bullet_idx in components:
             if not comp_text.strip():
@@ -1899,27 +1961,65 @@ class ClaimValidator:
                                     )
                                 )
 
-            clauses = split_into_clauses(comp_text)
-            clause_cursor = 0
-            for clause_index, clause in enumerate(clauses):
-                clause_offset = comp_text.find(clause, clause_cursor)
+            # Identify resource uses while their governing modal is visible.
+            # Split and report on the original copy, preserving all offsets.
+            copy_scope = judgment if (comp_type == "message" or comp_type == "bullet"
+                                       and (not slide.message or slide.message == comp_text)) else None
+            predicates = mask_purpose_nouns(comp_text, judgment=copy_scope)
+            for conflict in predicate_conflicts(comp_text, copy_scope, metric_aliases_map, _metric_occurrences):
+                issues.append(DirectionalClaimIssue(
+                    code="direction_scope_ambiguous", severity="error", stage="presentation",
+                    message=(f"Slide {slide.id} {comp_type}: predicate '{conflict.text}' for "
+                             f"'{conflict.subject}' conflicts with a displayed measure."),
+                    slide_id=slide.id, target_component=comp_type, bullet_index=bullet_idx,
+                    offending_direction=conflict.text, expected_direction="UNRESOLVED_SCOPE",
+                    claim_start=conflict.start, claim_end=conflict.end,
+                    repair_blocked_reason="Recheck the predicate's declared subject against the original statement."))
+            clauses = narrative_clauses(comp_text, copy_scope, split_into_clauses)
+            for clause_index, part in enumerate(clauses):
+                clause, clause_offset = part.text, part.offset
                 clause_cursor = clause_offset + len(clause)
                 if (clause.casefold() in cell_labels
                         and comp_text.startswith(" — ", clause_cursor)):
                     continue
+                predicate_clause = predicates[clause_offset:clause_cursor]
+                metric_spans = [(a, b) for a, b, _ in _metric_occurrences(clause, metric_aliases_map)]
+                anchor = None
+                if part.statement:
+                    candidates = _direction_spans(clause, mask_metric_labels(predicate_clause, metric_aliases_map))
+                    anchor, sourced = direction_owners(
+                        part, candidates, metric_aliases_map, metric_spans,
+                        lambda alias, text: re.search(_metric_alias_pattern(alias), text, re.I))
+                    if anchor and anchor[:2] not in metric_spans:
+                        metric_spans.append(anchor[:2])
+                        metric_spans.sort()
+                    for claim in sourced:
+                        a, b = claim.start, claim.end
+                        if claim.problem:
+                            issues.append(DirectionalClaimIssue(
+                                code="direction_scope_ambiguous", severity="error", stage="presentation",
+                                message=(f"Slide {slide.id} {comp_type}: '{clause[a:b]}' for "
+                                         f"'{claim.owner.subject}' {claim.problem}."),
+                                slide_id=slide.id, target_component=comp_type, bullet_index=bullet_idx,
+                                offending_direction=clause[a:b], expected_direction="UNRESOLVED_SCOPE",
+                                claim_start=clause_offset + a, claim_end=clause_offset + b,
+                                repair_blocked_reason="A source claim requires review against its own citation."))
+                        # Only the numeric association view excludes this occurrence.
+                        # Neither a nearby series nor the sole-series fallback owns it.
+                        predicate_clause = predicate_clause[:a] + " " * (b - a) + predicate_clause[b:]
                 assocs = _associate_clause_direction_spans(
-                    clause,
+                    predicate_clause,
                     metric_aliases_map,
                     metric_values_map,
                     is_only_metric=is_only_metric,
                     only_metric_name=only_metric_name,
+                    bound_metric=anchor,
                 )
                 possessive_ratio = re.match(r"\s*(its\s+(?:ratio|share))\b", clause, re.I)
                 if possessive_ratio:
-                    previous = clauses[clause_index - 1] if clause_index else ""
-                    ratio_metric = _possessive_ratio_metric(clause, previous, metric_series_map)
+                    ratio_metric = _possessive_ratio_metric(clause, part.previous, metric_series_map)
                     ratio_assocs = (_associate_clause_direction_spans(
-                        clause, {ratio_metric: [possessive_ratio[1]]}
+                        predicate_clause, {ratio_metric: [possessive_ratio[1]]}
                     ) if ratio_metric else [])
                     if len(ratio_assocs) != 1:
                         issues.append(DirectionalClaimIssue(
@@ -1930,19 +2030,17 @@ class ClaimValidator:
                         ))
                         continue
                     assocs = ratio_assocs
-                metric_spans = [m.span() for aliases in metric_aliases_map.values() for alias in aliases
-                                for m in re.finditer(_metric_alias_pattern(alias), clause, re.I)]
                 for metric, word, start, end in assocs:
+                    located_claims[comp_type, bullet_idx].append((metric, clause_offset + start, clause_offset + end))
                     shared_predicates[(comp_type, bullet_idx, clause_offset + start,
                                        clause_offset + end)].add(metric)
 
                 for m_name, dir_word, direction_start, direction_end in assocs:
-                    from .direction_scope import nonhistorical_direction
-                    if nonhistorical_direction(clause, direction_start, direction_end):
+                    if nonhistorical_direction(clause, direction_start, direction_end, purposes_checked=True):
                         continue
                     if m_name == "__ambiguous_source_metric__":
                         from .source_qualitative_shape import source_shape_noun
-                        if (comp_type != 'title' and slide.source_pages and source_shape_noun(
+                        if (not anchor and comp_type != 'title' and slide.source_pages and source_shape_noun(
                                 clause, direction_start, direction_end, metric_spans=metric_spans,
                                 periods=[o.period for o in observations if o.period])):
                             # A quoted-source nominal pattern is qualitative
@@ -1971,7 +2069,7 @@ class ClaimValidator:
                     inherited_range, inherited_error = ("", "")
                     if not has_temporal_sequence(clause, assocs, m_name, metric_spans):
                         inherited_range, inherited_error = inherited_period_range(
-                            comp_text, clause_offset + direction_start, scope_text,
+                            part.section, clause_offset - part.section_start + direction_start, scope_text,
                         )
                     if inherited_error:
                         issues.append(DirectionalClaimIssue(
@@ -2171,7 +2269,8 @@ class ClaimValidator:
                                                 code="directional_contradiction",
                                                 message=(
                                                     f"Slide {slide.id} asserts directional movement '{dir_word}' for '{m_name}', "
-                                                    f"supported across {periods_text}. Auto-repairing to explicit period comparison."
+                                                    f"without specifying a comparison period. The evidence supports "
+                                                    f"this direction {periods_text} but other periods differ."
                                                 ),
                                                 severity="error",
                                                 stage="presentation",
@@ -2404,17 +2503,12 @@ class ClaimValidator:
                 continue
             text = (slide.bullets[issue.bullet_index] if issue.target_component == "bullet"
                     and issue.bullet_index is not None else getattr(slide, issue.target_component, ""))
-            matches, cursor = [], 0
-            for clause in split_into_clauses(text):
-                offset = text.find(clause, cursor)
-                cursor = offset + len(clause)
-                for metric, word, start, end in _associate_clause_direction_spans(
-                    clause, metric_aliases_map, metric_values_map, is_only_metric, only_metric_name
-                ):
-                    token = re.search(r"\b" + re.escape(issue.offending_direction) + r"\b",
-                                      clause[start:end], flags=re.IGNORECASE)
-                    if metric == issue.metric_name and token:
-                        matches.append((offset + start + token.start(), offset + start + token.end()))
+            matches = []
+            for metric, start, end in located_claims[issue.target_component, issue.bullet_index]:
+                token = re.search(r"\b" + re.escape(issue.offending_direction) + r"\b",
+                                  text[start:end], flags=re.IGNORECASE)
+                if metric == issue.metric_name and token:
+                    matches.append((start + token.start(), start + token.end()))
             if len(matches) == 1:
                 issue.claim_start, issue.claim_end = matches[0]
         for (component, index, start, end), owners in shared_predicates.items():

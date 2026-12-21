@@ -1,8 +1,9 @@
 """Separate literal qualitative source speech from row-calculated comparisons."""
 import re
-from pydantic import BaseModel,ConfigDict,Field,model_validator,model_serializer
+from pydantic import BaseModel,ConfigDict,Field,PrivateAttr,model_validator,model_serializer
 from adaptive_document_agent.models.executive_brief import BriefQuote
 
+from adaptive_document_agent.services.claim_facts import Fact, Role
 from adaptive_document_agent.services.source_quotes import normalize_quote
 from adaptive_document_agent.services.calendar_claims import bound_period_dates
 from adaptive_document_agent.services.number_words import cardinal_claim_text
@@ -198,6 +199,23 @@ def group_adjacent_source_context(items, *, max_items=8):
 class QualifiedSourceCopy(BaseModel):
     """Model-owned source meaning; no quantity or semantic approval is inferred."""
     model_config=ConfigDict(extra='forbid')
+    # Local only. Recompile from original evidence after loading a selection.
+    _source_fact: Fact | None = PrivateAttr(default=None)
+    _display_topic: str | None = PrivateAttr(default=None)
+
+    def operating_conditions(self, raw):
+        fact = self._source_fact
+        if not fact or not (bound := fact.operating):
+            return ()
+        if (raw != fact.text or self.description != raw or self.scope != bound.attributed_scope
+                or not fact.rows or fact.relation != "reported_cause"):
+            return ()
+        time = bound.timing
+        if not any(q.page == bound.sentence.page and normalize_quote(bound.sentence.text)
+                   in normalize_quote(q.text) for q in self.proof_quotes):
+            return ()
+        return (Fact(Role.CONDITION, time.start, time.end, time.text,
+                     (bound.source_time,), scope=bound.attributed_scope),)
     scope: str = Field(min_length=1,max_length=220,description=
         'Exact bound period labels (for example the supplied FY or interim labels) or '
         'the literal named source discussion scope. Never expand a supplied interim label '
@@ -311,7 +329,11 @@ def _description_without_owned_page_prefix(item):
 
 
 def qualified_source_scope(item):
-    return re.sub(r'^(?:(?:For|In|During|Within)\s+)+','',item.scope.strip(),flags=re.I)
+    scope = re.sub(r'^(?:(?:For|In|During|Within)\s+)+','',item.scope.strip(),flags=re.I)
+    topic = getattr(item, '_display_topic', None)
+    if topic and item.description.startswith(topic + ' — '):
+        return f'{scope} ({topic})'
+    return scope
 
 
 def _source_statement_forms(item):
@@ -319,6 +341,8 @@ def _source_statement_forms(item):
     scope=qualified_source_scope(item)
     description=_description_without_owned_page_prefix(item)
     prefix_removed=description!=item.description.strip()
+    if topic := getattr(item, '_display_topic', None):
+        description = description.removeprefix(topic + ' — ')
     description=description[:1].lower()+description[1:]
     if prefix_removed and not _SOURCE_SENTENCE_START.match(description):
         description='reports that '+description
@@ -573,13 +597,21 @@ def reported_source_components(text,quotes,*,periods=(),labels=(),declared=(),so
              and scope_is_literal(m['scope'])
              and any(normalize_quote(m['quote']) in source for source in sources)]
     spans=[(m.start('clause'),m.end('clause'),m['clause']) for m in matches]
-    for item in declared:
+    from adaptive_document_agent.services.component_membership import membership_conditions
+    declared = tuple(declared)
+    accepted = set()
+    for index, item in enumerate(declared):
         current,legacy=_source_statement_forms(item)
         statement=bound_period_dates(current,periods)
         from .source_context_periods import mask_source_periods
         from .source_table_windows import mask_cited_table_windows
-        description = mask_cited_table_windows(_description_without_owned_page_prefix(item),
-                                               item.proof_quotes, source_pages)
+        from adaptive_document_agent.services.claim_facts import validation_view
+        from adaptive_document_agent.services.source_condition_facts import source_conditions
+        raw = _description_without_owned_page_prefix(item)
+        conditions = (source_conditions(raw, item.proof_quotes) + item.operating_conditions(raw)
+                      + membership_conditions(declared, index, raw, accepted=accepted))
+        description = validation_view(raw, conditions, Role.CONDITION)
+        description = mask_cited_table_windows(description, item.proof_quotes, source_pages)
         # Match the full literal parameter before the date is normalized or masked.
         from adaptive_document_agent.services.source_day_count import (
             literal_day_count_conventions, mask_day_count_conventions)
@@ -605,6 +637,8 @@ def reported_source_components(text,quotes,*,periods=(),labels=(),declared=(),so
                     problems['calendar_binding'] = 'Use the exact source-owned date or reporting label.'
                 if residual:
                     problems['unbound_quantity_in_description'] = residual
+                    if conditions:
+                        problems['bound_conditions'] = [fact.record() for fact in conditions]
                     from .source_context_periods import description_period_feedback
                     problems.update(description_period_feedback(item.description, periods, item.proof_text))
                 if not scope_ok:
@@ -616,7 +650,9 @@ def reported_source_components(text,quotes,*,periods=(),labels=(),declared=(),so
         variants=[statement, bound_period_dates(legacy,periods)] if legacy else [statement]
         for variant in variants:
             pattern=r'(?:^|(?<=\n)|(?<=[.!?])\s+)(?P<clause>'+re.escape(variant)+r')(?=\s|$)'
-            spans.extend((m.start('clause'),m.end('clause'),statement) for m in re.finditer(pattern,text))
+            for match in re.finditer(pattern, text):
+                spans.append((match.start('clause'), match.end('clause'), statement))
+                accepted.add(index)
     spans=sorted(set(spans))
     if not spans:
         return text,[]

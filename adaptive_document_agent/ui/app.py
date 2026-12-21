@@ -325,16 +325,26 @@ def run_app() -> None:
                 "Review page scope before analysis (optional)", value=False,
                 help="Review and confirm selected page ranges before deep analysis begins.",
             )
+        source_only = st.radio("PowerPoint output", ["Analyse document", "Local source slides only"],
+                               horizontal=True, help="The local reading copy makes no model requests.") == "Local source slides only"
         uploaded = st.file_uploader("Upload one PDF", type=["pdf"], accept_multiple_files=False)
-        st.caption("Analysis starts automatically after upload unless page-scope review is enabled.")
+        if not source_only:
+            st.caption("Analysis starts automatically after upload unless page-scope review is enabled.")
         st.caption(f'Each analysis has a {analysis_limit_label()} limit. After that, no new model requests or retries '
                    'start. Completed evidence is retained. In-flight requests may still be billed.')
     from adaptive_document_agent.services.presentation_requirements import budget_request, fixed_presentation_budget
     presentation_budget = fixed_presentation_budget()
+    st.caption("PowerPoint includes up to 20 slides in total. Related measures appear together when comparable. "
+               "Original passages stay in the notes and analysis data.")
     scope_instructions = budget_request(analysis_focus, presentation_budget)
     if not uploaded:
         return
     raw_pdf = uploaded.getvalue()
+    filename = getattr(uploaded,'name','Source.pdf')
+    from .source_reading import render_source_copy
+    if source_only:
+        render_source_copy(st, raw_pdf, filename, select_pages=True)
+        return
     scope_key = _analysis_scope_key(raw_pdf, scope_instructions, settings)
     scope_key = _restore_reporting_retry(st, raw_pdf, scope_instructions, settings, scope_key) or scope_key
     result = st.session_state.get("analysis_result") if st.session_state.get("analysis_result_key") == scope_key else None
@@ -441,6 +451,8 @@ def run_app() -> None:
     if result is None:
         if _analysis_failure(st, scope_key) and not retry_button_shown:
             _retry_analysis_button(st, scope_key)
+        if _analysis_failure(st, scope_key):
+            render_source_copy(st, raw_pdf, filename)
         return
     branding.result_heading(st, result)
     if not is_complete(result):
@@ -448,6 +460,7 @@ def run_app() -> None:
         # Never route this download through finalization, PPT QA or rendering.
         from .analysis_download import render_incomplete
         render_incomplete(st, result, scope_key=scope_key)
+        render_source_copy(st, raw_pdf, filename)
         return
     with st.expander("Rerun analysis or rebuild presentation", expanded=False):
         st.caption("Reanalysis makes new model requests. Rebuilding PowerPoint reuses the existing analysis.")

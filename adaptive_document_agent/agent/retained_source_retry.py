@@ -150,7 +150,13 @@ def repair_retained_source_copy(gateway, result, previous=None, *, driver_wordin
         # source objection against every page on a resumed writer request.
         previous_contract = 'Original-page review failed'
     calculation_bindings = {}
-    if driver_wording_only:
+    planned = record.get('fact_protocol') == 2
+    if planned:
+        from copy import deepcopy
+        from .exhibit_revision import revise_planned
+        record = deepcopy(record)
+        revised = revise_planned(gateway, result, context, selection, record, linked, issues, driver_wording_only)
+    elif driver_wording_only:
         from .chart_driver_wording import revise_driver_wording
         from .review_located_pages import review_page_numbers, keep_used_review_pages
         located = {iid: review_page_numbers(result, feedback['earlier_page_issues'].get(iid, [])) for iid in issues}
@@ -181,9 +187,16 @@ def repair_retained_source_copy(gateway, result, previous=None, *, driver_wordin
             raise ValueError('A local publication-copy correction cannot remove retained numeric inputs.')
         decision.page = page
     _validate_selection(selection, context)
+    judgments = None
+    if planned:
+        from .exhibit_declarations import restored_decisions
+        judgments = restored_decisions(selection, record, context,
+            displays={iid: (result, fields[1]) for iid, fields in linked.items()})
     try:
-        validate_authored_pages(selection, context, result)
+        validate_authored_pages(selection, context, result, judgments=judgments)
     except AuthoredPageErrors as failure:
+        if planned:
+            raise
         rejected = failure.source_context_errors
         if (not driver_wording_only or not rejected or rejected.keys() != failure.by_insight.keys()
                 or not rejected.keys() <= revised.keys() or any(

@@ -137,7 +137,7 @@ def generate_thematic_summary(gateway, result, review, company, *, cancelled=Non
     review.decisions = [SummaryPartDecision(part_id=p.id,
         decision='include' if p.role == 'content' else 'omit',
         reason='Included in a source-grounded theme.' if p.role == 'content'
-        else 'Standalone heading or layout retained in the complete reading.') for p in review.parts]
+        else f'Retained as {p.role} in the complete source reading.') for p in review.parts]
     # Only IDs change in the merge. Each unchanged paragraph was independently
     # reviewed against every owned part; retain those proofs and bind the merge.
     review.plan_audits.append({'theme_review_proofs': proofs, 'compact_digest': compact_digest(pages),

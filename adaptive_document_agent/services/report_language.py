@@ -136,11 +136,35 @@ def requested_language_errors(translated, language):
     return []
 
 
+def _calendar_copy(mapping):
+    """Match old copy inventories only when the current source restored a calendar year."""
+    from .executive_brief import _CALENDAR_YEAR
+
+    def restored(text):
+        for match in reversed(list(_CALENDAR_YEAR.finditer(text))):
+            if text.startswith('%', match.end()):
+                text = text[:match.end()] + text[match.end()+1:]
+        return text
+
+    candidates = {}
+    for original, translated in mapping.items():
+        if '%' not in original:
+            continue
+        source = restored(original)
+        if source == original or source in mapping:
+            continue
+        copy = restored(translated)
+        if copy != translated and not translation_errors(source, copy):
+            candidates.setdefault(source, set()).add(copy)
+    return {k: next(iter(v)) for k, v in candidates.items() if len(v) == 1}
+
+
 def apply_report_language(presentation, result):
     requirements = result.profile.report_requirements
     if not requirements or not requirements.copy_translations:
         return
     mapping = {display_text(k): display_text(v) for k,v in requirements.copy_translations.items()}
+    calendar_copy = _calendar_copy(mapping)
     from .presentation_language import resolve_language
     chinese = primary_display_language(resolve_language(result.profile).language) == 'chinese'
     checked_values = set(mapping.values())
@@ -153,6 +177,8 @@ def apply_report_language(presentation, result):
     def translation(source, *, heading=False):
         if source in mapping:
             return mapping[source]
+        if source in calendar_copy:
+            return calendar_copy[source]
         values = wrapped.get(' '.join(source.split()), set())
         if len(values) == 1:
             return next(iter(values))

@@ -4,6 +4,7 @@ from adaptive_document_agent.models.executive_brief import ExecutiveBrief, Execu
 from adaptive_document_agent.models.summary import SummaryReview
 from adaptive_document_agent.services.executive_brief import validate_executive_brief
 from adaptive_document_agent.services.source_quotes import normalize_quote
+from adaptive_document_agent.services.summary_reference import standalone_reference
 from adaptive_document_agent.validation.presentation_plan_validator import PresentationPlanValidator
 from pydantic import Field
 from adaptive_document_agent.utils.validation_memo import ValidationMemo
@@ -16,6 +17,7 @@ class SummaryEvidenceItem(ExecutiveBriefItem):
     """Reading facts keep their own limit; brief display limits do not apply."""
     label: str = Field(min_length=1, max_length=6000)
     text: str = Field(min_length=1, max_length=6000)
+    evidence: list[BriefQuote] = Field(min_length=1, max_length=512)
 
 
 def annotation_numbers(part, block):
@@ -29,8 +31,10 @@ def annotation_numbers(part, block):
     return PresentationPlanValidator._numbers(annotation) - PresentationPlanValidator._numbers(block.text)
 
 
-def fact_errors(fact, result: PipelineResult, source_text: str, page: int, *, literal_reading=False) -> list[str]:
-    errors = []
+def fact_errors(fact, result: PipelineResult, source_text: str, page: int, *, literal_reading=False,
+                part=None) -> list[str]:
+    from .summary_value_binding import evidence_quotes, value_errors
+    errors = value_errors(fact, result, source_text, page, part)
     if fact.source_pages != [page]:
         errors.append('Each reading fact needs its exact source page')
     if normalize_quote(fact.source_quote) not in normalize_quote(source_text):
@@ -47,7 +51,7 @@ def fact_errors(fact, result: PipelineResult, source_text: str, page: int, *, li
         return errors
     from .source_quotes import split_literal_quote
     try:
-        chunks = split_literal_quote(fact.source_quote)
+        chunks = [chunk for quote in evidence_quotes(fact) for chunk in split_literal_quote(quote)]
     except ValueError as exc:
         return errors + [str(exc)]
     brief = ExecutiveBrief(title='Summary', items=[SummaryEvidenceItem(label=fact.label, text=fact.text,
@@ -128,10 +132,14 @@ def _reading_errors(review: SummaryReview, result: PipelineResult, *, complete_s
         # their own literal passage; context cannot lend them values or units.
         if annotation_numbers(part, block):
             errors.append('Summary part title/reading note contains unsupported numbers')
+        location = f'Page {block.page}, lines {part.start_line}-{part.end_line}'
+        if part.role == 'reference':
+            if part.facts or not standalone_reference(source):
+                errors.append(f'{location}: a standalone reference requires a literal pointer with no facts')
         if part.role in {'layout', 'heading'} and part.facts:
             errors.append('Layout-only material cannot supply factual slide copy')
         if part.role == 'content' and not part.facts:
-            errors.append('Every substantive Summary part needs a supported fact for complete coverage')
+            errors.append(f'{location}: Every substantive Summary part needs a supported fact for complete coverage')
         visible_length = len(' '.join(source.split()))
         if part.role == 'heading' and (visible_length > 180 or len([line for line in source.splitlines() if line.strip()]) > 2):
             errors.append('Heading-only classification cannot hide a substantive source passage')
@@ -143,8 +151,10 @@ def _reading_errors(review: SummaryReview, result: PipelineResult, *, complete_s
                 if visible_length > 180:
                     errors.append('Layout-only classification cannot hide a substantive source passage')
                 errors.append('Nonblank layout needs source header/footer evidence; re-read this range for substantive content')
+        if part.bound_fact_indices != tuple(i for i, f in enumerate(part.facts) if f.value_evidence):
+            errors.append('Summary part lost or changed its measured facts')
         for fact in part.facts:
-            errors.extend(fact_errors(fact, result, source, block.page, literal_reading=True))
+            errors.extend(fact_errors(fact, result, source, block.page, literal_reading=True, part=part))
     for block in review.source_blocks:
         spans = sorted((p for p in review.parts if p.block_id == block.id), key=lambda p: p.start_line)
         end = 0
@@ -233,6 +243,9 @@ def presentation_errors(review: SummaryReview, slide_pages, result: PipelineResu
             if known and item.continuation_group:
                 continuations.setdefault(item.continuation_group,[]).append(item)
             elif known:
+                from .summary_value_binding import publication_value_errors
+                errors.extend(publication_value_errors(item, [(p, f) for p in known for f in p.facts
+                    if f.source_quote == item.source_quote], result))
                 if item.reading_fact_copy and not any(f.text==item.text and f.source_quote==item.source_quote
                         for f in known[0].facts):
                     errors.append('Reading layout changed a model-authored fact')
@@ -267,6 +280,9 @@ def presentation_errors(review: SummaryReview, slide_pages, result: PipelineResu
         fact = SummaryFact(label=first.label,text=''.join(item.text for item in ordered),
                            source_quote=first.source_quote,source_pages=first.source_pages)
         part = parts[first.part_ids[0]]
+        from .summary_value_binding import publication_value_errors
+        errors.extend(publication_value_errors(fact, [(parts[pid], f) for pid in first.part_ids
+            for f in parts[pid].facts if f.source_quote == fact.source_quote], result))
         if first.reading_fact_copy and not any(f.text==fact.text and f.source_quote==fact.source_quote
                                                 for f in part.facts):
             errors.append('Reading layout changed a model-authored fact')

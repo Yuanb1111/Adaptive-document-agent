@@ -91,6 +91,7 @@ def export_pptx_with_report(
     preflight or visual verification. The raw builder is not a verified export API.
     """
     from .qa_reporter import CriticalQAError, run_comprehensive_qa
+    from .pipeline_completion import require_valid_evidence
     from .presentation_visual_qa import verify_presentation
     from .presentation_artwork import validate_artwork
     artwork = validate_artwork(artwork)
@@ -101,6 +102,7 @@ def export_pptx_with_report(
     notify = progress or (lambda _: None)
     from .company_summary import require_verified_introduction
     require_verified_introduction(result)
+    require_valid_evidence(result)
     notify("Checking PowerPoint evidence")
     from adaptive_document_agent.agent.presentation_plan_recovery import PresentationPlanRecovery
     from .finalization import assert_stable

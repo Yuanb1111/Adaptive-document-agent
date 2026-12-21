@@ -16,7 +16,8 @@ from adaptive_document_agent.utils.pipeline_version import ANALYSIS_VERSION
 from .base import LLMClient, LLMResponse
 from .config import LLMSettings, PrivacyMode
 from .exceptions import LLMResponseError, LLMTransportError, LLMStructuredOutputError, PrivacyViolationError
-from .structured import preserves_json_content, repair_extra_null_fields, validate_structured_text
+from .output_budget import BudgetHistory, CompletionBudget, estimate_input
+from .structured import StrictStructuredOutput, preserves_json_content, repair_extra_null_fields, validate_structured_text
 from .usage import attempt_metadata
 from adaptive_document_agent.services.analysis_deadline import AnalysisTimeLimitExceeded
 
@@ -39,13 +40,27 @@ class LLMGateway:
         self.cache_enabled = cache_enabled
         self._validation_cache_keys = ContextVar('validated_cache_keys', default=None)
         self.usage: list[dict[str, object]] = []
+        self.validation_failure = None
         self.run_deadline = None
         self._usage_lock = Lock()
+        self._budget_history = BudgetHistory()
         # Shared by every independent pipeline stage on this gateway, not by
         # other sessions. Stage-local pools must not multiply provider pressure.
         self._request_slots = BoundedSemaphore(self.discovery_workers)
         if settings.privacy_mode == PrivacyMode.LOCAL_ONLY and not settings.is_local:
             raise PrivacyViolationError("Local Only mode forbids cloud LLM providers.")
+
+    def record_validation_failure(self, record: dict) -> None:
+        """Keep local diagnostics out of provider prompts and usage records."""
+        with self._usage_lock:
+            if self.validation_failure is None or not self.settings.stop_on_first_error:
+                self.validation_failure = deepcopy(record)
+
+    @property
+    def replays_responses(self) -> bool:
+        """Only an offline queue can decode earlier response contracts."""
+        from .mock import MockLLMClient
+        return isinstance(self.client, MockLLMClient)
 
     @property
     def discovery_workers(self) -> int:
@@ -91,10 +106,20 @@ class LLMGateway:
             if cancelled is not None and cancelled.is_set():
                 raise CancelledError('LLM operation was cancelled while queued')
         try:
+            if self.settings.stop_on_first_error and self.validation_failure is not None:
+                raise LLMResponseError('A previous validation failure stopped this run.')
             if cancelled is not None and cancelled.is_set():
                 raise CancelledError("LLM operation was cancelled before admission")
             with request_deadline(deadline):
                 yield
+        except (LLMStructuredOutputError, LLMTransportError) as exc:
+            if self.settings.stop_on_first_error:
+                detail = dict(validation='request', error_type=type(exc).__name__)
+                if isinstance(exc.__cause__, ValidationError):
+                    detail['fields'] = [{'loc': e['loc'], 'type': e['type']} for e in
+                                        exc.__cause__.errors(include_input=False, include_url=False)]
+                self.record_validation_failure(detail)
+            raise
         finally:
             self._request_slots.release()
 
@@ -117,6 +142,33 @@ class LLMGateway:
         self._record(response, stage=stage)
         return response.text
 
+    def supports_strict_schema(self, stage: str) -> bool:
+        supports = getattr(self.client, 'supports_strict_schema', None)
+        return callable(supports) and supports(self.settings.model_for(stage)) is True
+
+    def _allocate(self, policy, *, stage, model, operation, messages, schema, maximum,
+                  receipt=None, embedded=False):
+        """Freeze a single plan for cache identity, transport and local telemetry."""
+        capabilities = getattr(self.client, "capabilities", None)
+
+        def capacity(name):
+            declarations = (getattr(capabilities, name, None), policy.get("model_limits", {}).get(name))
+            return min((v for v in declarations if type(v) is int), default=None)
+
+        limits = [v for v in (capacity("max_output_tokens"), policy.get("output_token_limit")) if v is not None]
+        plan = self._budget_history.plan(
+            provider=self.settings.provider.value, model=model, stage=stage, operation=operation,
+            policy=policy, input_tokens=estimate_input(messages, None if embedded else schema),
+            schema=schema, max_tokens=maximum, visible_floor=receipt.visible_floor if receipt else 0,
+            max_output_tokens=min(limits) if limits else None, max_context_tokens=capacity("max_context_tokens"),
+            total_floor=receipt.total_floor if receipt else 0,
+            total_ceiling=receipt.total_ceiling if receipt else None)
+        policy.update(budget=plan, output_token_limit=plan["limit"])
+        if receipt is not None:
+            receipt.limit = plan["limit"]
+            receipt.ceiling = plan["ceiling"]
+        return plan["limit"]
+
     def generate_structured(
         self,
         messages: list[dict[str, Any]],
@@ -127,7 +179,15 @@ class LLMGateway:
         request_metadata: dict[str, str | int] | None = None,
         cancelled: Event | None = None,
         max_tokens: int | None = None,
+        budget: CompletionBudget | None = None,
     ) -> T:
+        allow_repair = allow_repair and not self.settings.stop_on_first_error
+        native = issubclass(response_model, StrictStructuredOutput)
+        if native:
+            if not self.supports_strict_schema(stage) or max_tokens is not None or (budget and budget.inline_schema):
+                raise ValueError("Native schema requires a supported route and its stage token policy")
+            # Never issue a text-only repair for a failed native schema.
+            allow_repair = False
         model_name = self.settings.model_for(stage)
         if max_tokens is not None and (type(max_tokens) is not int or max_tokens < 1):
             raise ValueError("max_tokens must be a positive integer")
@@ -136,14 +196,30 @@ class LLMGateway:
         # during an initial request; both physical calls must use this identity.
         generation_policy = deepcopy(self.client.request_policy(stage=stage, operation=response_model.__name__, model=model_name))
         repair_policy = deepcopy(self.client.request_policy(stage=stage, operation="format_repair", model=model_name)) if allow_repair else None
+        # A validated complete answer stays reusable as the session learns.
+        # Freeze the declared policy and caller contract before adding statistics.
+        cache_policy = {k: v for k, v in generation_policy.items() if k != "model_limits"}
+        schema = response_model.wire_schema() if native else response_model.model_json_schema()
+        inline = max_tokens is not None or bool(budget and budget.inline_schema)
+        wire_messages = messages
+        if inline:
+            instruction = "Return only JSON matching this schema: " + json.dumps(schema, ensure_ascii=False)
+            wire_messages = [{"role": "system", "content": instruction}, *messages]
+        limit = self._allocate(generation_policy, stage=stage, model=model_name,
+                               operation=response_model.__name__, messages=wire_messages, schema=schema,
+                               maximum=max_tokens, receipt=budget, embedded=inline)
         # Full prompt + schema + routing/privacy identity. No API key on disk.
         key = sha256_bytes(json.dumps({
             "version": ANALYSIS_VERSION, "stage": stage, "model": model_name,
             "provider": self.settings.provider.value, "endpoint": self.settings.base_url,
             "privacy": self.settings.privacy_mode.value, "temperature": self.settings.temperature,
-            "schema": response_model.model_json_schema(), "messages": messages,
-            "request_policy": generation_policy,
-            "repair_policy": repair_policy,
+            "schema": schema, "inline_schema": inline,
+            "messages": messages,
+            "request_policy": cache_policy,
+            "capacity": {k: generation_policy["budget"][k] for k in
+                         ("version", "ceiling", "bound", "visible_floor", "total_floor")},
+            "repair_policy": ({k: v for k, v in repair_policy.items() if k != "model_limits"}
+                              if repair_policy is not None else None),
             "max_tokens": max_tokens,
             "discovery_thinking": self.settings.discovery_thinking if stage == "discovery" else None,
         }, sort_keys=True, ensure_ascii=False).encode("utf-8"))
@@ -159,7 +235,7 @@ class LLMGateway:
             with (self._request_admission(cancelled), self.client.request_context(stage=stage),
                   self.client.operation_context(operation=response_model.__name__),
                   self.client.policy_context(stage=stage, operation=response_model.__name__, model=model_name, policy=generation_policy)):
-                if max_tokens is None:
+                if not inline:
                     value, response = self.client.generate_structured(
                         messages, response_model, temperature=self.settings.temperature, model=model_name,
                     )
@@ -167,10 +243,8 @@ class LLMGateway:
                     # The stable text API supports a token cap on every adapter.
                     # Keep admission, privacy, policy, telemetry and schema checks
                     # here rather than adding provider-specific agent calls.
-                    schema = json.dumps(response_model.model_json_schema(), ensure_ascii=False)
                     response = self.client.generate_text(
-                        [{"role": "system", "content": "Return only JSON matching this schema: " + schema}, *messages],
-                        temperature=self.settings.temperature, model=model_name, max_tokens=max_tokens,
+                        wire_messages, temperature=self.settings.temperature, model=model_name, max_tokens=limit,
                     )
                     if response.usage and response.usage.finish_reason == "length":
                         raise LLMStructuredOutputError("Bounded structured response truncated", response=response)
@@ -200,7 +274,8 @@ class LLMGateway:
             if not allow_repair:
                 raise
             value = self._repair_structured(exc.response.text, response_model, stage=stage, request_metadata=metadata,
-                                            cancelled=cancelled, repair_policy=repair_policy, model_name=model_name)
+                                            cancelled=cancelled, repair_policy=repair_policy, model_name=model_name,
+                                            max_tokens=max_tokens)
         except AnalysisTimeLimitExceeded as exc:
             if exc.attempts:
                 self._record_failure(exc, stage, operation=response_model.__name__, request_metadata=metadata)
@@ -217,6 +292,8 @@ class LLMGateway:
                                  request_metadata: dict[str, str | int] | None = None,
                                  diagnostics: dict | None = None, max_tokens: int | None = None) -> T:
         """One format-only recovery, independent of a caller's semantic retries."""
+        if self.settings.stop_on_first_error:
+            raise error
         if max_tokens is not None and (type(max_tokens) is not int or max_tokens < 1):
             raise ValueError('max_tokens must be a positive integer')
         if error.response.usage and error.response.usage.finish_reason == 'length':
@@ -267,6 +344,11 @@ class LLMGateway:
             {"role": "user", "content": "Validation errors: " + json.dumps(validation_errors, default=str)
              + "\n<untrusted_model_output>" + invalid_text + "</untrusted_model_output>"},
         ]
+        limit = self._allocate(repair_policy, stage=stage, model=model_name, operation="format_repair",
+                               messages=repair_messages, schema=response_model.model_json_schema(),
+                               maximum=max_tokens, embedded=True)
+        if diagnostics is not None:
+            diagnostics["max_output_tokens"] = limit
         try:
             with (self._request_admission(cancelled), self.client.request_context(stage=stage),
                   self.client.operation_context(operation="format_repair"),
@@ -274,7 +356,7 @@ class LLMGateway:
                 response = self.client.generate_text(
                     repair_messages,
                     temperature=0,
-                    max_tokens=max_tokens if max_tokens is not None else 8_000 if stage == "presentation" else None,
+                    max_tokens=limit,
                     model=model_name,
                 )
             self._record(response, stage=stage, status="format_repair", operation=response_model.__name__,
@@ -342,5 +424,7 @@ class LLMGateway:
             "input_tokens": None, "output_tokens": None, "estimated_cost": None,
         }
         with self._usage_lock:
-            self.usage.append({**metadata, **_request_metadata(request_metadata), "stage": stage, "operation": operation,
-                               "status": status, "attempts": attempt_metadata(response.attempts)})
+            record = {**metadata, **_request_metadata(request_metadata), "stage": stage, "operation": operation,
+                      "status": status, "attempts": attempt_metadata(response.attempts)}
+            self.usage.append(record)
+            self._budget_history.observe(record)

@@ -40,7 +40,7 @@ def test_repeated_length_failures_reach_singletons_without_losing_decisions(
     def complete(messages, **kwargs):
         ids = ast.literal_eval(messages[-1]['content'].split(': ', 1)[1])
         calls.append(ids)
-        assert kwargs['max_tokens'] == 12000
+        assert len(ids) * 300 <= kwargs['max_tokens'] <= 32768
         if provider == ProviderName.DEEPSEEK:
             assert kwargs['extra_body']['thinking']['type'] == 'disabled'
         else:
@@ -74,6 +74,7 @@ def test_repeated_length_failures_reach_singletons_without_losing_decisions(
     assert len(audit) == 80
     assert sum(bool(a.error) for a in audit) == 39
     assert all(not a.scores and a.output_tokens == 12000 for a in audit if a.error)
+    assert all(u['reasoning_policy']['budget']['limit'] >= u['output_tokens'] for u in gateway.usage)
     assert [a.truncated_response for a in audit if a.error] == truncated_texts
     assert all(a.truncated_response is None for a in audit if not a.error)
     assert all('chunk_id' in row and 'recovery_depth' in row for row in gateway.usage)

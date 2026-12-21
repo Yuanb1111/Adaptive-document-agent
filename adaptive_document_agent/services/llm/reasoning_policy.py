@@ -11,8 +11,9 @@ from urllib.parse import urlparse
 from .config import LLMSettings, ProviderName
 from .costs import direct_deepseek
 from .credentials import DEFAULT_ENDPOINTS, provider_endpoint
+from .output_budget import BUDGET_VERSION
 
-REASONING_POLICY_VERSION = "operation-reasoning-v11"
+REASONING_POLICY_VERSION = "operation-reasoning-v12"
 # Documented model IDs, independent of pricing data. New aliases/models do not
 # inherit transport capabilities by prefix. See docs/LLM_REASONING_POLICY.md.
 _DEEPSEEK_THINKING_MODELS = frozenset({"deepseek-flash", "deepseek-v4-flash", "deepseek-v4-pro"})
@@ -100,19 +101,6 @@ _SIMPLE_OPERATIONS = frozenset({("presentation", "IntroductionPages"), ("report"
                               ("semantic", "SemanticResolutionRecovery"),
                               ("planner", "SemanticCandidateScores")})
 
-# Bound structured responses without changing evidence or numerical validation.
-_OUTPUT_LIMITS = {('planner', 'SemanticCandidateScores'): 12000,
-                  ('semantic', 'SemanticResolution'): 12000,
-                  ('semantic', 'SemanticResolutionRecovery'): 12000,
-                  ('presentation', 'TakeawayCorrection'): 2000,
-                  ('presentation', 'SummaryThemePlan'): 12000,
-                  ('presentation', 'SummaryReadBatch'): 12000,
-                  ('presentation', 'CompactSummaryDraft'): 8000,
-                  ('presentation', 'CompactSummaryReview'): 8000,
-                  ('presentation', 'SummaryStringRepairs'): 3000,
-                  ('presentation', 'SummarySynthesisRevision'): 8000,
-                  ('presentation', 'SummaryBodyAllocation'): 8000}
-
 
 def reasoning_parameters(options: dict[str, Any]) -> dict[str, Any]:
     """Copy only the bounded, non-secret reasoning controls for audit records."""
@@ -123,6 +111,30 @@ def reasoning_parameters(options: dict[str, Any]) -> dict[str, Any]:
     if isinstance(thinking, dict) and thinking.get("type") in {"enabled", "disabled"}:
         result["thinking"] = {"type": thinking["type"]}
     return result
+
+
+def loaded_limits(settings: LLMSettings, model: str) -> dict[str, int]:
+    """Only exact, already-loaded provider entries can narrow capacity.
+
+    max_input_tokens is not necessarily the combined context size. Neither an
+    ambiguous max_tokens field nor a similar model name establishes a bound.
+    """
+    provider = settings.provider
+    if (provider not in {ProviderName.OPENAI, ProviderName.GEMINI, ProviderName.DEEPSEEK, ProviderName.OPENROUTER}
+            or provider_endpoint(provider, settings.base_url) != DEFAULT_ENDPOINTS[provider]):
+        return {}
+    sdk = sys.modules.get("litellm")
+    catalog = vars(sdk).get("model_cost") if sdk is not None and hasattr(sdk, "__dict__") else None
+    if not isinstance(catalog, dict):
+        return {}
+    name = model.removeprefix(provider.value + "/")
+    entry = catalog.get(f"{provider.value}/{name}")
+    if entry is None and provider == ProviderName.OPENAI:
+        entry = catalog.get(name)
+    if not isinstance(entry, dict) or entry.get("litellm_provider") != provider.value:
+        return {}
+    return {key: value for key in ("max_output_tokens", "max_context_tokens")
+            if type(value := entry.get(key)) is int and 0 < value <= 1_000_000_000}
 
 
 def _supports_low_effort(settings: LLMSettings, model: str) -> bool:
@@ -201,6 +213,11 @@ def request_reasoning_policy(settings: LLMSettings, *, stage: str | None,
                                 and model.removeprefix("openai/") in _DOCUMENTED_OPENAI_LOW_EFFORT_MODELS
                                 and _supports_low_effort(settings, model))
     simple = operation == "format_repair" or (stage, operation) in _SIMPLE_OPERATIONS or luna_description_rewrite
+    # With no correction pass, the author must reconcile the source, scope
+    # and semantic ownership of the entire selection on the first response.
+    strict_exhibits = (stage, operation) == ("presentation", "SelectedExhibitCopy") and settings.stop_on_first_error
+    if strict_exhibits:
+        simple = False
     intent = "reduce" if simple and settings.simple_task_reasoning == "reduced" else "preserve"
     options: dict[str, Any] = {}
     status = "provider_default"
@@ -224,9 +241,7 @@ def request_reasoning_policy(settings: LLMSettings, *, stage: str | None,
             options = {"reasoning_effort": "low"}
             intent = "reduce"
         status = "requested" if options else "unsupported"
-    result = {"version": REASONING_POLICY_VERSION, "operation": operation,
+    return {"version": REASONING_POLICY_VERSION, "operation": operation, "budget_version": BUDGET_VERSION,
+            "model_limits": loaded_limits(settings, model),
             "intent": intent, "status": status, "requested": reasoning_parameters(options),
             "options": options}
-    if (stage, operation) in _OUTPUT_LIMITS:
-        result['output_token_limit'] = _OUTPUT_LIMITS[stage, operation]
-    return result

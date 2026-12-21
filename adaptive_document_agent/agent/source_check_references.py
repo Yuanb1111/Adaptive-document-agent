@@ -1,5 +1,6 @@
 """Lossless page-local quote addresses for supplementary source reading."""
 from copy import deepcopy
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
@@ -33,6 +34,35 @@ def reference_schema(schema):
     quote_type = schema.model_fields['quotes'].annotation.__args__[0]
     return create_model(schema.__name__, __base__=schema,
         quotes=(list[SourceQuoteReference | quote_type], Field(default_factory=list, max_length=8)))
+
+
+def single_read_schema(schema, blocks, *, native):
+    """Budget the answer and its scope before generation, independently of verbatim evidence."""
+    from adaptive_document_agent.services.llm.structured import StrictStructuredOutput
+
+    allowed = tuple(key for key, block in blocks.items() if block["text"].strip())
+    if not allowed:
+        raise ValueError("No literal source blocks available")
+    reference = create_model("BoundSourceReference", __base__=SourceQuoteReference,
+                             ref=(Literal.__getitem__(allowed), ...))
+    config = dict(__base__=StrictStructuredOutput) if native else dict(__config__=ConfigDict(extra="forbid"))
+    return create_model(schema.__name__, **config,
+        found=(bool, ...),
+        answer=(str, Field(min_length=1, max_length=700, description=(
+            "Answer the requested question in one or two short sentences. Aim for 350 characters. "
+            "Keep supporting detail in the linked source blocks."))),
+        boundary=(str, Field(min_length=1, max_length=499, description=(
+            "State the material qualifications or limits of this search. Aim for 200 characters. "
+            "Never infer document-wide absence from these pages."))),
+        quotes=(list[reference], Field(max_length=8)))
+
+
+def join_finding(response):
+    """Preserve both complete fields and all references, without truncation."""
+    if not response.answer.strip() or not response.boundary.strip():
+        raise ValueError("A source answer and its search boundary must both be nonblank")
+    return dict(found=response.found, finding=response.answer + " " + response.boundary,
+                quotes=[q.model_dump() for q in response.quotes])
 
 
 def expand_source_quotes(value: dict, blocks: dict) -> dict:

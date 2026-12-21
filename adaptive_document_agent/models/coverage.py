@@ -47,7 +47,7 @@ class SourceCoverage(BaseModel):
     selection_output_token_limit: int | None = None
     # Largest source-read allowance used in this ledger, including a bounded
     # capacity reread. Source selection records its separate bound above.
-    max_output_tokens_per_call: int = 2048
+    max_output_tokens_per_call: int = 0
     notes: list[str] = Field(default_factory=list)
     # Source checks search bounded excerpts; they never certify non-disclosure.
     full_source_review_complete: bool = False

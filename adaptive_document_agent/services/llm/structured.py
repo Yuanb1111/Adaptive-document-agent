@@ -6,10 +6,25 @@ import json
 import re
 from typing import TypeVar
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 
 T = TypeVar("T", bound=BaseModel)
+
+
+class StrictStructuredOutput(BaseModel):
+    """Opt-in contract for native schema generation and exact JSON validation."""
+
+    model_config = ConfigDict(extra='forbid', strict=True, allow_inf_nan=False)
+
+    @classmethod
+    def wire_schema(cls) -> dict:
+        """Check the exact native contract locally, without dropping validation constraints."""
+        from .native_schema import inspect_schema
+
+        schema = cls.model_json_schema()
+        inspect_schema(schema).require_capacity()
+        return schema
 
 
 def unique_json_object(pairs):
@@ -76,6 +91,10 @@ def preserves_json_content(original: str, repaired: str) -> bool:
 
 def validate_structured_text(text: str, response_model: type[T]) -> T:
     """Validate exact JSON or one JSON value wrapped in harmless model prose."""
+    if issubclass(response_model, StrictStructuredOutput):
+        # Reject duplicate keys before a decoder can silently keep the last
+        # decision. A second JSON value or trailing prose also fails closed.
+        return response_model.model_validate(json.loads(text, object_pairs_hook=unique_json_object))
     candidates = _json_candidates(text)
     if candidates:
         # A schema failure belongs to the outer response. Never accept an inner

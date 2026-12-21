@@ -3,6 +3,8 @@
 from dataclasses import dataclass
 import re
 
+from .noun_forms import regular_singular
+
 
 SHARE_WORD = re.compile(r"\b(?:shares?|proportions?|percentage of (?:the )?total)\b", re.I)
 _UP = re.compile(r"\b(?:increas\w*|rais\w*|rose|rising|grew|growing|higher|larger|expand\w*|gain\w*)\b", re.I)
@@ -84,12 +86,8 @@ def _row_mentions(selected, text):
         # Regular singular attributive forms retain the same explicit category
         # ("sensors" -> "sensor"). Ambiguous aliases still resolve to several
         # rows and fail the subject check below; no semantic synonym is added.
-        if words and len(words[-1]) > 3:
-            last = words[-1]
-            if last.casefold().endswith("ies"):
-                forms.append([*words[:-1], last[:-3] + "y"])
-            elif last.casefold().endswith("s") and not last.casefold().endswith(("ss", "us", "is")):
-                forms.append([*words[:-1], last[:-1]])
+        if words and (singular := regular_singular(words[-1])):
+            forms.append([*words[:-1], singular])
         prefix = tuple(word.casefold() for word in words[:-1])
         if prefix in prefixes and prefixes[prefix] == {row}:
             forms.append(words[:-1])

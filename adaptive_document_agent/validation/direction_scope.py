@@ -8,14 +8,17 @@ from typing import Callable
 
 from adaptive_document_agent.models import Observation
 from adaptive_document_agent.document_model.period_semantic_validator import extract_period_basis
+from .decision_purpose import purpose_spans
 
 
 DirectionSpan = tuple[str, str, int, int]
 
 
-def nonhistorical_direction(clause: str, start: int, end: int) -> bool:
+def nonhistorical_direction(clause: str, start: int, end: int, *, purposes_checked: bool = False) -> bool:
     """Recognize a maturity idiom or an explicit prospective decision condition."""
     prefix, word, suffix = clause[:start], clause[start:end].casefold(), clause[end:]
+    if not purposes_checked and (start, end) in purpose_spans(clause):
+        return True
     if word in {'fall','falls','fell'} and re.search(
             r'\b(?:as\s+(?:they|it)|(?:obligations?|liabilit(?:y|ies)|payments?|debts?|balances?))\s*$',
             prefix, re.I):
@@ -44,13 +47,6 @@ def nonhistorical_direction(clause: str, start: int, end: int) -> bool:
                 and re.match(r'\s+(?:will|could|might|would)\s+recur(?=[.!?]?$|\s+or\s+whether\b)', suffix, re.I)):
             return True
     if word in {'growth', 'expansion'}:
-        # The object of a prospective ability to fund two activities does not
-        # describe a change in the funding source. Do not match a dated target.
-        if (re.search(r'\b(?:whether|if)\s+(?:[\w-]+\s+){1,7}(?:can|could|would|will)\s+'
-                      r'(?:support|fund|finance|sustain)\s+(?:[\w-]+\s+){1,3}and\s+$', prefix, re.I)
-                and re.fullmatch(r'(?:\s+without\s+(?:relying|depending|drawing)\s+on\s+'
-                                 r'[\w-]+(?:\s+[\w-]+){0,5})?[.!?]?\s*', suffix, re.I)):
-            return True
         # In an attribution to a class of costs, the noun modifies “costs”.
         # Separate actual movement verbs and unqualified growth claims still bind.
         if (re.search(r'\battribut(?:e|es|ed)\b[^.;,]*?\bto\s+(?:(?:[\w-]+\s+){1,3}and\s+)?$', prefix, re.I)

@@ -35,7 +35,9 @@ class BorderlessTableExtractor:
             text = page.extract_text(x_tolerance=2, y_tolerance=3) or ""
         else:
             text = getattr(page, "text", "") or ""
-        sources = source_lines(page, text, self._clean_line)
+        from .borderless_layout import reading_words
+        words = reading_words(page) if not hasattr(page, 'extract_words') else None
+        sources = source_lines(page, text, self._clean_line, words=words)
         lines = [self._clean_line(source.text) for source in sources]
         candidates = []
         for index, line in enumerate(lines):
@@ -69,9 +71,12 @@ class BorderlessTableExtractor:
                 continue
             if not years and not has_dot_leaders:
                 continue
-            periods = self._expand_periods(years, maximum_values, lines, year_index)
+            reference = (year_index is not None and len(years) + 1 == maximum_values
+                         and re.match(r"(?i)^(notes?|references?|refs?\.?|附注|附註)\s+(?=(?:19|20)\d{2})", lines[year_index]))
+            measure_count = maximum_values - int(bool(reference))
+            periods = self._expand_periods(years, measure_count, lines, year_index)
             if year_index is not None and all(_YEAR.fullmatch(year) for year in years):
-                resolved = geometric_periods(sources[max(0, year_index-4):year_index], sources[year_index], maximum_values)
+                resolved = geometric_periods(sources[max(0, year_index-4):year_index], sources[year_index], measure_count)
                 if resolved:
                     periods = resolved
             headers = self._headers(lines, year_index, group[0].line_index, maximum_values)
@@ -90,7 +95,10 @@ class BorderlessTableExtractor:
                 if year_index is not None:
                     header_lines = lines[:year_index+1] + [s.text for s in header_sources]
                     headers = self._headers(header_lines, year_index, len(header_lines), maximum_values)
-            headers = geometric_headers(header_sources, anchors, headers)
+            positioned = {} if words and any(
+                re.search(r'(?<!\S)\(?[%％]\)?(?!\S)', line.text) and len(line.spans) > 1
+                for line in header_sources) else None
+            headers = geometric_headers(header_sources, anchors, headers, percent_headers=positioned)
             from .grouped_unit_headers import grouped_unit_headers
             grouped = grouped_unit_headers(header_sources,
                 sources[max(0,year_index-3):year_index] if year_index is not None else [], anchors)
@@ -99,8 +107,12 @@ class BorderlessTableExtractor:
             if year_index is not None:
                 from .grouped_unit_headers import qualified_year_periods
                 periods = qualified_year_periods(sources[year_index], sources[max(0,year_index-3):year_index], periods)
-            audit_statuses = (geometric_audit_statuses(header_sources, sources[year_index], maximum_values)
+            audit_statuses = (geometric_audit_statuses(header_sources, sources[year_index], measure_count)
                               if year_index is not None else ["unknown"] * maximum_values)
+            if reference:
+                periods = [None, *periods]
+                audit_statuses = ["unknown", *audit_statuses]
+                headers[0] = reference.group(1)
             alignments = {r.line_index: align_sparse_values(r.values, r.boxes, anchors, maximum_values)
                           for r in group if len(r.values) < maximum_values}
             row_specs = self._rows_with_sections(group, lines, maximum_values, alignments=alignments, header_index=year_index, sources=sources)
@@ -111,6 +123,14 @@ class BorderlessTableExtractor:
                 raw_rows.insert(0, [sources[vertical_header].text, *([None] * maximum_values)])
             raw_header_sources = (sources[max(0, year_index-4):group[0].line_index] if year_index is not None
                                   else header_sources)
+            from .comparison_context import movement_subject
+            title_lines = []
+            if year_index is not None and year_index >= 5:
+                # A two-line title can straddle the retained header window.
+                extra = lines[max(0,year_index-6):year_index-4]
+                current = " ".join(s.text for s in raw_header_sources)
+                if not movement_subject(current) and movement_subject(" ".join([*extra, current])):
+                    title_lines = extra
             # Label footnote markers are literal source content. Analytical
             # labels may omit attached notes; the appendix must retain them.
             for row in group:
@@ -173,6 +193,8 @@ class BorderlessTableExtractor:
                     col_currs.append(currency)
                     col_scales.append(scale)
 
+            if reference:
+                col_types[1], col_currs[1], col_scales[1] = "reference", None, None
             tables.append(
                 ExtractedTable(
                     table_id=table_id,
@@ -189,6 +211,8 @@ class BorderlessTableExtractor:
                     raw_cells_include_headers=False,
                     bbox=bbox,
                     raw_header_lines=[s.text for s in raw_header_sources],
+                    positioned_percent_headers=positioned,
+                    raw_context_lines=title_lines,
                     unit_header=next((s.text for s in raw_header_sources if re.search(
                         r'(?i)\b(?:RMB|CNY|USD|HKD|EUR|GBP)\b.*\b(?:thousands?|millions?|billions?)\b', s.text)), None),
                     raw_body_lines=[s.text for s in body_sources],
@@ -203,6 +227,8 @@ class BorderlessTableExtractor:
                              (["Sparse rows have ambiguous column alignment; raw cells retained but not interpreted."] if has_ambiguous_rows else []),
                 )
             )
+        from .comparison_context import paired_schedule_context
+        paired_schedule_context(tables)
         return tables
 
     @staticmethod
@@ -216,6 +242,9 @@ class BorderlessTableExtractor:
         if cls._nearest_year_header([line, ''], 1)[0] is None:
             return False
         prefix = line[:_PERIOD_TOKEN.search(line).start()].strip()
+        from .source_period_groups import REFERENCE_HEADER
+        if REFERENCE_HEADER.fullmatch(prefix):
+            return True
         # Labelled year tiers need an immediately preceding date caption.
         # A metric whose amounts happen to be 2021/2022 remains a body row.
         return not prefix or index > 0 and bool(cls._date_header(lines[index-1]))
@@ -230,7 +259,11 @@ class BorderlessTableExtractor:
         # A list marker preceding a word belongs to the label, not the first
         # value. Keep real minus signs, parenthesised losses and empty cells.
         line = re.sub(r"^\s*[–—•-]\s+(?=[A-Za-z\u3400-\u9fff])", "", line)
-        matches = list(_VALUE.finditer(line))
+        # Literal parenthesized note references are part of the label, even
+        # on a wrapped line. The original offsets and note text are retained.
+        notes = list(re.finditer(r"(?i)\((?:notes?|refs?\.?|附注|附註)\s*\d+[a-z]?\)", line))
+        matches = [m for m in _VALUE.finditer(line)
+                   if not any(n.start() <= m.start() < n.end() for n in notes)]
         if len(matches) < minimum_values:
             return None
         if len(matches) == 1 and matches[0].start() and not line[matches[0].start()-1].isspace():
@@ -412,6 +445,22 @@ class BorderlessTableExtractor:
             unit_cells = re.findall(r"\((?:RMB|CNY|USD|HKD|EUR|GBP|%|％)\)", line, re.I)
             if len(unit_cells) == width and "".join(line.split()) == "".join(unit_cells):
                 return ["%" if "%" in cell or "％" in cell else "Amount" for cell in unit_cells]
+        # A stub heading may share the leaf baseline. Require the same
+        # distinct fields under every period, with no competing reading.
+        if len(years) >= 2 and width % len(years) == 0 and width > len(years):
+            size = width // len(years)
+            candidates = set()
+            for line in context_lines:
+                tokens = line.split()
+                if len(tokens) <= width:
+                    continue
+                tail = tokens[-width:]
+                if (tail == tail[:size] * len(years)
+                        and len({word.casefold() for word in tail}) == size
+                        and all(re.fullmatch(r"[^\W\d_][^\W\d_/-]*", word) for word in tail)):
+                    candidates.add(tuple(tail))
+            if len(candidates) == 1:
+                return list(candidates.pop())
         return [f"column_{index + 2}" for index in range(width)]
 
     @staticmethod

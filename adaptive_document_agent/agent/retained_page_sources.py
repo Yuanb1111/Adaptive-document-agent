@@ -2,8 +2,10 @@
 import re
 from typing import NamedTuple
 
-from pydantic import BaseModel, ConfigDict, Field,model_serializer,model_validator
+from pydantic import BaseModel, ConfigDict, Field,PrivateAttr,model_serializer,model_validator
 from adaptive_document_agent.models.executive_brief import BriefQuote
+from adaptive_document_agent.services.claim_facts import BoundNarrative
+from adaptive_document_agent.services.qualification_terms import numeric_view
 
 from adaptive_document_agent.services.presentation_evidence import (
     ambiguous_source_table_ids, observation_uses_ambiguous_table)
@@ -254,6 +256,8 @@ def _check_explicit_period_assurance(text, observations, *, result=None):
 
 class RetainedPage(BaseModel):
     model_config = ConfigDict(extra='forbid')
+    # Only populated from compiled declarations or revalidated original evidence.
+    _bound_narrative: BoundNarrative | None = PrivateAttr(default=None)
     title: str = Field(min_length=1, max_length=180,
         description='Concise metric and scope label. Put dated direction and trajectory in the message. '
                     'If the title itself asserts a change, it must state both complete comparison dates.')
@@ -413,9 +417,43 @@ class BoundAuthoredContext(NamedTuple):
     message: str
     reported_paragraphs: list[str]
     message_proofs: list[str]
+    judgment: str | BoundNarrative | None = None
 
 
-def bound_authored_context(result, plan):
+class CaptionMismatch(NamedTuple):
+    """A matching decision with a changed display. Never a publication approval."""
+    judgment: BoundNarrative
+    message: str
+    start: int
+    end: int
+
+
+def _changed_caption(slide, variants, judgment):
+    """Compare complete generated alternatives only after the exact narrative."""
+    if not isinstance(judgment, BoundNarrative) or not judgment.matches(slide.message):
+        return None
+    options = {message for title, message, ids, _ in variants
+               if slide.title == title and set(slide.observation_ids) == ids
+               and message.startswith(judgment.text + " ")}
+    if not options or slide.message in options:
+        return None
+    # Locate the first changed word in the nearest supported rendering. No
+    # conclusion about which direction is correct comes from the wording.
+    from os.path import commonprefix
+    start = max(len(commonprefix((slide.message, original))) for original in options)
+    while start > len(judgment.text) and not slide.message[start-1].isspace():
+        start -= 1
+    end = start
+    while end < len(slide.message) and not slide.message[end].isspace():
+        end += 1
+    return CaptionMismatch(judgment, slide.message, start, end)
+
+
+def bound_authored_context(result, plan, *, caption_mismatches=None):
+    return bound_authored_slides(result, plan.slides, caption_mismatches=caption_mismatches)
+
+
+def bound_authored_slides(result, slides, *, caption_mismatches=None):
     """Recognize exact compiled model copy; this is never semantic approval.
 
     Generic chart-share retrieval cannot interpret source-only qualifications.
@@ -431,6 +469,10 @@ def bound_authored_context(result, plan):
         return {}
     selection = RetainedAnalysisSelection.model_validate(record['selection'])
     linked = findings(result, allow_new_copy=True)
+    # Rebuild evidence before any quantity checks on the published descriptions.
+    from .exhibit_declarations import restored_decisions
+    judgments = restored_decisions(selection, record, context,
+        displays={iid: (result, values[1]) for iid, values in linked.items()})
     bound = {}
     proofs = {}
     for decision in selection.decisions:
@@ -495,15 +537,20 @@ def bound_authored_context(result, plan):
                 bound[decision.insight_id].append((title, published, published_ids, prior_parts))
         proofs[decision.insight_id] = [q.text for q in decision.page.context_evidence]
     output = {}
-    for slide in plan.slides:
+    for slide in slides:
         if slide.slide_type!='analysis' or len(slide.insight_ids)!=1:
             continue
         iid=slide.insight_ids[0]
         for title,message,ids,parts in bound.get(iid,[]):
             if ((slide.title,slide.message,set(slide.observation_ids))==(title,message,ids)
                     and (not parts or slide.bullets[:1+len(parts)]==[message,*parts])):
-                output[slide.id]=BoundAuthoredContext(message,parts,proofs[iid])
+                output[slide.id]=BoundAuthoredContext(message,parts,proofs[iid],judgments.get(iid))
                 break
+        if (caption_mismatches is not None and slide.id not in output
+                and record.get('chart_interpretation')):
+            mismatch = _changed_caption(slide, bound.get(iid, ()), judgments.get(iid))
+            if mismatch:
+                caption_mismatches[slide.id] = mismatch
     return output
 
 
@@ -512,7 +559,7 @@ def bound_authored_slide_ids(result,plan):
 
 
 def bound_message_horizons(plan, authored_context):
-    """Mask only matching future durations in the exact proof-bound main copy."""
+    """Mask only proved future durations and named limits in the exact main copy."""
     messages = {}
     for slide in plan.slides:
         if slide.id not in authored_context:
@@ -520,7 +567,7 @@ def bound_message_horizons(plan, authored_context):
         proved = authored_context[slide.id]
         if proved.message != slide.message:
             continue
-        masked = _mask_proved_horizons(slide.message, proved.message_proofs)
+        masked = _mask_proved_horizons(numeric_view(slide.message, proved.judgment), proved.message_proofs)
         if masked != slide.message:
             messages[slide.id] = masked
     return messages
@@ -632,6 +679,52 @@ class SourceContextBindingError(ValueError):
         self.declarations = declarations
 
 
+def _check_reference_sources(page, bound, sources):
+    """Do not carry a verified reference onto an edited page or a different citation."""
+    from adaptive_document_agent.services.subject_references import validate_reference
+
+    if not bound or not bound.statements:
+        return
+    decision, limitation = bound.statements
+    if edge := limitation.table_component:
+        if not bound.matches(page.message):
+            raise ValueError("Changed narrative containing a table component")
+        for row in (edge.item, edge.total):
+            if (not any(q.page == row.page and row.text in q.text for q in page.all_context_evidence)
+                    or not any(p.page_number == row.page and p.text[row.start:row.end] == row.text for p in sources)):
+                raise ValueError("Missing or changed cited table row")
+    if decision.comparison:
+        from adaptive_document_agent.services.decision_comparisons import validate_comparison
+        validate_comparison(decision, bound.arguments)
+        proof = decision.evidence[decision.passage_ids.index(decision.comparison.passage)]
+        if (not bound.matches(page.message)
+                or not any(q.page == proof.page and proof.text in q.text for q in page.all_context_evidence)
+                or not any(p.page_number == proof.page and p.text[proof.start:proof.end] == proof.text for p in sources)):
+            raise ValueError("Changed decision comparison or its source passage")
+    linked = [(limitation, (decision,), page.all_context_evidence)]
+    for item in page.source_context:
+        fact = item._source_fact
+        if fact and fact.subject_reference:
+            if fact.text != item.description or fact.scope != item.scope:
+                raise ValueError("Changed driver subject reference")
+            linked.append((fact, bound.statements, item.proof_quotes))
+    for owner, earlier, quotes in linked:
+        edge = owner.subject_reference
+        if not edge:
+            continue
+        if not bound.matches(page.message):
+            raise ValueError("Changed narrative containing a subject reference")
+        validate_reference(owner, earlier)
+        parent = next(p for p in earlier if p.role.value == edge.antecedent_role)
+        for fact, key, citations in ((owner, edge.passage, quotes),
+                                     (parent, edge.antecedent_passage, page.all_context_evidence)):
+            ref = fact.evidence[fact.passage_ids.index(key)]
+            if (not any(q.page == ref.page and ref.text in q.text for q in citations)
+                    or not any(p.page_number == ref.page and p.text[ref.start:ref.end] == ref.text
+                               for p in sources)):
+                raise ValueError("Changed source passage for a subject reference")
+
+
 def page_bindings(page, insight, primary, context, result, *, _copy_errors=None,
                   with_source_context=False, rendered_descriptions=None):
     """Bind provenance first; optionally collect copy failures for combined diagnostics."""
@@ -639,6 +732,7 @@ def page_bindings(page, insight, primary, context, result, *, _copy_errors=None,
     from adaptive_document_agent.services.calendar_claims import bound_period_dates
     from adaptive_document_agent.services.source_day_count import literal_day_count_conventions
     context_evidence_pages(page, context, result)
+    _check_reference_sources(page, page._bound_narrative, result.document.pages)
     from .cited_table_coordinates import context_calendar_dates
     context_dates = context_calendar_dates(page, result.document.pages)
     day_counts = set().union(*(literal_day_count_conventions(q.text) for q in page.all_context_evidence))
@@ -646,6 +740,25 @@ def page_bindings(page, insight, primary, context, result, *, _copy_errors=None,
     tables = {by_id[k].effective_table_id for k in primary}
     allowed = {r['id'] for r in context['source_rows'] if r['table_id'] in tables}
     ids = primary | set(page.companion_ids)
+    bound = page._bound_narrative
+    if bound and bound.statements and bound.statements[0].comparison:
+        from .comparison_rows import bind_comparison_rows
+        decision = bound.statements[0]
+        if bind_comparison_rows(decision, by_id, ids) != decision:
+            raise ValueError("Stale displayed comparison rows")
+    if bound and len(bound.statements) > 1 and (edge := bound.statements[1].table_component):
+        from .exhibit_components import validate_component
+        validate_component(edge, result.document.pages, by_id, ids)
+    changes = [d for d in page.source_context if d._source_fact and d._source_fact.change]
+    if changes:
+        from .chart_driver_periods import driver_periods
+        from .exhibit_changes import validate_published_change
+        from .exhibit_facts import period_facts
+        endpoints = {}
+        options = driver_periods(result, primary, page.companion_ids, evidence=endpoints)
+        coordinates = period_facts(options, endpoints)
+        for driver in changes:
+            validate_published_change(driver, coordinates, by_id, result.document.pages)
     foreign = set(page.companion_ids) - allowed - primary
     primary_series = {(by_id[k].effective_table_id, by_id[k].metric_original) for k in primary}
     foreign.update(k for k in set(page.companion_ids) & allowed
@@ -681,13 +794,19 @@ def page_bindings(page, insight, primary, context, result, *, _copy_errors=None,
                 **feedback.get(statement, {})))
     if rejected:
         raise SourceContextBindingError(f'{insight.id}: source_context must be a non-quantitative source '
-            'explanation with its exact bound period labels, original proof and no numerical '
-            'claim or directional scope predicate. Keep measured cutoffs and counts in the proof. '
+            'explanation with its exact bound period labels and original proof. Bind each condition '
+            'to its own quoted subject and qualifiers. Keep measured cutoffs and counts in the proof. '
             'Use the literal topic in scope if the comparison dates already appear in the description. '
             f'Scope binding feedback for the rejected declarations: {rejected}', rejected)
     for field, text in [('title', title), ('message', copy)]:
         diagnostics = []
-        checked = _mask_proved_horizons(text, (q.text for q in page.context_evidence)) if field == 'message' else text
+        checked = text
+        if field == 'message':
+            bound = page._bound_narrative
+            if bound and any(not any(q.page == ref.page and ref.text in q.text for q in page.all_context_evidence)
+                             for ref in bound.statements[1].evidence):
+                raise ValueError('Missing qualification evidence')
+            checked = _mask_proved_horizons(numeric_view(text, bound), (q.text for q in page.context_evidence))
         if not _numeric_support(checked, obs, diagnostics=diagnostics, context_dates=context_dates,
                                 context_day_counts=day_counts):
             error = (f'{insight.id}.{field}: amount, date or rate outside its bound evidence: {text}. '
@@ -739,7 +858,8 @@ class RejectedPageAttempt(BaseModel):
 class AuthoredPageErrors(ValueError):
     def __init__(self, by_insight: dict[str, list[str]], *,
                  rejected_attempts: dict[str, list[RejectedPageAttempt]] | None = None,
-                 source_context_errors=None, message_directions=None):
+                 source_context_errors=None, message_directions=None, claim_details=None):
+        self.claim_details = claim_details or {}
         self.by_insight = by_insight
         self.message_directions = message_directions or {}
         self.source_context_errors = source_context_errors or {}
@@ -747,19 +867,30 @@ class AuthoredPageErrors(ValueError):
         super().__init__('\n'.join(f'{iid}: {issue}' for iid, issues in by_insight.items() for issue in issues))
 
 
-def validate_authored_pages(selection, context, result, *, direction_spans=None):
+def validate_authored_pages(selection, context, result, *, direction_spans=None, judgments=None):
     from adaptive_document_agent.models import PresentationSlide
     from adaptive_document_agent.validation.claim_validator import ClaimValidator, DirectionalClaimIssue
     from .retained_analysis import findings
     linked = findings(result, allow_new_copy=True)
+    if judgments is None and getattr(result, 'validation_warnings', None):
+        from .exhibit_declarations import restored_decisions
+        from .retained_analysis import selected_record
+        judgments = restored_decisions(selection, selected_record(result) or {}, context,
+            displays={iid: (result, values[1]) for iid, values in linked.items()})
     failures = {}
     source_context_errors = {}
     message_directions = {}
+    claim_details = {}
     for decision in selection.decisions:
         if decision.decision != 'include':
             continue
         insight, primary, _ = linked[decision.insight_id]
         copy_errors = []
+        judgment = (judgments or {}).get(insight.id)
+        if isinstance(judgment, BoundNarrative) and (judgment.limits or any(
+                s.subject_reference or s.comparison or s.table_component for s in judgment.statements) or any(
+                item._source_fact and item._source_fact.subject_reference for item in decision.page.source_context)):
+            decision.page._bound_narrative = judgment
         try:
             title, copy, ids, reported = page_bindings(decision.page, insight, primary, context, result,
                 _copy_errors=copy_errors,with_source_context=True)
@@ -773,7 +904,13 @@ def validate_authored_pages(selection, context, result, *, direction_spans=None)
                                   bullets=reported,bullet_observation_ids=[[] for _ in reported],
                                   source_pages=sorted(context_evidence_pages(decision.page, context, result)))
         observations = [o for o in result.observations if o.id in ids]
-        errors = ClaimValidator().validate_slide(probe, observations)
+        scope = {"judgment": judgment} if judgment else {}
+        errors = ClaimValidator().validate_slide(probe, observations, **scope)
+        if errors:
+            fields = {'code', 'message', 'offending_direction', 'metric_name', 'target_component',
+                      'bullet_index', 'supported_period_text', 'related_ids', 'claim_start', 'claim_end'}
+            claim_details[insight.id] = [e.model_dump(mode='json', include=fields, exclude_none=True)
+                                         for e in errors]
         if errors and not copy_errors and all(isinstance(e, DirectionalClaimIssue)
                 and e.target_component == 'message' and e.offending_direction for e in errors):
             message_directions[insight.id] = list(dict.fromkeys(e.offending_direction for e in errors))
@@ -816,7 +953,7 @@ def validate_authored_pages(selection, context, result, *, direction_spans=None)
                             'supply a missing title endpoint.')
     if failures:
         raise AuthoredPageErrors(failures, source_context_errors=source_context_errors,
-                                 message_directions=message_directions)
+                                 message_directions=message_directions, claim_details=claim_details)
 
 
 def writer_context(context):

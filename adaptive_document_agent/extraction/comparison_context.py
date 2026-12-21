@@ -32,7 +32,10 @@ def _contextual_label(label: str) -> bool:
 
 def _caption_subject(table: ExtractedTable) -> str | None:
     """Copy an explicit caption subject, never use table/page IDs as meaning."""
-    caption = " ".join(table.raw_header_lines)
+    caption = " ".join([*table.raw_context_lines, *table.raw_header_lines])
+    movement = movement_subject(caption)
+    if movement:
+        return movement
     match = re.search(
         r"(?i)\b(?:following\s+)?table\s+(?:sets?\s+forth|shows?|presents?|provides?)\s+"
         r"(?:an?\s+)?(?:aging\s+analysis|breakdown|distribution|summary|details|analysis)\s+of\s+"
@@ -47,6 +50,37 @@ def _caption_subject(table: ExtractedTable) -> str | None:
     if not subject or len(subject) > 120 or re.search(r"\b(?:19|20)\d{2}\b", subject):
         return None
     return subject
+
+
+def movement_subject(text):
+    """An explicit schedule title, not a guess from matching amounts."""
+    matches = list(re.finditer(
+        r"(?i)\b(?:movements?|changes?)\s+(?:of|in)\s+([^:;.]{2,120}?)\s+"
+        r"(?:is|are)\s+(?:as\s+)?(?:below|follows)\s*:", text))
+    return _clean(matches[-1][1]) if matches else None
+
+
+def paired_schedule_context(tables):
+    """Use a literal title for consecutive parallel presentations on one page."""
+    from .reporting_scope import literal_reporting_scope
+    for left, right in zip(tables, tables[1:]):
+        if (not left.raw_body_lines or not right.raw_header_lines
+                or left.page != right.page or left.column_periods != right.column_periods
+                or len(left.rows) < 2 or len(left.rows) != len(right.rows)
+                or not literal_reporting_scope(left.context_label)
+                or not literal_reporting_scope(right.context_label)
+                or left.context_label == right.context_label
+                or left.raw_body_lines[-1] not in right.raw_header_lines
+                or _caption_subject(right)):
+            continue
+        if [r.cells[0] for r in left.rows] != [r.cells[0] for r in right.rows]:
+            continue
+        lines = [*left.raw_context_lines, *left.raw_header_lines]
+        for end in range(1, len(lines)+1):
+            if movement_subject(" ".join(lines[:end])):
+                start = max(i for i in range(end) if movement_subject(" ".join(lines[i:end])))
+                right.raw_context_lines.extend(lines[start:end])
+                break
 
 
 def _first_group_heading(table: ExtractedTable, first_label: str) -> str:
@@ -101,10 +135,16 @@ def table_comparison_contexts(table: ExtractedTable) -> dict[int, tuple[str | No
         previous_total = end
 
     subject = _caption_subject(table)
+    # A printed breakdown makes each component relative to its total. A
+    # generic "summary of ..." does not qualify an otherwise complete measure.
+    caption = " ".join([*table.raw_context_lines, *table.raw_header_lines])
+    components = bool(movement_subject(caption) or re.search(
+        r"(?i)\btable\s+(?:sets?\s+forth|shows?|presents?|provides?)\s+(?:a\s+)?breakdown of\b",
+        caption))
     return {
-        index: (parents.get(index), subject if _contextual_label(label) else None)
+        index: (parents.get(index), subject if components or _contextual_label(label) else None)
         for index, label in enumerate(labels)
-        if index in parents or (subject and _contextual_label(label))
+        if index in parents or (subject and (components or _contextual_label(label)))
     }
 
 

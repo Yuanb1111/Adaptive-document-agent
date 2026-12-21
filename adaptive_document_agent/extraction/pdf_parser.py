@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import re
 from pathlib import Path
 from typing import BinaryIO
 
@@ -102,6 +103,11 @@ class PDFParser:
             for block in geometry.get('blocks', []) if block.get('type') == 0}
         for block in blocks:
             block['lines'] = lines_by_block.get(block['block_number'], [])
+        # A separate percentage unit can apply to just one of several measures.
+        # Line boxes alone cannot distinguish a raised note from a negative cell.
+        table_words = []
+        if re.search(r"(?<!\S)\(?[%％]\)?(?!\S)", text):
+            table_words = [word[:5] for word in page.get_text("words", sort=True)]
         images: list[PageImage] = []
         for index, image in enumerate(page.get_images(full=True)):  # type: ignore[attr-defined]
             width = int(image[2]) if len(image) > 2 else None
@@ -127,6 +133,7 @@ class PDFParser:
             extraction_quality=quality,
             requires_ocr=requires_ocr,
             text_blocks=blocks,
+            table_word_boxes=table_words,
             warnings=warnings,
         )
 

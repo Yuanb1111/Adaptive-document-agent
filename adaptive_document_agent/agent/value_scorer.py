@@ -16,6 +16,7 @@ from adaptive_document_agent.models.analysis import (
     SemanticScoringBatchAudit,
 )
 from adaptive_document_agent.services.llm import LLMGateway
+from adaptive_document_agent.services.llm.output_budget import CompletionBudget
 from adaptive_document_agent.services.llm.exceptions import LLMStructuredOutputError
 from adaptive_document_agent.utils.ids import stable_id
 
@@ -29,6 +30,56 @@ SemanticCandidateScore = SemanticCandidateDecision
 # Response capacity, independent of document type or analytical importance.
 # Every request still sees the complete reviewed candidate comparison context.
 SCORING_BATCH_SIZE = 20
+
+
+def _batch_capacity(gateway):
+    """Reserve 300 output tokens per explained decision. Never assume a large window."""
+    client = getattr(gateway, 'client', None)
+    settings = getattr(gateway, 'settings', None)
+    if (not callable(getattr(client, 'request_policy', None))
+            or not callable(getattr(settings, 'model_for', None)) or getattr(settings, 'is_local', True)):
+        return SCORING_BATCH_SIZE
+    policy = client.request_policy(stage='planner', operation='SemanticCandidateScores',
+                                   model=settings.model_for('planner'))
+    if isinstance(policy, dict) and policy.get('budget_version'):
+        # The visible decision reserve follows the actual batch, including splits.
+        limits = (getattr(getattr(client, 'capabilities', None), 'max_output_tokens', None),
+                  policy.get('model_limits', {}).get('max_output_tokens'))
+        maximum = min((v for v in limits if type(v) is int), default=None)
+        capacity = max(1, maximum // 300) if type(maximum) is int else 40
+        return min(40, 2 * SCORING_BATCH_SIZE, capacity)
+    limit = policy.get('output_token_limit') if isinstance(policy, dict) else None
+    if type(limit) is not int or limit < 300:
+        return SCORING_BATCH_SIZE
+    return min(2 * SCORING_BATCH_SIZE, limit // 300)
+
+
+def _ranking_packet(packet, observations):
+    """Keep every candidate and its evidence, omit discovery inventories from repeated votes."""
+    profile = packet['document_profile']
+    if len(str(profile)) > 16000 and observations:
+        # The global discovery inventory may dwarf the candidates. Keep purpose,
+        # focus, quality, source caveats and actual checks, including negative ones.
+        inventory = {'important_sections', 'detected_time_periods', 'detected_units',
+                     'detected_currencies', 'dimensions', 'metrics', 'entities',
+                     'important_tables', 'important_figures', 'source_coverage'}
+        context = {k: v for k, v in profile.items() if k not in inventory}
+        coverage = profile.get('source_coverage')
+        if coverage:
+            context['source_coverage'] = dict(
+                full_source_review_complete=coverage['full_source_review_complete'],
+                notes=coverage['notes'],
+                checks=[{k: v for k, v in check.items() if k != 'attempts'} for check in coverage['checks']])
+        packet = dict(packet, document_profile=context)
+    if not observations:
+        return packet
+    fields = ['period', 'raw_value', 'raw_unit', 'currency', 'parent', 'categories',
+              'source_row_labels', 'source_pages']
+    ids = packet.get('observation_id_catalog')
+    if ids and set(ids) == observations.keys():
+        return dict(packet, observation_fields=fields,
+                    observations_by_ref=[observations[oid] for oid in ids])
+    return dict(packet, observation_fields=fields, observations_by_id=observations)
 
 
 class SemanticCandidateScores(BaseModel):
@@ -227,7 +278,8 @@ class AnalysisValueScorer:
                 if o is not None:
                     observations[oid] = [o.period, o.raw_value, o.raw_unit, o.currency,
                                          o.parent_section, o.category_dimensions,
-                                         list(dict.fromkeys(e.row_label for e in o.evidence if e.row_label))]
+                                         list(dict.fromkeys(e.row_label for e in o.evidence if e.row_label)),
+                                         sorted({e.page for e in o.evidence})]
 
         def review(focus: list[AnalysisCandidate], depth: int = 0):
             if cancelled.is_set():
@@ -238,6 +290,8 @@ class AnalysisValueScorer:
                 response = self._semantic_scores(candidates, profile, focus=identifiers, depth=depth,
                                                  cancelled=cancelled, observations=observations)
             except LLMStructuredOutputError as exc:
+                if getattr(getattr(self.gateway, 'settings', None), 'stop_on_first_error', False):
+                    raise
                 usage = exc.response.usage
                 if not usage or usage.finish_reason != 'length':
                     raise
@@ -279,7 +333,8 @@ class AnalysisValueScorer:
                 cancelled.set()
                 raise
 
-        groups = [candidates[start:start+SCORING_BATCH_SIZE] for start in range(0, len(candidates), SCORING_BATCH_SIZE)]
+        size = _batch_capacity(self.gateway)
+        groups = [candidates[start:start+size] for start in range(0, len(candidates), size)]
         notify(f'Scoring analysis candidates (0/{len(groups)})')
         # The gateway owns the actual cross-stage admission bound. A caller can
         # reserve capacity for an independently active mandatory task without
@@ -320,15 +375,25 @@ class AnalysisValueScorer:
         # Keep the original profile unchanged in the result and evidence store.
         context = profile.model_copy(update={'report_requirements': None})
         identifiers = focus if focus is not None else [c.id for c in candidates]
-        packet = _scoring_transport(candidates, context)
-        if observations:
-            packet.update(observation_fields=['period', 'raw_value', 'raw_unit', 'currency', 'parent', 'categories', 'source_row_labels'],
-                          observations_by_id=observations)
+        packet = _ranking_packet(_scoring_transport(candidates, context), observations)
+        metadata = {'chunk_id': stable_id('candidate-scoring', *identifiers), 'recovery_depth': depth}
+        capacity = (dict(budget=CompletionBudget(visible_floor=300 * len(identifiers)))
+                    if isinstance(self.gateway, LLMGateway) else {})
+        if getattr(self.gateway, 'supports_strict_schema', lambda _: False)('planner') is True:
+            from .strict_scoring import (bind_votes, scoring_context, scoring_messages,
+                                         scoring_schema, scoring_slots)
+            slots = scoring_slots(candidates, identifiers)
+            compact = scoring_context(packet, candidates, observations)
+            response = self.gateway.generate_structured(
+                scoring_messages(compact, slots, profile), scoring_schema(slots),
+                stage='planner', request_metadata=metadata, cancelled=cancelled, **capacity,
+            )
+            return SemanticCandidateScores(scores=bind_votes(response, slots))
         response = self.gateway.generate_structured(
             [
                 {"role": "system", "content": load_prompt("analysis_planner.txt") + "\nScore only the current batch. Return exactly one decision per requested candidate ID: score, rejected (true means not selected), and explicit reasons. All candidates remain supplied as global comparison context: assess usefulness and redundancy against that complete context, using the same score criteria in every batch. Do not score context-only candidates or choose a separate top-N per batch. Never add candidate IDs. Do not execute calculations or draft the report; provide specific, concise scoring explanations with all relevant qualifications. "
                  "Write repeated rationale once in reason_catalog as entries with unique short id and full text; reference those IDs in each applicable decision's ordered reason_refs. Put complete candidate-specific reasons, exceptions, evidence qualifications and caveats in reasons. A decision's explanation is its referenced catalog text in order followed by its inline reasons. Use only references defined in reason_catalog. Every accepted AND rejected decision needs a complete, nonblank explanation. Do not drop candidates, evidence, qualifications or unique reasoning to compress the response. "
-                 "Inspect the dated raw levels in observations_by_id when judging distinct turning points. "
+                 "Inspect the dated raw levels when judging distinct turning points. observations_by_ref, if present, is indexed by the same zero-based observation_refs as observation_id_catalog. Otherwise observations_by_id is keyed by ID. Read each row in observation_fields order. "
                  "Identify a series by its actual source row labels and categories, not just its candidate title. "
                  "A component and its enclosing total have different scopes. Selecting a component does not "
                  "cover the total's trajectory. Assess both on their own dated levels and relevance. "
@@ -342,9 +407,9 @@ class AnalysisValueScorer:
             ],
             SemanticCandidateScores,
             stage="planner",
-            request_metadata={'chunk_id': stable_id('candidate-scoring', *identifiers),
-                              'recovery_depth': depth},
+            request_metadata=metadata,
             cancelled=cancelled,
+            **capacity,
         )
         return response
 

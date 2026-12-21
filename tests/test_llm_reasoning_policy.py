@@ -42,7 +42,8 @@ def test_semantic_recovery_is_bounded_and_respects_reasoning_opt_out(setting):
     initial = request_reasoning_policy(settings, stage='semantic', operation='SemanticResolution', model='deepseek-flash')
     recovery = request_reasoning_policy(settings, stage='semantic', operation='SemanticResolutionRecovery', model='deepseek-flash')
     assert initial['options'] == {} and initial['intent'] == 'preserve'
-    assert initial['output_token_limit'] == recovery['output_token_limit'] == 12000
+    assert initial['budget_version'] == recovery['budget_version']
+    assert all('output_token_limit' not in p for p in (initial, recovery))
     assert recovery['options'] == ({'extra_body': {'thinking': {'type': 'disabled'}}} if setting == 'reduced' else {})
 
 
@@ -56,7 +57,7 @@ def test_bounded_coverage_output_keeps_reasoning_inside_existing_opt_out_policy(
     correction = request_reasoning_policy(settings, stage='presentation', operation='TakeawayCorrection',
                                           model='deepseek-flash')
     assert correction['options'] == options
-    assert correction['output_token_limit'] == 2000
+    assert correction['budget_version'] and 'output_token_limit' not in correction
     assert request_reasoning_policy(settings, stage='report', operation='ExecutiveBriefPatch',
                                     model='deepseek-flash')['options'] == {}
     assert request_reasoning_policy(settings, stage='report', operation='ExecutiveBrief',

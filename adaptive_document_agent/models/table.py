@@ -35,6 +35,9 @@ class ExtractedTable(BaseModel):
     raw_cells_include_headers: bool | None = None
     raw_header_cells: list[list[str | None]] = Field(default_factory=list)
     raw_header_lines: list[str] = Field(default_factory=list)
+    # For a positioned unit tier, only these columns have their own % marker.
+    # An empty mapping means that the tier exists but no placement was certain.
+    positioned_percent_headers: dict[int, str] | None = None
     raw_header_spans: list[tuple[int, int, int]] = Field(default_factory=list)
     raw_body_lines: list[str] = Field(default_factory=list)
     raw_context_lines: list[str] = Field(default_factory=list)

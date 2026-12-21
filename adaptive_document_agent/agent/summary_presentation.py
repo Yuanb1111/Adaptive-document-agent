@@ -166,7 +166,7 @@ def _generate_summary_batch(gateway, result, pages, response_model, *, scope_ran
             'Summarize EVERY substantive content part in this batch, combining related parts. Return '
             'summary_pages with dynamic topic titles and summary_decisions for EVERY exact part ID. '
             'An include decision requires its fact used on a page; omission needs a specific '
-            'reason. Only standalone headings and layout may be omitted. Content cannot be omitted '
+            'reason. Omit standalone references, headings and layout. Content cannot be omitted '
             'for low relevance, duplication or later analytical coverage. Do not force a fixed two-page template, a '
             'document-type checklist, or one slide per part. Merge related sections and continuations. '
             'Use at most eight pages FOR THIS BATCH; the whole introduction has no eight-page quota. '

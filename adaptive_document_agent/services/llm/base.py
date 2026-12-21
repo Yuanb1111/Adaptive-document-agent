@@ -23,6 +23,10 @@ class LLMClient(ABC):
     # Stateful/custom adapters remain serial unless they explicitly opt in.
     supports_concurrent_requests: bool = False
 
+    def supports_strict_schema(self, model: str) -> bool:
+        """Opt in only when this route can enforce a closed response schema."""
+        return False
+
     def request_context(self, *, stage: str):
         """Optional per-call policy scope; custom adapters retain their API."""
         return nullcontext()

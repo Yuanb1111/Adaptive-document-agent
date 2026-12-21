@@ -30,6 +30,7 @@ class LLMSettings(BaseModel):
     api_key: SecretStr | None = None
     base_url: str | None = None
     timeout_seconds: float = Field(default=120.0, gt=0)
+    stop_on_first_error: bool = False
     temperature: float = Field(default=0.0, ge=0.0, le=2.0)
     privacy_mode: PrivacyMode = PrivacyMode.AUTO
     stage_models: dict[str, str] = Field(default_factory=dict)

@@ -199,13 +199,8 @@ class TableExtractor:
                 periods[column]=period
                 if old_period and labels[column].startswith(old_period):
                     labels[column]=((period or '')+labels[column][len(old_period):]).strip()
-        from .source_period_groups import REFERENCE_HEADER
-        for column in range(1, len(labels)):
-            reference = next((str(row[column]).strip() for row in literal.raw_header_cells
-                if column < len(row) and REFERENCE_HEADER.fullmatch(str(row[column] or '').strip())), None)
-            if reference:
-                labels[column], periods[column], types[column] = reference, None, 'reference'
-                currencies[column], scales[column] = None, None
+        from .source_axes import apply_fields, mark_split_rows
+        apply_fields(header, literal.raw_cells, labels, periods, types, currencies, scales)
         from .source_column_assurance import literal_column_statuses
         analytical=literal.model_copy(deep=True,update={'headers':labels,'column_periods':periods,'column_types':types,
             'column_audit_statuses':literal_column_statuses(literal,periods),
@@ -213,7 +208,10 @@ class TableExtractor:
             'rows':self._build_table_rows(literal.raw_cells,literal.page),
             'raw_cells_include_headers':False,
             'default_unit':unit,'default_raw_unit':raw_unit,'default_unit_scale':scale,'default_currency':currency})
-        return quarantine_header_rows(analytical,ambiguous) if ambiguous else analytical
+        if ambiguous:
+            return quarantine_header_rows(analytical, ambiguous)
+        mark_split_rows(analytical)
+        return analytical
 
     @staticmethod
     def _clean(value: object) -> str | None:

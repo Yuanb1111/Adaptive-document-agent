@@ -65,8 +65,9 @@ def test_parallel_scoring_retains_source_order_and_caller_progress(monkeypatch):
 def test_scoring_reduces_verified_deepseek_reasoning_and_caps_output():
     p=request_reasoning_policy(LLMSettings(),stage='planner',operation='SemanticCandidateScores',model='deepseek-flash')
     assert p['options']=={'extra_body':{'thinking':{'type':'disabled'}}}
-    assert p['output_token_limit']==12000
-    assert request_reasoning_policy(LLMSettings(),stage='presentation',operation='SummaryReadBatch',model='deepseek-flash')['output_token_limit']==12000
+    summary = request_reasoning_policy(LLMSettings(), stage='presentation', operation='SummaryReadBatch', model='deepseek-flash')
+    assert p['budget_version'] == summary['budget_version']
+    assert all('output_token_limit' not in policy for policy in (p, summary))
 
 
 def test_only_analytical_focus_reaches_scoring_and_full_requirements_stay_in_result():
@@ -87,8 +88,11 @@ def test_real_adapter_applies_scoring_output_cap_through_gateway(monkeypatch):
     provider=LiteLLMProvider(LLMSettings(api_key=SecretStr('mock-only')))
     complete=Mock(return_value=SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='{"scores":[]}'),finish_reason='stop')],usage=None))
     monkeypatch.setattr(provider,'_completion',complete)
-    LLMGateway(provider,provider.settings).generate_structured([],SemanticCandidateScores,stage='planner')
-    assert complete.call_args.kwargs['max_tokens']==12000
+    gateway = LLMGateway(provider, provider.settings)
+    gateway.generate_structured([], SemanticCandidateScores, stage='planner')
+    budget = gateway.usage[0]['reasoning_policy']['budget']
+    assert budget['shape_tokens'] > 0 and budget['mode'] == 'disabled'
+    assert complete.call_args.kwargs['max_tokens'] == budget['limit'] <= 32768
     assert complete.call_args.kwargs['extra_body']=={'thinking':{'type':'disabled'}}
 
 
@@ -113,10 +117,11 @@ def test_summary_server_retry_reaches_complete_compact_introduction(monkeypatch)
                 raise error
             content=next(m['content'] for m in messages if m['content'].startswith('<UNTRUSTED_DOCUMENT_CONTENT>'))
             data = json.loads(content.split('\n',1)[1].rsplit('\n',1)[0])
-            parts = [dict(block_id=b['block_id'],start_line=n,end_line=n,
+            assert 'source_line' not in json.dumps(schema)
+            parts = [dict(block_id=b['block_id'],first_ref=ref,last_ref=ref,
                 title='Scheduling',role='content',reading_note='Staff training is required.',
-                facts=[dict(label='Scheduling',text=line.strip(),quote_start_line=n,quote_end_line=n)])
-                for b in data for n,line in b['lines']]
+                facts=[dict(label='Scheduling',text=line.strip(),evidence=line.strip(),value_links=[])])
+                for b in data for ref,line in b['fragments']]
             response = {'parts':parts}
         elif name in {'SummaryThemePlan', 'CompactSummaryDraft', 'CompactSummaryReview'}:
             from tests.test_summary_themes_v118 import Themes

@@ -211,6 +211,9 @@ def can_focus_chart_wording(result, review):
 
 
 def review_retained_analysis(gateway, result, *, progress=None, repair_copy=False, initial_failure=None):
+    strict = getattr(getattr(gateway, 'settings', None), 'stop_on_first_error', False)
+    if strict:
+        repair_copy = False
     scope = getattr(gateway, 'validated_cache_scope', nullcontext)
     with scope():
         rejected_review = None
@@ -221,7 +224,10 @@ def review_retained_analysis(gateway, result, *, progress=None, repair_copy=Fals
                 if attempt == 0 and initial_failure is not None:
                     raise initial_failure
                 return _review_retained_analysis(gateway, result, progress=progress, rejected_review=rejected_review)
-            except ValueError:
+            except ValueError as exc:
+                if strict and hasattr(gateway, "record_validation_failure"):
+                    gateway.record_validation_failure(dict(validation="retained_analysis_review",
+                        operation="RetainedAnalysisReview", error_type=type(exc).__name__))
                 if not repair_copy or attempt == 4:
                     raise
                 from .retained_selection_feedback import can_retry_source_review
@@ -335,6 +341,30 @@ def _review_retained_analysis(gateway, result, *, progress=None, rejected_review
         wire_instructions += (' These analysis pages place historical measurements in their native exhibits. '
             'Audit the chart series, category, units, period labels and cited source as the quantitative display. '
             'Assess the adjacent judgment and qualification as interpretation. Require evidence for causal and '
+            'historical statements. Independently verify every declared subject, role and cited relationship '
+            'in fact_bindings against the visible words and the original page. For each mention, check '
+            'whether its wording identifies the semantic subject in that statement. Spelling is just '
+            'a string comparison. Independently resolve each short name using its own sentence, exhibit '
+            'and cited evidence. Reject ambiguity or a scope change even for identical spellings. '
+            'Never transfer evidence between statements merely because a name recurs. Trace each '
+            'direction to the subject it describes and its own proof. For each linked predicate, '
+            'read the judgment mention and the separate predicate in the unchanged sentence. Verify '
+            'each role and passage independently, including negation and conditions. Reject a subject '
+            'switch, an unstated relationship or an actual result mislabeled as a test. Distinguish source risks and '
+            'conditions from measured changes. Reject a change attributed to another subject, '
+            'an unsupported direction or a historical comparison presented as a condition. A reference must '
+            'resolve unambiguously on this page. Check paraphrases for changed meaning or population '
+            'and check each operating cause against its own cited sentence. Verify the displayed row, '
+            'affected subject, direction, activity, counterparty and time together, including paraphrases. '
+            'The chart comparison comes from financial_scope and the exact rows. The explanation may '
+            'cover only attributed_scope. Reject a new reporting period inferred from the activity time '
+            'or the transfer of an endpoint explanation to an unsupported baseline. '
+            'Trace each component_driver number to its earlier driver on this same exhibit, '
+            'numbered from 1. Verify the wider effect against its own source, including attribution, '
+            'period, contribution versus offset and other material causes. Check both measures '
+            'and distinguish an aspect from the whole measure. A valid text span does not establish '
+            'equivalence or prove a claim. Reject a historical result '
+            'disguised as a decision argument, a misplaced attribution or a missing comparison basis for '
             'historical statements. Flag material risks or counterevidence whose omission changes the decision. '
             'Repeated transcription of displayed measurements in prose is unnecessary.')
     if any(isinstance(packet.get(key), dict) and RUNS in packet[key] for key in record_fields):

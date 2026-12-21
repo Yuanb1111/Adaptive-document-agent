@@ -70,16 +70,18 @@ def test_two_checks_and_selection_are_hard_call_bound(monkeypatch):
     limits = []
 
     def capture_limit(messages, schema, **options):
-        limits.append(options['max_tokens'])
+        limits.append(options['budget'])
         return original(messages, schema, **options)
 
     monkeypatch.setattr(gw, 'generate_structured', capture_limit)
     _,ledger=check_source_scope(doc,ranges,gw)
     assert ledger.calls_used==len(gw.client.calls)==3 and ledger.max_calls==7
     assert len({p for c in ledger.checks for p in c.pages})<=6
-    assert limits == [4096, 2048, 2048]
-    assert ledger.selection_output_token_limit == 4096
-    assert ledger.max_output_tokens_per_call == 2048
+    selection, *reads = [b.limit for b in limits]
+    assert all(b.inline_schema and 0 < b.limit <= 32768 for b in limits)
+    assert ledger.selection_output_token_limit == selection
+    assert [c.attempts[0]['max_output_tokens'] for c in ledger.checks] == reads
+    assert ledger.max_output_tokens_per_call == max(reads)
 
 
 def test_parallel_targets_preserve_selected_order_and_separate_recovery():

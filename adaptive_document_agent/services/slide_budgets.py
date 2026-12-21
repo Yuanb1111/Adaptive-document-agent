@@ -30,6 +30,9 @@ def exported_slide_numbers(presentation, result, requirement):
                        if record.get('planned_slide_id') in ids for n in record['slide_numbers']}
     elif requirement.slide_section == 'analysis' and result.presentation_plan:
         ids = {s.id for s in result.presentation_plan.slides if s.slide_type == 'analysis'}
+        if getattr(result, 'decision_edition', None):
+            ids.update(record['planned_slide_id'] for record in result.presentation_export_trace
+                       if record.get('planned_slide_id', '').startswith('decision_exhibit_'))
         numbers = {n for record in result.presentation_export_trace
                    if record.get('planned_slide_id') in ids for n in record['slide_numbers']}
     if requirement.slide_scope == 'body':
@@ -41,6 +44,8 @@ def exported_slide_numbers(presentation, result, requirement):
 def require_exported_budgets(presentation, result):
     requirements = result.profile.report_requirements
     errors = []
+    if getattr(result, 'decision_edition', None) and len(presentation.slides) > 20:
+        errors.append('The entire decision presentation exceeds 20 physical slides.')
     for req in requirements.items if requirements else []:
         if req.kind != 'slide_limit' or req.resolution != 'resolved' or req.max_slides is None:
             continue

@@ -63,6 +63,8 @@ class PipelineResult(BaseModel):
     presentation_plan: PresentationPlan | None = None
     presentation_topics: PresentationTopicSelection | None = None
     executive_brief: ExecutiveBrief | None = None
+    # Approved alternative publication, kept separate from immutable upstream reviews.
+    decision_edition: dict[str, object] | None = Field(default=None, exclude_if=lambda v: v is None)
     report_markdown: str = ""
     charts: list[ChartPlan] = Field(default_factory=list)
     validation_warnings: list[ValidationIssue] = Field(default_factory=list)

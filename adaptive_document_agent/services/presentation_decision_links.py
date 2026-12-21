@@ -66,6 +66,9 @@ def _reader_items(result):
 
 
 def render_decision_links(deck,result):
+    if getattr(result, 'decision_edition', None):
+        return  # The edition has its own independently verified exhibit links.
+    from .compact_evidence import in_notes
     from pptx.util import Pt
     from pptx.opc.constants import RELATIONSHIP_TYPE as RT
     from .pptx_export import _add_text_pages,_text,FOURIER_PURPLE
@@ -88,9 +91,10 @@ def render_decision_links(deck,result):
         if {key for key,_,_ in targets}!=set(item.analysis_slide_ids):
             raise ValueError('A linked decision exhibit has no rendered chart or editable table.')
         start=len(deck.slides)
-        _add_text_pages(deck,f'Evidence · {item.label}',_basis(item,directory,source),
-                        sorted({q.page for q in item.evidence}),verbatim=True)
-        basis=deck.slides[start]
+        if not in_notes(result):
+            _add_text_pages(deck,f'Evidence · {item.label}',_basis(item,directory,source),
+                            sorted({q.page for q in item.evidence}),verbatim=True)
+        basis=deck.slides[0 if in_notes(result) else start]
         for n in range(start,len(deck.slides)):
             detail=deck.slides[n]
             detail.element.cSld.set('name',DATA_INDEX_TAG)
@@ -110,7 +114,8 @@ def render_decision_links(deck,result):
         paragraph.add_run().text=f'    {index}. '
         for j,(key,k,target) in enumerate([*targets,('basis',1,basis)]):
             run=paragraph.add_run()
-            run.text=('Source basis' if key=='basis' else 'Chart' if len(targets)==1 else f'Chart {j+1}')+'   '
+            run.text=(('Cover notes' if in_notes(result) else 'Source basis') if key=='basis'
+                      else 'Chart' if len(targets)==1 else f'Chart {j+1}')+'   '
             run.font.size=Pt(9)
             run.font.underline=True
             link=run._r.get_or_add_rPr().add_hlinkClick(slide.part.relate_to(target.part,RT.SLIDE))
@@ -119,6 +124,10 @@ def render_decision_links(deck,result):
 
 
 def verify_decision_links(payload,result):
+    if getattr(result, 'decision_edition', None):
+        from .decision_render import verify_saved
+        return verify_saved(payload, result)
+    from .compact_evidence import in_notes
     from pptx import Presentation
     from pptx.oxml.ns import qn
     from ..agent.linked_decision_brief import exhibit_directory
@@ -146,7 +155,12 @@ def verify_decision_links(payload,result):
     directory=exhibit_directory(result)
     source={p.page_number:p.text for p in result.document.pages}
     for i,item in items:
-        if i not in appendix or normalize_quote(''.join(details[i]))!=normalize_quote(_basis(item,directory,source)):
+        if in_notes(result):
+            basis = normalize_quote(_basis(item, directory, source))
+            if basis not in normalize_quote(deck.slides[0].notes_slide.notes_text_frame.text):
+                raise ValueError('Decision basis missing from cover notes.')
+            appendix[i] = deck.slides[0].part
+        elif i not in appendix or normalize_quote(''.join(details[i]))!=normalize_quote(_basis(item,directory,source)):
             raise ValueError('Exported evidence basis differs from its chart rows or original quotations.')
         expected[f'decision:{i}:basis:1']=appendix[i]
         for key in item.analysis_slide_ids:

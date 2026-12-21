@@ -20,12 +20,13 @@ def compact_digest(pages):
 
 
 def compact_item_errors(item, review, result):
-    from pydantic import Field
+    from .summary_value_binding import evidence_quotes, publication_value_errors
     from .executive_brief import validate_executive_brief
     from .summary_validation import SummaryEvidenceItem
     from adaptive_document_agent.models.executive_brief import ExecutiveBrief, BriefQuote
     parts = {p.id: p for p in review.parts}
     refs, quotes, pages, evidence = [], [], set(), []
+    owners = []
     errors = []
     for ref in item.source_refs:
         part = parts.get(ref.part_id)
@@ -37,11 +38,13 @@ def compact_item_errors(item, review, result):
             errors.append('Compact summary repeats a source fact reference')
         refs.append(identity)
         fact = part.facts[ref.fact_index]
+        owners.append((part, fact))
         if fact.source_quote not in quotes:
             quotes.append(fact.source_quote)
         pages.update(fact.source_pages)
         for page in fact.source_pages:
-            evidence.extend(BriefQuote(page=page,text=q) for q in split_literal_quote(fact.source_quote))
+            evidence.extend(BriefQuote(page=page,text=q) for quote in evidence_quotes(fact)
+                            for q in split_literal_quote(quote))
     expected_parts = list(dict.fromkeys(pid for pid, _ in refs))
     if (not refs or item.part_ids != expected_parts or item.source_pages != sorted(pages)
             or item.source_quote != '\n\n'.join(quotes)):
@@ -53,9 +56,8 @@ def compact_item_errors(item, review, result):
         # review still apply to every part, including qualitative conditions.
         return errors
     if not errors:
-        class CompactEvidenceItem(SummaryEvidenceItem):
-            evidence: list[BriefQuote] = Field(min_length=1,max_length=512)
-        brief = ExecutiveBrief(title='Summary', items=[CompactEvidenceItem(
+        errors.extend(publication_value_errors(item, owners, result))
+        brief = ExecutiveBrief(title='Summary', items=[SummaryEvidenceItem(
             label=item.label,text=item.text,evidence=evidence)])
         errors.extend(validate_executive_brief(brief,result))
     return errors

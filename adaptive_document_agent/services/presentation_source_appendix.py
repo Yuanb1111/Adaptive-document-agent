@@ -23,6 +23,9 @@ def reviewed_appendix(result):
 
 
 def render_source_appendix(presentation, result):
+    from .compact_evidence import in_notes, attach_archive
+    if in_notes(result):
+        return attach_archive(presentation, result)
     from pptx.opc.constants import RELATIONSHIP_TYPE as RT
     from pptx.util import Pt
     from .pptx_export import _add_text_pages
@@ -79,6 +82,9 @@ def render_source_appendix(presentation, result):
 
 
 def verify_exported_appendix(payload, result):
+    from .compact_evidence import in_notes, check_archive
+    if in_notes(result):
+        return check_archive(payload, result)
     import io
     from pptx import Presentation
     from pptx.oxml.ns import qn

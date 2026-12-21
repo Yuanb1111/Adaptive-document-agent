@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
 
 from adaptive_document_agent.models.executive_brief import BriefQuote
 from adaptive_document_agent.services.llm.exceptions import LLMStructuredOutputError
+from adaptive_document_agent.services.llm.output_budget import CompletionBudget
 from adaptive_document_agent.utils.record_encoding import encode_records, INSTRUCTIONS
 from .explicit_direction_copy import expand_coordinated_directions
 from .prompting import untrusted_document_message
@@ -894,8 +895,8 @@ def compact_publication_copy(gateway, iid, payload, limit, validate, *, preserve
     for attempt in range(2):
         errors=[]
         try:
-            response=gateway.generate_structured(messages,schema,stage='presentation',
-                                                 allow_repair=False,max_tokens=12000)
+            response=gateway.generate_structured(messages,schema,stage='presentation', allow_repair=False,
+                budget=CompletionBudget(inline_schema=True, total_floor=12000))
         except LLMStructuredOutputError as exc:
             # A complete JSON object may use the same single contract repair.
             # It is feedback only: never merge or publish any invalid candidate.

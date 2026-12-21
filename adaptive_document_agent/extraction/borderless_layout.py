@@ -23,6 +23,26 @@ class SourceLine:
         return None
 
 
+def reading_words(page):
+    """Convert sorted PDF words to the same coordinate system as table discovery."""
+    if getattr(page, 'reading_rotation', 0):
+        return None  # Never combine rotated reading text with source-frame boxes.
+    words = []
+    for x, top, right, bottom, token in getattr(page, 'table_word_boxes', ()):
+        # Join a raised marker to its directly adjacent label only in the
+        # reading view. Ordinary '(2)' in a data column remains a negative.
+        if words and re.fullmatch(r'\(\d+\)', token):
+            previous = words[-1]
+            if (previous['text'][-1:].isalpha() and 0 <= x - previous['x1'] <= 2
+                    and top < previous['top'] < bottom < previous['bottom']
+                    and bottom - top < .85 * (previous['bottom'] - previous['top'])):
+                previous['text'] += token
+                previous['x1'] = right
+                continue
+        words.append(dict(text=token, x0=x, x1=right, top=top, bottom=bottom))
+    return words or None
+
+
 def source_lines(page: object, text: str, clean, *, words=None) -> list[SourceLine]:
     if words is not None or hasattr(page, "extract_words"):
         if words is None:
@@ -135,7 +155,8 @@ def align_sparse_values(values: list[str], boxes, anchors, width: int):
     return result
 
 
-def geometric_headers(lines: list[SourceLine], anchors, fallback: list[str]) -> list[str]:
+def geometric_headers(lines: list[SourceLine], anchors, fallback: list[str], *,
+                      percent_headers: dict[int, str] | None = None) -> list[str]:
     """Assign actual header words to evidenced column centers, not word order."""
     if not anchors or not any(line.spans for line in lines):
         return fallback
@@ -167,6 +188,8 @@ def geometric_headers(lines: list[SourceLine], anchors, fallback: list[str]) -> 
                 units[index] = "amount"
             elif plain in {"%", "％"}:
                 units[index] = "percentage"
+                if percent_headers is not None and abs(centers[index]-center) < gap*.45:
+                    percent_headers[index + 1] = line.text
             elif re.fullmatch(r"[()%A-Za-z][()%A-Za-z/ -]*", word):
                 columns[index].append(word)
     output = []

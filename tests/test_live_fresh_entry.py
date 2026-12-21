@@ -9,6 +9,32 @@ from adaptive_document_agent.services.llm import LLMSettings,ProviderName,MockLL
 from scripts import run_live_checkpoint as live
 
 
+def test_staged_calls_require_a_preview_and_never_allow_an_extra_edit():
+    steps = []
+    for operation in ('DecisionAgenda', 'DecisionDraft', 'SemanticReview'):
+        preview = {} if operation == 'SemanticReview' else None
+        with pytest.raises(ValueError, match='Staged execution'):
+            live.check_staged_request(operation, steps, preview, True)
+        with pytest.raises(ValueError, match='Staged execution'):
+            live.check_staged_request('FittedCopy', steps, preview, False)
+        if preview is not None:
+            with pytest.raises(ValueError, match='Staged execution'):
+                live.check_staged_request(operation, steps, None, False)
+        live.check_staged_request(operation, steps, preview, False)
+        steps.append(operation)
+        with pytest.raises(ValueError, match='Staged execution'):
+            live.check_staged_request(operation, steps, preview, False)
+
+
+@pytest.mark.parametrize('change', [dict(skip_probe=False), dict(decision_only=False),
+                                    dict(decision_resume='draft'), dict(decision_agenda='agenda'),
+                                    dict(export_pptx=False)])
+def test_staged_mode_rejects_incompatible_inputs_before_opening_any_client(change):
+    options = dict(decision_staged=True, decision_only=True, skip_probe=True, export_pptx=True)
+    with pytest.raises(ValueError, match='--decision-staged'):
+        live.run(SimpleNamespace(**{**options, **change}))
+
+
 def test_process_provider_switch_cannot_relabel_file_key_or_destination(tmp_path, monkeypatch):
     config = tmp_path / '.env'
     for name in ('LLM_API_KEY', 'LLM_BASE_URL', 'OPENAI_API_KEY', 'OPENAI_BASE_URL'):

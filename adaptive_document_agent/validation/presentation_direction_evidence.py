@@ -45,8 +45,17 @@ def _on_displayed_series(observations, displayed, *, copy_text=''):
     return [item for item in observations if keep(item)]
 
 
+def _message_scope(slide, text, context, ids=None):
+    """A reused sentence with different row bindings is a separate claim."""
+    if text != slide.message or ids is not None and ids != set(slide.observation_ids):
+        return {}
+    bound = (context or {}).get(slide.id)
+    judgment = getattr(bound, 'judgment', None) if getattr(bound, 'message', None) == text else None
+    return {"judgment": judgment} if judgment else {}
+
+
 def validate_displayed_claims(validator, slide, observations, plan, charts, *, result=None,
-                              checked_context=None):
+                              checked_context=None, changed_caption=None):
     """Read-only component views; raw references and independent bullets survive.
 
     A summary copy of a detailed claim follows that page's visible comparison.
@@ -54,13 +63,18 @@ def validate_displayed_claims(validator, slide, observations, plan, charts, *, r
     """
     from .flow_date_notation import normalize_bound_comparisons
     displayed = _displayed_ids(slide, charts) if slide.slide_type == "analysis" else set()
+    scope = _message_scope(slide, slide.message, checked_context)
+    # Retain only the independently verified decision. A changed caption
+    # grants no source-note privileges and still undergoes numerical checks.
+    if changed_caption and changed_caption.message == slide.message:
+        scope = {"judgment": changed_caption.judgment}
     issues = []
     for field in ('title', 'message'):
         text = normalize_bound_comparisons(getattr(slide, field), observations, result)
         selected = _on_displayed_series(observations, displayed, copy_text=text) if displayed else observations
         base = slide.model_copy(update={"title": "", "message": "", "bullets": [],
                                         "bullet_observation_ids": [], field: text})
-        issues.extend(validator.validate_slide(base, selected))
+        issues.extend(validator.validate_slide(base, selected, **(scope if field == 'message' else {})))
     scoped = bool(slide.bullet_observation_ids) and len(slide.bullet_observation_ids) == len(slide.bullets)
     bullets = slide.bullets
     if result is not None and slide.slide_type == 'analysis':
@@ -74,14 +88,17 @@ def validate_displayed_claims(validator, slide, observations, plan, charts, *, r
         headline = _on_displayed_series(observations, displayed, copy_text=text) if displayed else observations
         ids = set(slide.bullet_observation_ids[index]) if scoped else {item.id for item in headline}
         selected = [item for item in observations if item.id in ids]
+        bullet_scope = scope if slide.bullets[index] == slide.message and (
+            not scoped or ids == set(slide.observation_ids)) else {}
         if slide.slide_type in {"summary", "executive_summary"}:
             owners = [candidate for candidate in plan.slides if candidate.slide_type == "analysis"
                       and original_text in {candidate.title, candidate.message}]
             if len(owners) == 1:
                 selected = _on_displayed_series(selected, _displayed_ids(owners[0], charts), copy_text=text)
+                bullet_scope = _message_scope(owners[0], original_text, checked_context, ids)
         part = slide.model_copy(update={"title": "", "message": "", "bullets": [text],
                                         "bullet_observation_ids": []})
-        for issue in validator.validate_slide(part, selected):
+        for issue in validator.validate_slide(part, selected, **bullet_scope):
             if getattr(issue, "target_component", None) == "bullet":
                 issue.bullet_index = index
             issues.append(issue)

@@ -64,6 +64,21 @@ def language_messages(profile):
         'The language of page-count instructions or internal evidence notes does not change this policy.'}]
 
 
+def _page_footer(text, page_numbers):
+    """Recognize only the canonical renderer caption with real physical page numbers."""
+    from .source_citations import source_footer
+    match = re.fullmatch(r'Source: Document disclosures \(p\. (\d{1,7}(?:-\d{1,7})?(?:, \d{1,7}(?:-\d{1,7})?)*)\)', text)
+    if not match:
+        return False
+    numbers = set()
+    for span in match[1].split(', '):
+        ends = [int(part) for part in span.split('-')]
+        if not 0 < ends[0] <= ends[-1] or ends[-1] - ends[0] >= len(page_numbers):
+            return False
+        numbers.update(range(ends[0], ends[-1]+1))
+    return numbers <= page_numbers and text == source_footer(numbers)
+
+
 def require_consistent_language(presentation, result):
     """Validate the actual saved display strings, never a planned language alone."""
     from .display_copy_tokens import language_copy_key
@@ -78,6 +93,9 @@ def require_consistent_language(presentation, result):
                          'prepare and independently review the complete display copy before export')
     checked = {language_copy_key(v) for v in [*requirements.copy_translations.values(),
                                        *requirements.summary_copy_translations.values()]}
+    if getattr(result, 'decision_edition', None):
+        from .decision_render import reviewed_display
+        checked.update(language_copy_key(v) for v in reviewed_display(result))
     from .summary_export import verify_summary_export
     verify_summary_export(presentation, result)
     # Native pagination may subdivide a checked introduction item. The source
@@ -92,6 +110,12 @@ def require_consistent_language(presentation, result):
                 if f"{binding['page_id']}:{binding['item_index']}" in requirements.summary_copy_translations:
                     checked.add(language_copy_key(shape.text))
     missing = [v for v in audience_copy(presentation) if language_copy_key(v) not in checked]
+    if missing and policy.language == 'english':
+        # Pagination can regroup the citations of previously reviewed text.
+        # Require the reviewed English template and validate the new ranges.
+        pages = {p.page_number for p in getattr(getattr(result, 'document', None), 'pages', ())}
+        if any(_page_footer(v, pages) for v in requirements.copy_translations.values()):
+            missing = [v for v in missing if not _page_footer(v, pages)]
     if missing:
         raise ValueError(f'PowerPoint language coverage incomplete for {policy.language}: '
                          f'{len(missing)} unreviewed display strings: {missing[:5]}')

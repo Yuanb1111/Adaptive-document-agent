@@ -84,11 +84,21 @@ class DocumentOrchestrator:
         try:
             with validation_cache_scope(), ExitStack() as resources:
                 deadline.check()
+                if isinstance(self.gateway, LLMGateway):
+                    from .native_preflight import preflight_native_requests
+                    preflight_native_requests(self.gateway)
                 result = self._analyse_pdf(
                     file, settings, progress=timed_progress, analysis_focus=analysis_focus,
                     scope=scope, resume=resume, presentation_budget=presentation_budget,
                     resources=resources, run_state=state)
                 state['result'] = result
+                from adaptive_document_agent.services.pipeline_completion import retain_validation_failure
+                if result.pipeline_state == 'complete':
+                    retain_validation_failure(result)
+                if (isinstance(self.gateway, LLMGateway) and result.pipeline_state == 'complete'
+                        and result.presentation_plan and result.executive_brief):
+                    from .decision_edition import prepare_available_edition
+                    prepare_available_edition(self.gateway, result, progress=timed_progress)
             deadline.check()
             return result
         except AnalysisTimeLimitExceeded:
@@ -324,6 +334,23 @@ class DocumentOrchestrator:
             with record_timing(timings, "document_model"):
                 index = DocumentModelBuilder().build(observations)
 
+        from adaptive_document_agent.services.pipeline_completion import retain_validation_failure
+        # Never pay to rank or write from conflicting input. Keep all raw
+        # observations available for diagnosis, including excluded candidates.
+        extraction = ExtractionValidator().validate(observations)
+        if not extraction.valid:
+            from adaptive_document_agent.extraction.source_header_scope import source_header_issues
+            from adaptive_document_agent.utils.pipeline_version import PIPELINE_VERSION
+            invalid = PipelineResult(document=document, profile=profile, observations=observations,
+                pipeline_version=PIPELINE_VERSION, timings_ms=timings, stage_details_ms=details,
+                validation_warnings=[*extraction.issues, *source_header_issues(document)])
+            retain_validation_failure(invalid)
+            resources.close()
+            invalid.pipeline_total_ms = int((perf_counter() - pipeline_started) * 1000)
+            invalid.llm_usage = list(self.gateway.usage) if self.gateway else []
+            notify('Analysis stopped at extraction validation')
+            return invalid
+
         if resume is not None and resume.retry_from == 'reporting':
             candidates, scores = resume.candidates, resume.candidate_scores
             plan, results = resume.analysis_plan, resume.analysis_results
@@ -410,6 +437,15 @@ class DocumentOrchestrator:
         checkpoint = PipelineResult(document=document, profile=profile, observations=index.observations,
             candidates=candidates, candidate_scores=scores, analysis_plan=plan,
             analysis_results=results, validation_warnings=issues)
+        if retain_validation_failure(checkpoint):
+            from adaptive_document_agent.utils.pipeline_version import PIPELINE_VERSION
+            resources.close()
+            checkpoint.pipeline_version = PIPELINE_VERSION
+            checkpoint.llm_usage = list(self.gateway.usage) if self.gateway else []
+            checkpoint.timings_ms, checkpoint.stage_details_ms = dict(timings), dict(details)
+            checkpoint.pipeline_total_ms = int((perf_counter() - pipeline_started) * 1000)
+            notify('Analysis stopped at result validation')
+            return checkpoint
         # While reconstructing a timed-out reporting stage, keep the more
         # complete prior checkpoint until its replacement has been validated.
         if resume is None or resume.failed_stage != 'analysis_time_limit' or resume.retry_from != 'reporting':
@@ -987,7 +1023,8 @@ class DocumentOrchestrator:
                     stage='report' if final_stage in {'source_integration', 'executive_brief'} else 'presentation', message=str(exc)))
         if not is_complete(final_result):
             final_result.pipeline_state = 'partial'
-            final_result.retry_from = 'reporting'
+            if not retain_validation_failure(final_result):
+                final_result.retry_from = 'reporting'
             resources.close()
             final_result.llm_usage = list(self.gateway.usage) if self.gateway else []
             final_result.timings_ms = dict(timings)

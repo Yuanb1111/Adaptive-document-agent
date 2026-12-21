@@ -129,7 +129,7 @@ def repair_mixed_fields(gateway, authored, selection, error, owners, catalog, co
             or not error.by_insight.keys() <= set(owners.values())):
         return None
     revised = repair_driver_bindings(gateway, authored, selection, drivers, owners,
-                                     context, source, result, requirements)
+                                     context, source, result, requirements, catalog=catalog)
     if revised is None:
         return None
     issues = AuthoredPageErrors({key: error.by_insight[key] for key in directions},
@@ -144,6 +144,8 @@ def complete_exhibit_copy(gateway, messages, schema, token_limits):
         return complete_budget_output(gateway, messages, schema, {}, audit_key='output_attempts',
                                       token_limits=token_limits, stage='presentation')
     except LLMStructuredOutputError as exc:
+        if getattr(getattr(gateway, 'settings', None), 'stop_on_first_error', False):
+            raise
         repaired = repair_driver_descriptions(exc, schema, gateway, messages)
         if repaired is None:
             raise

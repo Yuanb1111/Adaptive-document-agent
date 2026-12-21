@@ -29,7 +29,7 @@ def test_targeted_revision_is_bounded_and_honors_small_task_reasoning():
     settings = LLMSettings(provider='deepseek', model='deepseek-flash', simple_task_reasoning='reduced')
     policy = request_reasoning_policy(settings, stage='presentation', operation='SummarySynthesisRevision',
                                       model='deepseek-flash')
-    assert policy['output_token_limit'] == 8000
+    assert policy['budget_version'] and 'output_token_limit' not in policy
     assert policy['options'] == {'extra_body': {'thinking': {'type': 'disabled'}}}
     configured = settings.model_copy(update={'simple_task_reasoning': 'provider_default'})
     policy = request_reasoning_policy(configured, stage='presentation', operation='SummarySynthesisRevision',
