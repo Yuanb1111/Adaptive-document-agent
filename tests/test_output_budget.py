@@ -81,6 +81,48 @@ def test_same_inputs_for_unrelated_schema_names_have_no_per_operation_override()
         assert plan(h, operation=operation) == base
 
 
+def test_first_analytical_batch_leaves_answer_space_after_observed_reasoning_spike():
+    from adaptive_document_agent.agent.insight_generator import InsightList
+
+    # Only earlier requests in the same reasoning mode, never the length stop itself.
+    h = BudgetHistory()
+    for inputs, total, hidden in [(45177, 1832, 1586), (21506, 1398, 1098),
+                                  (1780, 569, 421), (1761, 300, 150),
+                                  (4962, 1005, 731), (4226, 5628, 529)]:
+        h.observe(usage(input_tokens=inputs, output_tokens=total, reasoning_tokens=hidden))
+    options = dict(input_tokens=10356, schema=InsightList.model_json_schema(), stage="insight")
+    first = plan(h, operation="InsightList", **options)
+    assert first == plan(h, operation="DifferentTask", **options)
+    assert first["samples"] == 6 and first["task_samples"] == 0
+    # The historical stop is a lower bound on reasoning, not a complete response.
+    assert first["limit"] >= 13184 + first["visible_demand"]
+    assert first["limit"] < AUTO_CEILING
+
+
+def test_only_complete_measured_task_reasoning_reduces_uncertainty():
+    h = BudgetHistory()
+    first = plan(h)
+    assert first["reasoning_margin"] > 0
+    for changes in (dict(operation="Other"), dict(reasoning_tokens=None),
+                    dict(finish_reason="length"), dict(cache_hit=True)):
+        h.observe(usage(**changes))
+        assert plan(h)["reasoning_margin"] == first["reasoning_margin"]
+    for _ in range(3):
+        h.observe(usage())
+    learned = plan(h)
+    assert learned["reasoning_samples"] == 3
+    assert 0 < learned["reasoning_margin"] < first["reasoning_margin"]
+    assert learned["visible_demand"] == first["visible_demand"]
+    assert learned["limit"] < first["limit"]
+    assert plan(h, stage="other")["reasoning_margin"] == first["reasoning_margin"]
+
+
+@pytest.mark.parametrize("effort", ["none", "minimal", "low"])
+def test_reduced_effort_keeps_existing_prior_without_extra_margin(effort):
+    result = plan(BudgetHistory(), policy={"requested": {"reasoning_effort": effort}})
+    assert result["reasoning_margin"] == 0
+
+
 def test_unsupported_disable_intent_and_later_real_counters():
     h = BudgetHistory()
     unsupported = dict(intent="disabled", status="unsupported", requested={})

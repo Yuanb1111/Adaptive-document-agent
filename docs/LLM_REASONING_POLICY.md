@@ -30,6 +30,51 @@ versions.
   hits and inconsistent counts contribute no samples. The history holds no
   messages, source quotes, responses, credentials or document identifiers.
 
+### First requests and sparse reasoning history
+
+From v322 the planner adds a margin for unreduced reasoning. For a new
+task it reserves one extra copy of the input and schema reasoning estimate.
+The margin decreases in proportion to `1 / sqrt(1 + n)`, where `n` counts
+non-truncated samples with a measured reasoning count for the same provider,
+model, reasoning mode, stage and operation. Other tasks can still affect the
+route estimate, but cannot shrink or inflate this margin. The usage record
+exposes `reasoning_samples` and `reasoning_margin` before hard limits apply.
+
+Explicitly disabled, minimal and low reasoning keep their reduced estimates.
+An unsupported request to reduce effort does not qualify. The margin leaves
+the visible answer estimate and the model's effort setting unchanged. In
+strict mode an insight length stop surfaces the original error immediately.
+Only runs allowing recovery can split a failed batch into smaller requests.
+
+### Automatic budgets when the first error ends the run
+
+Since v327, structured requests with `stop_on_first_error` and unreduced
+reasoning keep at least the reasoning estimate for the same request on an
+empty gateway. The estimate depends on the current input size and JSON shape.
+A sequence of inexpensive batches can reduce the learned margin without
+removing this protection. A larger observed demand or a truncated response
+can raise the estimate further.
+
+For these requests the fresh estimate is the initial reasoning estimate,
+rounded up, plus an equally sized first-request margin. The planner takes
+the larger of that floor and the learned reasoning demand, then adds the
+visible answer estimate. It recomputes the floor for each request, so a
+small batch does not inherit a previous large batch's limit. This rule has
+no document, provider or operation-specific thresholds.
+
+The usage field `reasoning_floor` records the floor before clipping. It is
+zero for explicitly sized requests, reduced reasoning or runs that allow
+recovery. Caller, workflow, model and context limits still apply. A shortfall
+means the allocation cannot cover the estimated demand. Cache identity
+includes the floor and budget policy version, independent of the observed
+sample counts.
+
+For an offline incident check, reconstruct each request using only earlier
+usage records. Compare the limit sent to the local adapter with the recorded
+limit, then supply that request's archived response. A larger allocation
+demonstrates extra capacity. Replaying a recorded length stop must still
+fail validation immediately, even if the new allocation has room left.
+
 ### What is enforced
 
 The planner estimates reasoning and visible JSON separately, adds any

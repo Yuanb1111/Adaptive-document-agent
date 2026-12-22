@@ -1,6 +1,7 @@
 """Independent owned copy verdicts share admission and retain full source context."""
 import json
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 
 from adaptive_document_agent.models import ValidationIssue
 
@@ -19,7 +20,7 @@ def review_owned_copy(context,selection,result,payload,review):
         return current.validation_warnings,failure
     completed=[]
     with ThreadPoolExecutor(max_workers=min(8,len(targets))) as pool:
-        pending=[pool.submit(one,iid) for iid in targets]
+        pending=[pool.submit(copy_context().run, one, iid) for iid in targets]
         completed=[future.result() for future in pending]  # Drain all owners.
     issues=[];children=[];fatal=None
     for iid,(warnings,error) in zip(targets,completed):

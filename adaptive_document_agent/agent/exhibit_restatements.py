@@ -6,6 +6,7 @@ import re
 
 from adaptive_document_agent.services.calendar_claims import bound_period_dates, normalized_chinese_dates
 from adaptive_document_agent.services.qualification_terms import numeric_view
+from .exhibit_subject import decision_view
 
 
 def _period(label):
@@ -123,7 +124,7 @@ def bind_display_copy(fields, rows, comparison='', rate='', *, narrative=None):
     facts, problems = [], []
     captions = {'assurance': exhibit_assurance(rows), 'comparison': comparison, 'rate': rate}
     for field, original in fields.items():
-        text = original
+        text = decision_view(original, narrative, rows) if field == 'judgment' else original
         if field == 'qualification' and narrative and narrative.limits:
             text = numeric_view(original, narrative, qualification=True)
             for limit in narrative.limits:

@@ -8,7 +8,8 @@ from adaptive_document_agent.services.llm.structured import StrictStructuredOutp
 from adaptive_document_agent.services.relation_spans import keys, occurrences
 
 from .chart_operating_timing import _terms
-from .exhibit_causality import qualitative_parts
+from .exhibit_causality import locate, qualitative_parts
+from .exhibit_graph import check_signed_focus
 
 
 class BranchPhrase(StrictStructuredOutput):
@@ -91,6 +92,9 @@ def project_phrases(declaration, phrases, anchor):
         if branch.direction:
             if not branch.measure or keys(phrase) != keys(qualitative_text(branch.measure)):
                 raise ValueError("The signed branch must keep its own measure")
+            if part.node == declaration.selected:
+                reason = Reference(0, 0, len(branch.reason), branch.reason)
+                check_signed_focus(locate(reason, branch.measure), locate(reason, anchor))
             rendered[part.node] = _signed(branch, phrase)
         else:
             focused = part.node == declaration.selected

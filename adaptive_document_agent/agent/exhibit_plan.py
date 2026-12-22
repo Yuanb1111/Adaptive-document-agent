@@ -54,12 +54,13 @@ class Limit(Subject):
 
 
 class Activity(Closed):
+    """A source-timed activity. For a dated change and its reasons use reported_cause with movement."""
     kind: Literal["operating_cause"]
     display_subject: str
-    passage: str
+    passage: str = Field(description="One cited passage whose same sentence links the subject, endpoint, activity and timing.")
     source_subject: str
-    source_activity: str
-    timing: str
+    source_activity: str = Field(description="Copy the complete activity including its timing from that sentence.")
+    timing: str = Field(description="Copy only the half or quarter name within source_activity. Never use a reporting date.")
 
 
 class Membership(WiderEffect):
@@ -224,8 +225,16 @@ def validate_plan(plan, source, options, coordinates, observations, pages, *, is
                     for phrase in (relation.source_whole, relation.source_link, relation.source_component):
                         _literal(source, driver, relation.passage, phrase)
             if isinstance(relation, Activity):
-                for phrase in (relation.source_subject, relation.source_activity, relation.timing):
-                    _literal(source, driver, relation.passage, phrase)
+                from .operating_evidence import check_activity_plan
+                if relation.passage not in driver.passages:
+                    raise ValueError("relation.passage must belong to this driver")
+                for field in ("source_subject", "source_activity", "timing"):
+                    try:
+                        _literal(source, driver, relation.passage, getattr(relation, field))
+                    except ValueError as exc:
+                        raise ValueError(f"relation.{field} has no literal match in {relation.passage}") from exc
+                ref = refs[driver.passages.index(relation.passage)]
+                check_activity_plan(driver, ref, period.label, coordinates, observations)
         except ValueError as exc:
             raise ValueError(f"drivers[{i}]: {exc}") from exc
     return verified

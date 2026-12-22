@@ -61,6 +61,8 @@ def generate_batches(gateway: LLMGateway, records: list[dict], schema: type,
                 },
             ).insights
         except LLMStructuredOutputError as exc:
+            if getattr(getattr(gateway, "settings", None), "stop_on_first_error", False):
+                raise
             if not exc.response.usage or exc.response.usage.finish_reason != "length":
                 raise
             if len(batch) == 1:

@@ -180,7 +180,17 @@ def series_interval(causal: CausalEvidence, rows, magnitude, coordinates, observ
     if not candidates:
         return None
     event = causal.event
-    local = _cut(excerpt, max(event.start, change.start)-excerpt.start, event.end-excerpt.start)
+    if causal.marker.start >= event.end:
+        # The declaration can preserve the entire list as the event and the
+        # repeated subject and direction inside the following causal link.
+        if (statements[current-1] != event or causal.link.start != change.start
+                or not causal.link.start <= causal.marker.start < causal.marker.end <= causal.link.end):
+            raise ValueError("The sequence must own the immediately following change")
+        local = causal.link
+        gap = ()
+    else:
+        local = _cut(excerpt, max(event.start, change.start)-excerpt.start, event.end-excerpt.start)
+        gap = keys(excerpt.text[local.end-excerpt.start:causal.link.start-excerpt.start])
     if printed_levels(local, [m.source for m in mentions(local)]):
         return None  # Inline dated levels own their own change.
     if len(candidates) != 1:
@@ -189,7 +199,6 @@ def series_interval(causal: CausalEvidence, rows, magnitude, coordinates, observ
     prior = statements[statements.index(source)+1:current]
     if event.start < change.start and event.start != source.start:
         raise ValueError("The change is not attached to its reported sequence")
-    gap = keys(excerpt.text[local.end-excerpt.start:causal.link.start-excerpt.start])
     if (set(gap) - {",", "is", "are", "was", "were", "mainly", "primarily", "largely"}
             or mentions(causal.link)):
         raise ValueError("Unbound context between the series event and its attribution")

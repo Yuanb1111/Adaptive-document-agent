@@ -106,24 +106,61 @@ def _without_time(text, time, offset=0):
     return " ".join(remaining.casefold().split())
 
 
-def _declared_spans(fact, event, sentence, time, source_time):
-    """The author names both sides of the relationship. Never infer them by proximity."""
-    subject = _literal(sentence.text, event.source_subject)
-    cause = _literal(sentence.text, event.source_activity)
+def _timed_sentences(ref, timing):
+    for span in _sentences(ref.text):
+        sentence = _subref(ref, span)
+        hits = list(OPERATING_WINDOW.finditer(sentence.text))
+        if len(hits) == 1 and hits[0][0].casefold() == timing.casefold():
+            yield sentence, _span(sentence.text, *hits[0].span())
+
+
+def _source_scope(scope, sentence, cause, source_time):
+    # A date inside the operating cause must never anchor a measurement.
+    boundary = min(cause.start, source_time.start)
+    label = _reported_scope(scope, sentence.text[:boundary])
+    if label and label == _reported_scope(scope, sentence.text):
+        return label
+
+
+def _declared_source(event, ref, scope):
+    """Use the same source proof before authoring and when binding the finished copy."""
+    if not OPERATING_WINDOW.fullmatch(event.timing):
+        raise ValueError("relation.timing requires only a literal operating half or quarter")
+    if not _literal(event.source_activity, event.timing):
+        raise ValueError("relation.source_activity must include its own timing")
+    candidates = []
+    for sentence, source_time in _timed_sentences(ref, event.timing):
+        subject = _literal(sentence.text, event.source_subject)
+        cause = _literal(sentence.text, event.source_activity)
+        if not subject or not cause or subject.end > cause.start or not _timed_activity(cause, source_time):
+            continue
+        if label := _source_scope(scope, sentence, cause, source_time):
+            candidates.append((label, sentence, subject, cause, source_time))
+    if len(candidates) != 1:
+        raise ValueError("Expected a unique original sentence linking this subject, cause, endpoint and timing")
+    return candidates[0]
+
+
+def check_activity_plan(driver, ref, scope, coordinates, observations):
+    """Require the original timed activity and its displayed series before writing."""
+    _declared_source(driver.relation, ref, scope)
+    _row_owner(scope, coordinates, driver.subject, observations, driver.relation)
+
+
+def _declared_activity(fact, event, time):
     activity = _literal(fact.text, event.activity)
-    if not subject or not cause or not activity:
+    if not activity:
         return None
     if fact.mention.link == "name" and not all(
             _literal(fact.subject, label) or _literal(label, fact.subject)
             for label in (fact.mention.text, event.display_subject, event.source_subject)):
         return None
-    if (subject.end > cause.start or fact.mention.end > activity.start
-            or not _timed_activity(cause, source_time) or not _timed_activity(activity, time)):
+    if fact.mention.end > activity.start or not _timed_activity(activity, time):
         return None
     if not any(part.start <= min(activity.start, time.start) and part.end >= max(activity.end, time.end)
                for part in _sentences(fact.text)):
         return None
-    return subject, cause, activity
+    return activity
 
 
 def bind_operating_evidence(fact, statement, coordinates, observations):
@@ -148,25 +185,21 @@ def bind_operating_evidence(fact, statement, coordinates, observations):
     rows = _row_owner(fact.scope, coordinates, fact.subject, observations, event)
     candidates = []
     for key, ref in zip(dict.fromkeys(statement.passages), fact.evidence, strict=True):
-        if event and key != event.passage:
+        if event:
+            if key == event.passage:
+                scope, sentence, subject, cause, source_time = _declared_source(event, ref, fact.scope)
+                if activity := _declared_activity(fact, event, time):
+                    candidates.append(OperatingEvidence(
+                        fact.scope, scope, key, sentence, _subref(sentence, subject), _subref(sentence, cause),
+                        _subref(sentence, source_time), activity, time))
             continue
-        for span in _sentences(ref.text):
-            sentence = _subref(ref, span)
-            hits = list(OPERATING_WINDOW.finditer(sentence.text))
-            if len(hits) != 1 or hits[0][0].casefold() != time.text.casefold():
-                continue
-            source_time = _span(sentence.text, *hits[0].span())
-            if event:
-                spans = _declared_spans(fact, event, sentence, time, source_time)
-            else:
-                spans = recover_spans(fact, sentence, time)
+        for sentence, source_time in _timed_sentences(ref, time.text):
+            spans = recover_spans(fact, sentence, time)
             if not spans:
                 continue
             subject, cause, activity = spans
-            # A date inside the operating cause must never anchor a measurement.
-            boundary = min(cause.start, source_time.start)
-            scope = _reported_scope(fact.scope, sentence.text[:boundary])
-            if not scope or scope != _reported_scope(fact.scope, sentence.text):
+            scope = _source_scope(fact.scope, sentence, cause, source_time)
+            if not scope:
                 continue
             candidates.append(OperatingEvidence(
                 fact.scope, scope, key, sentence, _subref(sentence, subject), _subref(sentence, cause),

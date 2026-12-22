@@ -89,6 +89,17 @@ def test_truncation_splits_only_failed_batch_preserving_all_calculations(tmp_pat
     assert sum(row.get("cache_hit", False) for row in routed.usage) == 4
 
 
+def test_strict_batch_surfaces_original_truncation_without_entering_split_recovery():
+    client = BatchClient({("r0", "r1"): "length"})
+    routed = gateway(client)
+    routed.settings.stop_on_first_error = True
+    with pytest.raises(LLMStructuredOutputError, match="truncated") as error:
+        InsightGenerator(routed).generate(results(2))
+    assert error.value.response.usage.finish_reason == "length"
+    assert [record[0] for record in client.records] == [("r0", "r1")]
+    assert [row["status"] for row in routed.usage] == ["truncated"]
+
+
 def test_later_singleton_failure_does_not_repurchase_completed_neighbors(tmp_path):
     source = results(7)
     client = BatchClient({("r6",): "length"})

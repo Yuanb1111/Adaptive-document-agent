@@ -523,6 +523,12 @@ def restored_decisions(selection, record, context, *, displays=None):
         if source is None:
             source = ExhibitPassages(context["source_pages"])
         decision, limitation, bound = bind_statements(declaration, source)
+        if planned and displays is not None and item.insight_id in displays and any(c.isdecimal() for c in decision.subject):
+            from .exhibit_subject import bind_numbered_subject
+            current, primary = displays[item.insight_id]
+            decision = bind_numbered_subject(decision, primary, {o.id: o for o in current.observations},
+                                             current.document.pages)
+            bound = replace(bound, statements=(decision, limitation))
         if decision.comparison:
             from .comparison_rows import bind_comparison_rows
             if displays is None or item.insight_id not in displays:
@@ -547,8 +553,8 @@ def restored_decisions(selection, record, context, *, displays=None):
         for proof in source.citations(declaration.passages):
             if not any(q.page == proof.page and proof.text in q.text for q in page.all_context_evidence):
                 raise ValueError("Missing retained narrative proof")
-        if bound.limits or decision.comparison or limitation.subject_reference or component or any(
-                item._source_fact and item._source_fact.subject_reference for item in page.source_context):
+        if (bound.limits or decision.comparison or decision.numbered_subject or limitation.subject_reference
+                or component or any(item._source_fact and item._source_fact.subject_reference for item in page.source_context)):
             page._bound_narrative = bound
         result[item.insight_id] = bound
     return result

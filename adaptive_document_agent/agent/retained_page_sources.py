@@ -5,11 +5,10 @@ from typing import NamedTuple
 from pydantic import BaseModel, ConfigDict, Field,PrivateAttr,model_serializer,model_validator
 from adaptive_document_agent.models.executive_brief import BriefQuote
 from adaptive_document_agent.services.claim_facts import BoundNarrative
-from adaptive_document_agent.services.qualification_terms import numeric_view
-
 from adaptive_document_agent.services.presentation_evidence import (
     ambiguous_source_table_ids, observation_uses_ambiguous_table)
 from .audit_source_layout import audit_source_page
+from .exhibit_subject import check_numbered_page, numbered_owner, title_view, verified_message_view
 from .reported_source_context import QualifiedSourceCopy,qualified_source_statement
 
 
@@ -480,6 +479,8 @@ def bound_authored_slides(result, slides, *, caption_mismatches=None):
             continue
         insight, primary, _ = linked[decision.insight_id]
         original = page_bindings(decision.page, insight, primary, context, result, with_source_context=True)
+        if numbered_owner(decision.page._bound_narrative):
+            judgments[decision.insight_id] = decision.page._bound_narrative
         bound[decision.insight_id] = [original]
         if record.get('chart_interpretation'):
             from .chart_publication import bound_reader_copy, reader_balance, reader_copy, reader_periods
@@ -559,7 +560,7 @@ def bound_authored_slide_ids(result,plan):
 
 
 def bound_message_horizons(plan, authored_context):
-    """Mask only proved future durations and named limits in the exact main copy."""
+    """Use only the proven spans in an exact, recompiled message."""
     messages = {}
     for slide in plan.slides:
         if slide.id not in authored_context:
@@ -567,7 +568,8 @@ def bound_message_horizons(plan, authored_context):
         proved = authored_context[slide.id]
         if proved.message != slide.message:
             continue
-        masked = _mask_proved_horizons(numeric_view(slide.message, proved.judgment), proved.message_proofs)
+        view = verified_message_view(slide.message, proved.judgment)
+        masked = _mask_proved_horizons(view, proved.message_proofs)
         if masked != slide.message:
             messages[slide.id] = masked
     return messages
@@ -741,6 +743,8 @@ def page_bindings(page, insight, primary, context, result, *, _copy_errors=None,
     allowed = {r['id'] for r in context['source_rows'] if r['table_id'] in tables}
     ids = primary | set(page.companion_ids)
     bound = page._bound_narrative
+    if numbered_owner(bound):
+        bound = page._bound_narrative = check_numbered_page(page, insight, primary, context, result, by_id)
     if bound and bound.statements and bound.statements[0].comparison:
         from .comparison_rows import bind_comparison_rows
         decision = bound.statements[0]
@@ -800,13 +804,14 @@ def page_bindings(page, insight, primary, context, result, *, _copy_errors=None,
             f'Scope binding feedback for the rejected declarations: {rejected}', rejected)
     for field, text in [('title', title), ('message', copy)]:
         diagnostics = []
-        checked = text
+        checked = title_view(text, bound)
         if field == 'message':
             bound = page._bound_narrative
             if bound and any(not any(q.page == ref.page and ref.text in q.text for q in page.all_context_evidence)
                              for ref in bound.statements[1].evidence):
                 raise ValueError('Missing qualification evidence')
-            checked = _mask_proved_horizons(numeric_view(text, bound), (q.text for q in page.context_evidence))
+            view = verified_message_view(text, bound)
+            checked = _mask_proved_horizons(view, (q.text for q in page.context_evidence))
         if not _numeric_support(checked, obs, diagnostics=diagnostics, context_dates=context_dates,
                                 context_day_counts=day_counts):
             error = (f'{insight.id}.{field}: amount, date or rate outside its bound evidence: {text}. '
@@ -888,7 +893,8 @@ def validate_authored_pages(selection, context, result, *, direction_spans=None,
         copy_errors = []
         judgment = (judgments or {}).get(insight.id)
         if isinstance(judgment, BoundNarrative) and (judgment.limits or any(
-                s.subject_reference or s.comparison or s.table_component for s in judgment.statements) or any(
+                s.subject_reference or s.comparison or s.table_component or s.numbered_subject
+                for s in judgment.statements) or any(
                 item._source_fact and item._source_fact.subject_reference for item in decision.page.source_context)):
             decision.page._bound_narrative = judgment
         try:

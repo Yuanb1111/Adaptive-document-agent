@@ -131,7 +131,7 @@ def period_facts(options, endpoints):
     return coordinates
 
 
-def compile_exhibit(item, source, options, endpoints, *, observations=None, pages=()):
+def compile_exhibit(item, source, options, endpoints, *, observations=None, pages=(), primary=()):
     """Only the model's selected passages and Python's validated row groups can bind."""
     problems = []
     coordinates = period_facts(options, endpoints)
@@ -150,6 +150,9 @@ def compile_exhibit(item, source, options, endpoints, *, observations=None, page
                 or [d.model_dump() for d in item.drivers] != expected["drivers"]):
             raise ValueError("The authored text or proof changed after declaration")
         decision, limitation, bound = bind_statements(declaration, source)
+        if authorship and primary:
+            from .exhibit_subject import bind_numbered_subject
+            decision = bind_numbered_subject(decision, primary, observations, pages)
         if verified is not None and verified.component:
             limitation = replace(limitation, table_component=verified.component)
         if decision.comparison:

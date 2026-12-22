@@ -1,5 +1,6 @@
 """Owned-page copy corrections share the gateway limit and existing retry bounds."""
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 
 from .retained_page_sources import AuthoredPageErrors
 
@@ -16,7 +17,7 @@ def revise_owned_pages(issues, revise, *, max_workers=4):
     """Return a complete unapproved replacement set, or drain and reject the batch."""
     replacements, failures, rejected_attempts, fatal = {}, {}, {}, None
     with ThreadPoolExecutor(max_workers=min(max_workers, len(issues))) as pool:
-        pending = {iid: pool.submit(revise, {iid: reasons}) for iid, reasons in issues.items()}
+        pending = {iid: pool.submit(copy_context().run, revise, {iid: reasons}) for iid, reasons in issues.items()}
         for iid, future in pending.items():
             try:
                 owned = future.result()

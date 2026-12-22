@@ -320,11 +320,20 @@ class TableCell:
 
 
 @dataclass(frozen=True)
+class NumberedSubject:
+    """One complete printed row, owned by the decision and its primary observations."""
+    table_id: str
+    row: int
+    source: Reference
+    cells: tuple[TableCell, ...]
+
+
+@dataclass(frozen=True)
 class TableComponent:
     table_id: str
     item_name: str
     group_name: str
-    section_row: int
+    section_row: int | None  # None only for a verified whole-table total.
     item_row: int
     total_row: int
     block: Reference
@@ -361,9 +370,14 @@ class Fact:
     comparison: DecisionComparison | None = None
     change: ChangeEvidence | SingleChange | None = None
     table_component: TableComponent | None = None
+    numbered_subject: NumberedSubject | None = None
 
     def record(self):
         data = {**asdict(self), "role": self.role.value}
+        if self.numbered_subject is None:
+            data.pop("numbered_subject")
+        else:
+            data["numbered_subject"]["cells"] = list(data["numbered_subject"]["cells"])
         if self.table_component is None:
             data.pop("table_component")
         else:
@@ -507,6 +521,8 @@ class BoundNarrative:
     statements: tuple[Fact, ...] = ()
     # Local to the qualification, never to captions or the decision.
     limits: tuple[Fact, ...] = ()
+    # Literal and reader-facing renderings, rebuilt from current rows at page validation.
+    numbered_captions: tuple[tuple[str, ...], ...] = ()
 
     @classmethod
     def compose(cls, decision: Fact, limitation: Fact, arguments, modifiers, limits=()):

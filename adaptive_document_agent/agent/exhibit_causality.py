@@ -165,6 +165,19 @@ def _link_positions(prefix):
         yield tokens[first].start, tokens[last].end
 
 
+RECOVERY_VERBS = frozenset({"rebounded", "recovered"})
+
+
+def require_fact_start(proof, event):
+    """The selected clause cannot discard a condition or forecast before its subject."""
+    for statement in _statements(proof):
+        if statement.start <= event.start < statement.end:
+            prefix = keys(statement.text[:event.start-statement.start])
+            if prefix in {(), ("however", ","), ("nevertheless", ","), ("meanwhile", ",")}:
+                return
+    raise ValueError("The selected movement omits a source qualification")
+
+
 def _direction_kind(token):
     verbs = {"increased": "increase", "decreased": "decrease", "rose": "increase", "fell": "decrease",
              "grew": "increase", "declined": "decrease"}
@@ -172,13 +185,22 @@ def _direction_kind(token):
 
 
 def _direction(event, direction, *, single=False):
-    matches = [(word, _direction_kind(word.value)) for word in words(event.text)]
+    # An accompanying participle can contradict a finite predicate. It
+    # cannot supply an independent historical movement on its own.
+    accompanying = {"rising": "increase", "increasing": "increase", "growing": "increase",
+                    "falling": "decrease", "declining": "decrease", "decreasing": "decrease"}
+    matches = [(word, "increase" if word.value in RECOVERY_VERBS else _direction_kind(word.value))
+               for word in words(event.text)]
+    if any(accompanying.get(word.value, direction) != direction for word, _ in matches):
+        raise ValueError("Conflicting source direction in the reported change")
     if single:
         # Comparatives can qualify a named level at a single date. They
         # cannot establish a baseline or a comparison interval.
         degree = {"higher": "increase", "lower": "decrease"}
         matches = [(word, kind or degree.get(word.value)) for word, kind in matches]
     found = [word for word, kind in matches if kind]
+    if len(found) > 1 and any(word.value in RECOVERY_VERBS for word in found):
+        raise ValueError("A reported recovery must be the sole movement of its dated interval")
     if not found or any(kind and kind != direction for _, kind in matches):
         raise ValueError("Missing or conflicting source direction")
     return _cut(event, found[0].start, found[0].end)
@@ -368,8 +390,10 @@ def resolve_cause(proof, plan, subject, scope, *, allow_alias, excerpt=None, exp
     elif locate(proof, excerpt.text) != excerpt:
         raise ValueError("Stale source attribution excerpt")
     from .exhibit_graph import resolve_declared_graph, validate_graph
+    continued = None
     if isinstance(plan, Movement):
-        event, link, reason, graph, anchor = resolve_declared_graph(excerpt, plan, event=table_event)
+        event, link, reason, graph, anchor, continued = resolve_declared_graph(
+            excerpt, plan, proof=proof, event=table_event)
     else:
         from .exhibit_legacy_graph import resolve_legacy_graph
         # Intersect the archived activity and the excerpt before locating a repeated anchor.
@@ -378,13 +402,19 @@ def resolve_cause(proof, plan, subject, scope, *, allow_alias, excerpt=None, exp
         event, link, reason, graph = resolve_legacy_graph(excerpt, anchor, plan, scope)
     if not _terms(anchor.text.casefold()) or not any(ch.isalpha() for ch in anchor.text):
         raise ValueError("A reason needs a distinctive source anchor")
-    marker = _direction(event, plan.direction, single=" to " not in scope)
+    if continued and (" to " not in scope or not link.start <= continued.start < continued.end <= link.end):
+        raise ValueError("A continued series needs its own attribution and comparison")
+    marker = continued or _direction(event, plan.direction, single=" to " not in scope)
+    if marker.text.casefold() in RECOVERY_VERBS:
+        if " to " not in scope or plan.window or not isinstance(plan, Movement) or continued:
+            raise ValueError("A recovery needs an explicitly named, dated comparison")
+        require_fact_start(proof, event)
     name = _subject(proof, event, marker, subject, plan.display_subject, explicit, allow_alias=allow_alias)
     parts = list(_sentences(event.text))
     if len(parts) == 2:
         resumed = original(event, parts[1])
         _resumes(resumed.text, name.text, plan.direction, named=marker.start >= resumed.start)
-    if not plan.window and (len(parts) == 1 or marker.start < event.start + parts[0].end):
+    if not continued and not plan.window and (len(parts) == 1 or marker.start < event.start + parts[0].end):
         _continuity(event, name, marker)
     validate_graph(graph, excerpt, anchor, name)
     steps = tuple(CausalStep(b.link, anchor if b.node == graph.selected else b.reason, b.direction, b.measure)

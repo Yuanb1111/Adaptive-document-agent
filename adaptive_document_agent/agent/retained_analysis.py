@@ -214,6 +214,7 @@ def select_retained_analysis(gateway, result):
 
 
 def _select_retained_analysis(gateway, result):
+    strict = getattr(getattr(gateway, 'settings', None), 'stop_on_first_error', False)
     source_authoring = _has_positioned_sources(result)
     context = selection_context(result, source_authoring=source_authoring)
     # A multi-exhibit report already has enough verified source series to
@@ -226,9 +227,16 @@ def _select_retained_analysis(gateway, result):
     from .retained_page_sources import (
         PERIOD_AND_ASSURANCE_RULES, SOURCE_EXPLANATION_RULES, source_row_assurance, writer_context,
     )
+    from .retained_calculation_scope import CALCULATION_SCOPE_RULES, with_calculation_scope
+    from .retained_category_scope import (
+        CATEGORY_SCOPE_RULES, CHECK_RULES, bind_category_checks, category_passages, checked_schema,
+    )
     packet, aliases = writer_context(context) if source_authoring else (context, {})
     if source_authoring:
+        packet = with_calculation_scope(packet, result)
         packet['source_row_assurance'] = source_row_assurance(result, aliases)
+        if options := category_passages(context):
+            packet['category_passages'] = options
     from .audit_source_layout import LAYOUT_INSTRUCTIONS
     authoring = (
         'For each included finding write its final audience page (title, message and companion_ids) '
@@ -261,7 +269,8 @@ def _select_retained_analysis(gateway, result):
         'without introducing that extra number. Preserve the raw negative sign or parentheses for '
         'outflows even when using the words "cash used". Never merge explanations for different '
         'dated steps into one broader causal interval. Keep selection reasons '
-        'qualitative. Omitted findings have no page. ' + PERIOD_AND_ASSURANCE_RULES
+        'qualitative. Omitted findings have no page. ' + CATEGORY_SCOPE_RULES + CALCULATION_SCOPE_RULES
+        + PERIOD_AND_ASSURANCE_RULES
         + SOURCE_EXPLANATION_RULES + LAYOUT_INSTRUCTIONS
         if source_authoring else 'Leave the optional page field empty. ')
     from .report_requirements import instruction_messages
@@ -365,7 +374,8 @@ def _select_retained_analysis(gateway, result):
             selection=select_owned_source_pages(gateway,result,context,packet,aliases,messages,authoring)
         else:
             missing_pages = {}
-            if source_authoring and feedback is None and attempt == 0:
+            checks = packet.get('category_passages') if feedback is None else None
+            if source_authoring and feedback is None and attempt == 0 and not checks:
                 from .retained_source_authoring_parallel import author_missing_selection_pages
                 def complete_missing_fields(failure):
                     from .retained_selection_order import order_pages, unordered_draft
@@ -377,9 +387,22 @@ def _select_retained_analysis(gateway, result):
                                                           aliases, messages, authoring)
                 missing_pages = dict(repair_missing=complete_missing_fields,
                                      repair_kind='complete_source_authored_selection')
-            selection = selection_request(gateway, messages, schema, result, attempt,
+            # A fresh joint writer decides applicability once, before any page
+            # is reviewed. Revision and priority-patch schemas use ordinary pages.
+            request_messages = messages
+            request_schema = schema
+            if checks:
+                request_messages = [{**messages[0], 'content': messages[0]['content'] + CHECK_RULES},
+                                    *messages[1:]]
+                request_schema = checked_schema(schema)
+            selection = selection_request(gateway, request_messages, request_schema, result, attempt,
                 max_tokens=SELECTION_TOKEN_LIMITS[0] if source_authoring else 8000,
                 capacity_tokens=SELECTION_TOKEN_LIMITS[1] if source_authoring else 16000, **missing_pages)
+            if checks:
+                pages = bind_category_checks({d.insight_id: d.page for d in selection.decisions if d.page},
+                                             checks, selection.category_checks, result=result)
+                selection = schema(decisions=[d.model_copy(update={'page': pages[d.insight_id]})
+                    if d.page else d for d in selection.decisions], ordered_insight_ids=selection.ordered_insight_ids)
         repair_omission_ids(selection, context)
         for decision in selection.decisions:
             preserved = (feedback or {}).get('preserved_pages', {}).get(decision.insight_id)
@@ -424,6 +447,8 @@ def _select_retained_analysis(gateway, result):
                     try:
                         validate_authored_pages(selection, context, result)
                     except ValueError as exc:
+                        if strict:
+                            raise
                         failures.append(str(exc))
                         localizable = isinstance(exc, AuthoredPageErrors)
                         if localizable:
@@ -445,6 +470,8 @@ def _select_retained_analysis(gateway, result):
                                                            'copy_review_ids': copy_review_ids},
                                                   selection, result)
                     except SelectionCoverageError as exc:
+                        if strict:
+                            raise
                         if (not failures and not copy_revisions_left and not final_owned_retry
                                 and len(copy_review_ids) == 1 and exc.original_review is not None):
                             from .retained_source_addendum import amend_isolated_source_issue
@@ -466,6 +493,8 @@ def _select_retained_analysis(gateway, result):
                                 description_edits[issue.insight_id] = issue.description_edits
                             page_issues.setdefault(issue.insight_id, []).append(issue.reason)
                     except ValueError as exc:
+                        if strict:
+                            raise
                         failures.append(str(exc))
                         localizable = False
                     if not failures:
@@ -522,7 +551,7 @@ def _select_retained_analysis(gateway, result):
                         context_page_corrections=context_page_corrections),
                         ensure_ascii=False)))
             priority_retry = priority_change and priority_revisions_left > 0
-            if (not source_authoring or isinstance(exc, LLMResponseError)
+            if (strict or not source_authoring or isinstance(exc, LLMResponseError)
                     or (not priority_retry and (attempt or copy_revisions_left < max_copy_revisions))):
                 raise
             if priority_retry:
@@ -633,7 +662,13 @@ def compile_retained_analysis(result):
                 role='table', observation_ids=ordered_ids[start:start + 30])
                 for start in range(0, len(ordered_ids), 30)]
         # All IDs are Python calculations, never arbitrary model expressions.
-        numbers = PresentationPlanValidator._numbers(copy)
+        numeric_copy = copy
+        if decision.page:
+            from .exhibit_subject import numbered_owner, verified_message_view
+            bound = decision.page._bound_narrative
+            if numbered_owner(bound):
+                numeric_copy = verified_message_view(copy, bound)
+        numbers = PresentationPlanValidator._numbers(numeric_copy)
         owned = list(calculation_catalog(observations).values())
         display_calculations = set()
         for _, _, matched_ids in checked_money_amounts(copy, observations, owned):

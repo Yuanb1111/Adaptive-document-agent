@@ -14,14 +14,20 @@ from adaptive_document_agent.services.relation_spans import keys, occurrences, o
 
 from .change_evidence import _amount, _cut, _endpoints
 from .change_series import _series_rows
+from .exhibit_adjoining import adjoining_interval
+from .exhibit_breakdown import verify_breakdown
 from .exhibit_causality import (
-    CausalEvidence, GraphDeclaration, Movement, QuotedMovement, check_visible_link, locate, resolve_cause,
+    RECOVERY_VERBS, CausalEvidence, GraphDeclaration, Movement, QuotedMovement, check_visible_link, locate, resolve_cause,
 )
 from .exhibit_changes import _rows
+from .exhibit_continuation import repeated_metric
 from .exhibit_graph_copy import BranchPhrase, archived_reason, project_phrases
-from .exhibit_level_evidence import bind_single_level, check_level_window, checked_level, printed_levels
+from .exhibit_level_evidence import (
+    bind_single_level, check_level_window, checked_level, dimensionless_pair, dimensionless_subject, printed_levels,
+)
 from .exhibit_periods import bind_activity, bind_single_period, comparison_periods, mentions
 from .exhibit_series import check_alias, check_direction, series_interval
+from .exhibit_signed_amount import verify_signed_amount
 from .exhibit_spans import cited_span
 from .operating_evidence import _sentences
 
@@ -62,26 +68,41 @@ def forms(subject, direction):
     }
 
 
-def _levels(causal, name, rows, magnitude, coordinates, observations, pages, direction):
+def _levels(causal, name, rows, magnitude, coordinates, observations, pages, direction, proof):
     """Bind inline amounts. A separate reported list must pass through series_interval."""
     effect, marker, subject = causal.event, causal.marker, causal.subject
     periods = comparison_periods(effect, rows, pages)
     amounts = printed_levels(effect, [period.source for period in periods])
     parts = list(_sentences(effect.text))
+    bare = not amounts and rows[0].unit == "multiple" and any(
+        c.isdigit() and not any(p.source.start <= i < p.source.end for p in periods)
+        for i, c in enumerate(effect.text, effect.start))
+    display = keys(rows[0].metric_original)
+    if len(periods) == 2 and periods[0].label == rows[1].period and causal.link.start >= effect.end:
+        repeated = repeated_metric(effect, name, display)
+        if repeated or (name == display and any(getattr(p, "tables", ()) for p in pages)):
+            verify_breakdown(effect, periods, marker, rows[1], observations, pages)
+        if repeated:
+            name = display  # _endpoints verifies the names, dates, levels and signed delta.
     # A comparison may quote a delta and two named levels in reverse order,
     # or only dates. Never use a date-only match to establish a metric alias.
-    if (len(parts) in (1, 2) and keys(rows[0].metric_original) == name
+    if (not bare and len(parts) in (1, 2) and keys(rows[0].metric_original) == name
             and (not amounts or len(amounts) > len(periods))):
         event = original(effect, parts[0])
         if pair := _endpoints(event, name, rows, magnitude, direction, periods=periods):
             _, delta, first, last = pair
-            return delta, [first, last]
+            return delta, [first, last], causal
     if any(not period.closing for period in periods):
         raise ValueError("Unverified reporting date on a level in the comparison")
     path = _series_rows(periods, rows, coordinates, observations, pages)
+    if bare and path:
+        causal = dimensionless_subject(causal, path, proof)
+        subject = causal.subject
+        amounts = dimensionless_pair(causal, path, periods, pages, proof)
     if not path or len(amounts) != len(path):
         raise ValueError("The selected source levels must match every period on the displayed path")
     check_alias(subject, path, periods, amounts, coordinates, observations, pages)
+    verify_signed_amount(causal, path, amounts, observations, pages, proof)
     if len(parts) not in (1, 2):
         raise ValueError("The dated comparison must be local to this attribution")
     if not subject.end <= marker.start < amounts[0].start:
@@ -90,9 +111,9 @@ def _levels(causal, name, rows, magnitude, coordinates, observations, pages, dir
     for i, (row, period, amount) in enumerate(zip(path, periods, amounts, strict=True)):
         left = marker.end if i == 0 else periods[i-1].source.end
         check_level_window(effect, left, amount, period.source, "to" if i else "from")
-        value = checked_level(amount, row, magnitude)
+        value = amount if bare else checked_level(amount, row, magnitude)
         result.append(ChangeEndpoint(row.id, row.period, row.raw_value, row.value, subject, period.source, value))
-    return None, result
+    return None, result, causal
 
 
 def _difference(proof, window, effect, name, rows, marker, coordinates, observations, pages):
@@ -173,6 +194,11 @@ def _resolve(owner, plan, coordinates, observations, pages, retained, activity):
     span = cited_span(owner, plan.passage, pages)
     proof = span.source
     comparison = " to " in owner.scope
+    if (comparison and isinstance(plan, Movement) and plan.window is None
+            and len(span.parts) > 1 and span.parts[1][0] == plan.passage):
+        from .exhibit_event_row import prose_after_table
+        pair, _ = _rows(replace(owner, subject=plan.display_subject), coordinates, observations, plan.direction)
+        proof = prose_after_table(span, plan, pair, coordinates, observations, pages)
     table = None
     if (not comparison and isinstance(plan, Movement)
             and not any(occurrences(proof.text, keys(plan.graph.event)))):
@@ -202,15 +228,23 @@ def _resolve(owner, plan, coordinates, observations, pages, retained, activity):
             period = replace(period, evidence_row=table.row)
         return ResolvedMovement(causal, (period.endpoint.observation,), period=period)
     rows, magnitude = _rows(replace(owner, subject=plan.display_subject), coordinates, observations, plan.direction)
+    if marker.text.casefold() in RECOVERY_VERBS:
+        from .exhibit_recovery_evidence import verify_recovery
+        verify_recovery(causal, owner, rows, coordinates, observations, pages)
     series = None
     if window is not None:
         delta, levels = _difference(proof, window, effect, name, rows, marker, coordinates, observations, pages)
     else:
         series = series_interval(causal, rows, magnitude, coordinates, observations, pages)
+        if not series:
+            series = adjoining_interval(causal, rows, magnitude, coordinates, observations, pages, proof)
         if series:
             delta, levels = None, series.selected
+        elif marker.start >= effect.end:
+            raise ValueError("A follow-up direction requires the entire verified series")
         else:
-            delta, levels = _levels(causal, name, rows, magnitude, coordinates, observations, pages, plan.direction)
+            delta, levels, causal = _levels(causal, name, rows, magnitude, coordinates, observations, pages,
+                                            plan.direction, proof)
         check_direction(levels, magnitude, plan.direction)
     return ResolvedMovement(causal, (levels[0].observation, levels[-1].observation), tuple(levels),
                             window, delta, series=series)

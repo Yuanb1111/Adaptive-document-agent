@@ -4,10 +4,10 @@ from adaptive_document_agent.services.relation_spans import keys, occurrences, o
 
 from .change_evidence import _cut
 from .exhibit_causality import _direction_kind, _resumes, _statements, locate
+from .exhibit_continuation import COUNTERWEIGHTS, continued_marker
 
 
 _NEGATION = frozenset({"not", "never", "neither", "without", "no"})
-_COUNTERWEIGHT = frozenset({"offset", "offsets", "offsetting", "counterbalanced"})
 
 
 def _inside(outer, inner):
@@ -53,9 +53,10 @@ def _declared_branch(item, reasons, statements):
     return CauseBranch(item.node, item.parent, item.role, link, reason, item.direction, measure)
 
 
-def _edge_context(graph, event, statements, plan):
+def _edge_context(graph, event, statements, plan, proof):
     """Check provenance, local attachment and conflicts with an explicit source polarity."""
     owners = {}
+    continuations = set()
     by_id = {branch.node: branch for branch in graph.branches}
     if _NEGATION.intersection(keys(event.text)):
         raise ValueError("Negated root movement")
@@ -83,14 +84,16 @@ def _edge_context(graph, event, statements, plan):
             prefix = keys(context)
             pronoun = (len(prefix) == 2 and prefix[0] in {"this", "these", "it"}
                        and prefix[1] in {"is", "are", "was", "were"})
-            if not pronoun:
+            if not prefix:
+                continuations.add(link)
+            elif not pronoun:
                 _resumes(context, plan.source_subject, plan.direction, named=False)
         # Never interpret a date, a negated predicate or a stated offset as affirmative support.
         prefix = keys(context)
         terms = set(keys(link.text))
         if _NEGATION.intersection((*prefix[-2:], *terms, *keys(reason.text))):
             raise ValueError("Negated attribution in the declared graph")
-        if terms & _COUNTERWEIGHT and branch.role != "offsets":
+        if terms & COUNTERWEIGHTS and branch.role != "offsets":
             raise ValueError("An explicit offset was attributed as a contributor")
         if branch.role == "offsets" and keys(link.text) in {("due", "to"), ("because", "of"), ("because",)}:
             raise ValueError("The declared offset needs its own countervailing evidence")
@@ -104,44 +107,66 @@ def _edge_context(graph, event, statements, plan):
                 or keys(statement.text)[:1] in {("this",), ("these",), ("it",)}):
             continue
         for token in words(statement.text):
-            if token.value in _COUNTERWEIGHT and not any(
+            if token.value in COUNTERWEIGHTS and not any(
                     role == "offsets" and link.start <= statement.start+token.start < link.end
                     for link, (_, role) in owners.items()):
                 raise ValueError("An explicit counterweight is missing from the graph")
+    if continuations:
+        return continued_marker(proof, event, continuations, graph, plan)
 
 
-def _solution(excerpt, statements, plan, reasons):
+def _solution(excerpt, statements, plan, reasons, proof):
     declaration = plan.graph
     event = reasons[0]
     anchor = locate(reasons[declaration.selected], plan.anchor)
     branches = tuple(_declared_branch(item, reasons, statements) for item in declaration.branches)
     graph = CausalGraph(branches, declaration.selected, "declared")
     validate_graph(graph, excerpt, anchor)
-    _edge_context(graph, event, statements, plan)
+    marker = _edge_context(graph, event, statements, plan, proof)
     roots = [b for b in branches if not b.parent and b.role == "contributes"]
     link = min(roots, key=lambda b: b.link.start).link
     start, stop = min(b.reason.start for b in branches), max(b.reason.end for b in branches)
     reason = _cut(excerpt, start-excerpt.start, stop-excerpt.start)
-    return event, link, reason, graph, anchor
+    return event, link, reason, graph, anchor, marker
 
 
-def resolve_declared_graph(excerpt, plan, *, event=None):
+def resolve_declared_graph(excerpt, plan, *, proof, event=None):
     """Require one graph in context, including each link, polarity and attachment."""
-    from .exhibit_graph_locator import candidates
+    from .exhibit_graph_locator import candidates, component_slot
     statements = tuple(_statements(excerpt))
+    component_reason = None
+    if event is None and plan.window:
+        locator, window = keys(plan.graph.event), keys(plan.window)
+        if locator[:len(window)] == window and any(keys(s.text) == locator for s in statements):
+            statement = locate(excerpt, plan.graph.event)
+            # An excerpt boundary alone cannot prove a complete statement.
+            statements = tuple(_statements(proof))
+            if statement not in statements:
+                raise ValueError("The whole component attribution must match a complete source statement")
+            if _NEGATION.intersection(locator):
+                raise ValueError("Negated statement cannot establish a component attribution")
+            event, component_reason = component_slot(statement, plan)
     solution = failure = None
     for roles in candidates(excerpt, statements, plan, event=event):
         try:
-            candidate = _solution(excerpt, statements, plan, roles)
+            candidate = _solution(excerpt, statements, plan, roles, proof)
         except ValueError as exc:
             failure = exc
             continue
+        if component_reason is not None and roles[plan.graph.selected] != component_reason:
+            raise ValueError("Ambiguous component attribution outside the declared statement")
         if solution is not None:
             raise ValueError("Ambiguous causal evidence: multiple complete source graphs")
         solution = candidate
     if solution is None:
         raise failure or ValueError("No complete causal graph in the declared source context")
     return solution
+
+
+def check_signed_focus(measure, anchor):
+    """Do not let a trailing explanation or a shared boundary word select the change."""
+    if not _inside(anchor, measure):
+        raise ValueError("A signed focus must retain the subject of the selected reason")
 
 
 def validate_graph(graph, excerpt, anchor, name=None):
@@ -153,8 +178,8 @@ def validate_graph(graph, excerpt, anchor, name=None):
     focus = graph.path(graph.selected)[-1]
     if not _inside(focus.reason, anchor):
         raise ValueError("The graph has lost its selected source anchor")
-    if graph.origin == "declared" and focus.measure and not _overlap(focus.measure, anchor):
-        raise ValueError("A signed focus must retain the subject of the selected reason")
+    if graph.origin == "declared" and focus.measure:
+        check_signed_focus(focus.measure, anchor)
     contributors = {b.parent for b in branches if b.role == "contributes"}
     if 0 not in contributors:
         raise ValueError("A root change needs affirmative evidence as well as any offsets")

@@ -642,6 +642,7 @@ def chart_interpretation_selection(gateway, result, context, exhibits):
                     if item.declaration is None or item.authorship is None:
                         raise ValueError("Missing subject and evidence declarations")
                     facts[ref] = compile_exhibit(item, source, catalog[ref]['driver_periods'], endpoints[ref],
+                                                 primary=entries[ref]['observation_ids'],
                                                  observations=observations_by_id, pages=result.document.pages)
                 except ValueError as exc:
                     problems.append(str(exc))

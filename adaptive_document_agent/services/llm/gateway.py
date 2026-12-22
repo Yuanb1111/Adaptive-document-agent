@@ -162,7 +162,8 @@ class LLMGateway:
             schema=schema, max_tokens=maximum, visible_floor=receipt.visible_floor if receipt else 0,
             max_output_tokens=min(limits) if limits else None, max_context_tokens=capacity("max_context_tokens"),
             total_floor=receipt.total_floor if receipt else 0,
-            total_ceiling=receipt.total_ceiling if receipt else None)
+            total_ceiling=receipt.total_ceiling if receipt else None,
+            stop_on_first_error=self.settings.stop_on_first_error)
         policy.update(budget=plan, output_token_limit=plan["limit"])
         if receipt is not None:
             receipt.limit = plan["limit"]
@@ -217,7 +218,7 @@ class LLMGateway:
             "messages": messages,
             "request_policy": cache_policy,
             "capacity": {k: generation_policy["budget"][k] for k in
-                         ("version", "ceiling", "bound", "visible_floor", "total_floor")},
+                         ("version", "ceiling", "bound", "reasoning_floor", "visible_floor", "total_floor")},
             "repair_policy": ({k: v for k, v in repair_policy.items() if k != "model_limits"}
                               if repair_policy is not None else None),
             "max_tokens": max_tokens,

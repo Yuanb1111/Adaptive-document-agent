@@ -71,14 +71,17 @@ def validate_narrative_plan(plan, result, calculations=None, *, qualitative_page
         # An exact copy of this theme's own finding already passed page_bindings
         # against its persisted original quotes, observations and calculated
         # values. A changed rationale or an unrelated slide has no such proof.
-        same_verified_finding = any(slide.id in authored_context and slide.slide_type == 'analysis'
+        verified = next((authored_context[slide.id] for slide in plan.slides
+            if slide.id in authored_context and slide.slide_type == 'analysis'
             and slide.theme_id == theme.id and authored_context[slide.id].message == slide.message == theme.rationale
             and slide.insight_ids == theme.insight_ids
             and set(slide.chart_ids) == set(theme.chart_ids)
             and set(slide.source_pages) == set(theme.source_pages)
-            and expanded_observation_ids(slide, charts) == ids for slide in plan.slides)
-        fields = [theme.title, theme.question, *theme.caveats]
-        if not same_verified_finding:
+            and expanded_observation_ids(slide, charts) == ids), None)
+        from adaptive_document_agent.agent.exhibit_subject import title_view
+        bound = verified.judgment if verified else None
+        fields = [title_view(theme.title, bound), title_view(theme.question, bound), *theme.caveats]
+        if not verified:
             fields.append(theme.rationale)
         claimed = set().union(*(PresentationPlanValidator._numbers(normalize_bound_flow_dates(text, members, result))
                                 for text in fields))

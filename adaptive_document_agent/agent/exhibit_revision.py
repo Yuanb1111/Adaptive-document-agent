@@ -48,6 +48,7 @@ def revise_planned(gateway, result, context, selection, record, linked, issues, 
         iid = refs[ref]
         options = catalog[ref]["driver_periods"]
         facts = compile_exhibit(page, source, options, endpoints[ref],
+                                primary=entries[ref]["observation_ids"],
                                 observations=evidence.observations, pages=evidence.pages)
         bound = rendered[ref].bind(page, catalog[ref]["rows"], facts)
         if bound.problems:

@@ -2,12 +2,14 @@
 from calendar import month_name
 from dataclasses import dataclass
 from datetime import date
+import re
 
 from adaptive_document_agent.services.claim_facts import EventRow, Reference
 from adaptive_document_agent.services.relation_spans import keys, original, words
 from adaptive_document_agent.services.source_amount_literal import source_amount_literal
 
 from .change_evidence import _cut
+from .exhibit_physical_row import verify_printed_row
 from .exhibit_spans import EvidenceSpan
 from .operating_evidence import _literal, _row_owner
 
@@ -82,6 +84,37 @@ def _aligned_cells(table, row, coordinates, observations):
                 or not any(e.table_id == row.table_id and e.page == table.page for e in obs.evidence)):
             raise ValueError("Stale event table evidence")
     return cells, periods
+
+
+def prose_after_table(span, plan, rows, coordinates, observations, pages):
+    """Separate an adjacent, fully verified displayed row from the next paragraph."""
+    source = span.source
+    if len(span.parts) < 2 or span.parts[1][0] != plan.passage:
+        return source
+    (_, previous), (_, paragraph) = span.parts[:2]
+    gap = source.text[previous.end-source.start:paragraph.start-source.start]
+    if (not re.fullmatch(r"\s*\n[ \t\r]*\n\s*", gap)
+            or not keys(paragraph.text) or keys(paragraph.text)[:len(keys(plan.graph.event))] != keys(plan.graph.event)):
+        return source
+    row, other = rows
+    if (not row.table_id or row.table_id != other.table_id or row.row_id != other.row_id
+            or not previous.text.split() or keys(row.metric_original) != keys(plan.display_subject)):
+        return source
+    tables = [(p, t) for p in pages if p.page_number == source.page for t in getattr(p, "tables", ())
+              if t.table_id == row.table_id and t.page == source.page]
+    if len(tables) != 1:
+        return source
+    (page, table), = tables
+    if row.row_id is None or not 0 <= row.row_id < len(table.rows):
+        return source
+    # A similar label, a subset of the cells, or extra prose cannot create
+    # a sentence boundary. Both cited passages remain in the fact's evidence.
+    raw = table.rows[row.row_id].cells
+    if not all(raw) or previous.text.split() != " ".join(raw).split():
+        return source
+    _aligned_cells(table, row, coordinates, observations)
+    verify_printed_row(page, table, row.row_id)
+    return _cut(source, paragraph.start-source.start, len(source.text))
 
 
 def _source(owner, page, row, plan):

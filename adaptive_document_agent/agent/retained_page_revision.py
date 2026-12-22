@@ -9,6 +9,7 @@ from adaptive_document_agent.utils.record_encoding import INSTRUCTIONS, encode_r
 from .audit_source_layout import LAYOUT_INSTRUCTIONS, audit_source_page
 from .prompting import untrusted_document_message
 from .retained_page_sources import PERIOD_AND_ASSURANCE_RULES, RetainedPage, authored_copy_limit
+from .retained_category_scope import CATEGORY_SCOPE_RULES
 from adaptive_document_agent.models.executive_brief import BriefQuote
 from adaptive_document_agent.services.llm.exceptions import LLMStructuredOutputError
 from adaptive_document_agent.services.llm.structured import unique_json_object
@@ -505,7 +506,7 @@ def _revise_page_batch(gateway, result, packet, aliases, draft, issues, *, earli
              'intervals literally; do not weaken a material qualified assertion when shortening it. '
              'The compiler adds the footer from bound evidence; keep source page numbers out of the page prose. '
              'Keep only companion references used in the replacement. '
-             + PERIOD_AND_ASSURANCE_RULES + LAYOUT_INSTRUCTIONS + INSTRUCTIONS),
+             + CATEGORY_SCOPE_RULES + PERIOD_AND_ASSURANCE_RULES + LAYOUT_INSTRUCTIONS + INSTRUCTIONS),
         dict(role='user', content='Apply the requested local corrections and preserve the existing source-supported '
              'amounts and composition. '
              'For a source-only change in composition, state which category made up a larger '

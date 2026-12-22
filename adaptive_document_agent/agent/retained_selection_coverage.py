@@ -119,6 +119,11 @@ def _review_selection_coverage(gateway, context, selection, result,*,priority_on
     copy_review_ids = set(context.get('copy_review_ids', ()))
     from .retained_copy_review import copy_review_payload
     wire_payload = copy_review_payload(payload)
+    from .retained_category_scope import category_passages, scope_passages
+    if not priority_only:
+        options = scope_passages(category_passages(context), copy_review_ids or selection.ordered_insight_ids)
+        if options:
+            wire_payload = {**wire_payload, 'category_passages': options}
     if copy_review_ids:
         from .retained_copy_review import source_first_wire_payload
         wire_payload = source_first_wire_payload(wire_payload)
@@ -183,7 +188,15 @@ def _review_selection_coverage(gateway, context, selection, result,*,priority_on
              'Also check each included page against its source: material intermediate turning points, '
              'complete comparison endpoints, latest comparable component amounts with dates/units, '
              'source attribution, definitions and column-specific assurance qualifiers must survive '
-             'the rewrite. '
+             'the rewrite. For each included page in scope, independently read category definitions '
+             'and footnotes. category_passages, when present, is a literal reading index only. '
+             'Check the original table, population, period and any exceptions. Where material, '
+             'require the visible meaning of aggregation, attribution limits, their causes and '
+             'consequences for separate measurement or comparison on every affected page. '
+             'Only the title, message and source_context scopes and descriptions convey this '
+             'meaning to readers. A reason, quote, context_evidence, footer or another page '
+             'cannot supply a missing disclosure. Reject invented splits and report each affected '
+             'insight_id separately. Matching labels alone establish neither applicability nor proof. '
              'bound_calculations contains exact Python-derived values with input IDs, units and '
              'periods. Such a calculated growth rate or difference need not occur as a reported '
              'source cell; verify its exact kind and input scope instead of demanding that it be '

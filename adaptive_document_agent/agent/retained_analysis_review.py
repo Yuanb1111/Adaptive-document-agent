@@ -327,6 +327,7 @@ def _review_retained_analysis(gateway, result, *, progress=None, rejected_review
     from adaptive_document_agent.utils.record_encoding import encode_records, encode_record_runs, INSTRUCTIONS, RUNS, RUN_INSTRUCTIONS
     from .audit_source_layout import LAYOUT_INSTRUCTIONS
     from .retained_page_sources import PERIOD_AND_ASSURANCE_RULES
+    from .retained_category_scope import CATEGORY_SCOPE_RULES
     # Keep compact source records, then put each slide and its named audience
     # copy together at the end of the packet on every publication review.
     record_fields = ('source_rows', 'observations')
@@ -487,7 +488,8 @@ def _review_retained_analysis(gateway, result, *, progress=None, rejected_review
         'If deferred_copy_review_objections is supplied, verify those concerns against the current '
         'original evidence and final pages. They are questions, not accepted facts or required rankings. '
         'do not rewrite copy or approve by relying on selection reasons. '
-        + recheck_instructions + PERIOD_AND_ASSURANCE_RULES + ASSURANCE_REVIEW_RULES + LAYOUT_INSTRUCTIONS + wire_instructions +
+        + recheck_instructions + CATEGORY_SCOPE_RULES + PERIOD_AND_ASSURANCE_RULES
+        + ASSURANCE_REVIEW_RULES + LAYOUT_INSTRUCTIONS + wire_instructions +
         ' Check each direction against both bound_periods. A compact label printed exactly as bound '
         'is a complete endpoint when the source header uniquely identifies the same window. A '
         'spelled-out duration and closing date must match that precise column in the original table. '

@@ -9,7 +9,7 @@ from threading import Lock
 from .exceptions import LLMConfigurationError
 from .output_shape import measure_output
 
-BUDGET_VERSION = "structured-capacity-v1"
+BUDGET_VERSION = "structured-capacity-v3"
 # Application guard for automatic allocation, not a claim about a provider's limits.
 AUTO_CEILING = 32_768
 _WINDOW = 192
@@ -102,7 +102,7 @@ def _relative(new, old):
     return max(.75, min(1.75, sqrt(new / old))) if old and new else 1.0
 
 
-def _demand(samples, task, mode, inputs, shape):
+def _demand(samples, task, mode, inputs, shape, *, protect_first_attempt):
     # A sublinear prior for input-dependent work, plus direct JSON construction.
     # Visible size includes variable list occupancy and string lengths. Low effort
     # can reduce the reasoning prior, never the space reserved for the answer.
@@ -112,6 +112,10 @@ def _demand(samples, task, mode, inputs, shape):
     visible = 512 + hypot(40 * width, 1.25 * shape)
     effort = {"disabled": .25, "none": .25, "minimal": .55, "low": .75}.get(mode, 1.0)
     reasoning = (1536 + 64 * width + .2 * shape) * effort
+    # With no recovery, cheap prior batches must not remove the headroom of
+    # a fresh request of this size. Round the prior and its margin separately,
+    # just as for an empty history. Measured demand can still raise the limit.
+    floor = 2 * ceil(reasoning) if protect_first_attempt and effort == 1.0 else 0
     peers = [s for s in samples if s.task == task]
     hidden, answers, combined = [], [], []
     censored = lower = 0
@@ -131,6 +135,11 @@ def _demand(samples, task, mode, inputs, shape):
     # on this exact route and effort. JSON lengths stay local to the task.
     route = [s.reasoning * _relative(inputs, s.inputs) for s in samples
              if s.reasoning is not None and not s.truncated]
+    # A new task can require much more reasoning than unrelated work on the
+    # same route. Allow one extra input/shape prior, tapering with measured
+    # task completions. Explicit reductions already opt into a smaller prior.
+    # This is a planning heuristic, not a bound on the provider's reasoning.
+    margin = ceil(reasoning / sqrt(1 + len(hidden))) if effort == 1.0 else 0
     if route:
         reasoning += .35 * _tail(route) / (1 + len(hidden))
     if hidden:
@@ -142,13 +151,15 @@ def _demand(samples, task, mode, inputs, shape):
         high = (1.5 + .5 / len(hidden)) * _tail(hidden)
         reasoning = max(high, (1 - weight) * reasoning + weight * high)
         visible = max(visible, 1.5 * _tail(answers))
+    reasoning += margin
     reasoning = max(reasoning, 1.5 * censored)
     # If the provider only gave total output, it still supplies evidence for
     # the shared ceiling. A truncated total requires room for an entire answer.
     reasoning = max(reasoning, 1.5 * _tail(combined) - visible, 1.5 * lower)
     if lower:
         reasoning = max(reasoning, 1.25 * (1536 + 64 * width) * effort)
-    return ceil(reasoning), ceil(visible), len(peers), sum(s.truncated for s in peers)
+    return (max(floor, ceil(reasoning)), ceil(visible), len(peers), sum(s.truncated for s in peers),
+            len(hidden), margin, floor)
 
 
 def _ceiling(max_tokens, max_output_tokens, max_context_tokens, inputs):
@@ -182,15 +193,17 @@ class BudgetHistory:
     def plan(self, *, provider: str, model: str, stage: str, operation: str, policy: dict,
              input_tokens: int, schema: dict | None = None, max_tokens: int | None = None,
              max_output_tokens: int | None = None, max_context_tokens: int | None = None,
-             visible_floor: int = 0, total_floor: int = 0, total_ceiling: int | None = None) -> dict:
+             visible_floor: int = 0, total_floor: int = 0, total_ceiling: int | None = None,
+             stop_on_first_error: bool = False) -> dict:
         if not _count(input_tokens):
             raise LLMConfigurationError("Invalid estimated input token count")
         shape = measure_output(schema)
         mode = _mode(policy.get("requested"))
         with self._lock:
             samples = [s for s in self._samples if s.route == (provider, model, mode)]
-        reasoning, visible, peers, truncated = _demand(
-            samples, (stage, operation), mode, input_tokens, shape.visible_tokens)
+        reasoning, visible, peers, truncated, measured, margin, floor = _demand(
+            samples, (stage, operation), mode, input_tokens, shape.visible_tokens,
+            protect_first_attempt=stop_on_first_error and max_tokens is None and schema is not None)
         if not _count(visible_floor) or not _count(total_floor):
             raise LLMConfigurationError("Invalid completion reserve")
         visible = max(visible, visible_floor)
@@ -211,6 +224,7 @@ class BudgetHistory:
         return dict(version=BUDGET_VERSION, mode=mode, input_tokens=input_tokens,
                     shape_tokens=shape.visible_tokens, shape_fingerprint=shape.fingerprint,
                     shape_limited=shape.limited, visible_floor=visible_floor, samples=len(samples), task_samples=peers,
+                    reasoning_samples=measured, reasoning_margin=margin, reasoning_floor=floor,
                     truncated_samples=truncated, reasoning_demand=reasoning, visible_demand=visible,
                     reasoning_tokens=limit-reserved, visible_tokens=reserved, limit=limit,
                     ceiling=ceiling, bound=bound, total_floor=total_floor,

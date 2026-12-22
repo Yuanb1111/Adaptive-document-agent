@@ -3,6 +3,7 @@ from adaptive_document_agent.services.claim_facts import Reference, Role, TableC
 from adaptive_document_agent.services.relation_spans import keys, original, words
 
 from .change_evidence import _cut
+from .flat_table_evidence import verify_flat_total
 from .operating_evidence import _literal
 
 
@@ -69,7 +70,7 @@ def _display_cells(table, index, total, observations, ids):
 
 def _candidates(page, item, group, observations, ids):
     for table in page.tables:
-        if table.page != page.page_number:
+        if table.page != page.page_number or any(not row.cells for row in table.rows):
             continue
         header = None
         for stop, row in enumerate(table.rows):
@@ -79,31 +80,103 @@ def _candidates(page, item, group, observations, ids):
             if not _total(row):
                 continue
             first, header = header, None
-            if (first is None or keys(row.cells[0]) != keys(group)
-                    or not _matches_heading(table.rows[first], row)):
+            if keys(row.cells[0] or "") != keys(group):
                 continue
-            block = table.rows[first:stop+1]
+            if first is None:
+                # Never reinterpret a broken section, nested group or trailing subtotal
+                # as an unsectioned table. The whole physical body must be available.
+                if stop != len(table.rows)-1 or any(_heading(r) or _total(r) for r in table.rows[:stop]):
+                    continue
+                start = 0
+            elif _matches_heading(table.rows[first], row):
+                start = first
+            else:
+                continue
+            block = table.rows[start:stop+1]
             if any(r.page != table.page or r.alignment_status != "resolved" or not r.cells[0]
                    or len(r.cells) != len(table.column_periods) for r in block):
                 continue
-            hits = [i for i in range(first+1, stop) if keys(table.rows[i].cells[0]) == keys(item)]
+            hits = [i for i in range(0 if first is None else first+1, stop)
+                    if keys(table.rows[i].cells[0]) == keys(item)]
             if len(hits) != 1:
                 continue
             index, = hits
             cells = _display_cells(table, index, row, observations, ids)
             if not cells:
                 continue
-            physical = _physical_block(page, block, index-first)
+            physical = _physical_block(page, block, index-start)
             if physical:
+                if first is None:
+                    verify_flat_total(table, page, physical[0], cells, observations)
                 yield TableComponent(table.table_id, item, group, first, index, stop, *physical, cells)
 
 
-def _one(pages, number, item, group, observations, ids):
-    matches = [candidate for p in pages if p.page_number == number
-               for candidate in _candidates(p, item, group, observations, ids)]
+def _one(pages, number, item, group, observations, ids, *, coordinates=None):
+    physical = [p for p in pages if p.page_number == number]
+    if len(physical) != 1 or not physical[0].tables:
+        raise ValueError("Missing or ambiguous original page and table for the displayed detail row")
+    page, = physical
+    matches = list(_candidates(page, item, group, observations, ids))
     if len(matches) != 1:
-        raise ValueError("Expected one displayed detail row inside the cited section and total")
-    return matches[0]
+        totals = [r for table in page.tables for r in table.rows
+                  if r.cells and keys(r.cells[0] or "") == keys(group) and _total(r)]
+        if not totals:
+            raise ValueError("No same-column closing total for the displayed detail row in the original table")
+        if len(matches) > 1:
+            raise ValueError("Ambiguous displayed detail row across multiple matching table blocks")
+        raise ValueError("Expected one aligned displayed detail row and its own physical closing total")
+    edge, = matches
+    if coordinates is not None:
+        for cell in edge.cells:
+            periods = [label for label, facts in coordinates.items() for fact in facts
+                       if fact.role == Role.OBSERVATION and fact.rows == (cell.observation,)]
+            if periods != [cell.period]:
+                raise ValueError("The displayed period does not own this detail cell")
+    return edge
+
+
+def _displayed_ids(coordinates):
+    return {oid for group in coordinates.values() for f in group if f.role == Role.OBSERVATION for oid in f.rows}
+
+
+def _passage(ref, source, supplied):
+    """Return only a unique, supplied passage containing the complete physical row."""
+    owners = [key for key, (page, start, end) in source.spans.items()
+              if page == ref.page and start <= ref.start < ref.end <= end
+              and supplied.get(key) == source.pages[page][start:end] == source[key].text]
+    return owners[0] if len(owners) == 1 else None
+
+
+def component_choices(source, supplied, coordinates, observations, pages):
+    """Offer verified table links for this exhibit. A suggestion cannot authorize a later claim."""
+    if not supplied or not observations or not pages:
+        return []
+    ids = _displayed_ids(coordinates)
+    displayed = {(o.table_id, o.row_id) for oid in ids if (o := observations.get(oid)) and o.table_id}
+    choices = []
+    for page in pages:
+        if page.page_number not in source.pages:
+            continue
+        for table in page.tables:
+            for index, row in enumerate(table.rows):
+                if (table.table_id, index) not in displayed or not row.cells or not row.cells[0]:
+                    continue
+                closing = next((r for r in table.rows[index+1:] if r.cells and (_heading(r) or _total(r))), None)
+                if not closing or _heading(closing) or not closing.cells[0]:
+                    continue
+                try:
+                    edge = _one(pages, page.page_number, row.cells[0], closing.cells[0], observations, ids,
+                                coordinates=coordinates)
+                except ValueError:
+                    # Unsupported options stay out of the prompt. Any submitted link
+                    # is independently rechecked by bind_component, including on replay.
+                    continue
+                item, total = (_passage(r, source, supplied) for r in (edge.item, edge.total))
+                if (item and total and edge.table_id == table.table_id and edge.item_row == index
+                        and source.pages[page.page_number][edge.block.start:edge.block.end] == edge.block.text):
+                    choices.append(dict(item=edge.item_name, item_passage=item,
+                                        group=edge.group_name, group_passage=total))
+    return choices
 
 
 def bind_component(pair, source, coordinates, observations, pages):
@@ -113,8 +186,8 @@ def bind_component(pair, source, coordinates, observations, pages):
     other, left, right = source.spans[pair.group_passage]
     if page != other:
         raise ValueError("A table component and total must share their original table")
-    ids = {oid for group in coordinates.values() for f in group if f.role == Role.OBSERVATION for oid in f.rows}
-    edge = _one(pages, page, pair.item, pair.group, observations, ids)
+    ids = _displayed_ids(coordinates)
+    edge = _one(pages, page, pair.item, pair.group, observations, ids, coordinates=coordinates)
     if (not start <= edge.item.start < edge.item.end <= end or not left <= edge.total.start < edge.total.end <= right
             or source.pages[page][edge.block.start:edge.block.end] != edge.block.text):
         raise ValueError("The declared passages do not contain their physical rows")

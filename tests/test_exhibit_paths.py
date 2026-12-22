@@ -148,9 +148,13 @@ def ratio():
     case = whole("Participation ratio increased from 0.5 as of June 30, 2018 to 0.8 as of "
                  "June 30, 2020 due to local donations.", "date")
     rows = case[2].observations
-    for row, value in zip(list(rows.values())[:3], [0.5, 0.6, 0.8], strict=True):
+    for column, (row, value) in enumerate(zip(list(rows.values())[:3], [0.5, 0.6, 0.8], strict=True), 1):
+        witness, = row.evidence
+        witness = witness.model_copy(update=dict(text=str(value), row_label="Participation ratio",
+                                                 column_label=row.period))
         rows[row.id] = row.model_copy(update=dict(metric_original="Participation ratio", unit="multiple",
-            unit_scale=1, currency=None, raw_unit="", raw_value=str(value), value=value))
+            unit_scale=1, currency=None, raw_unit="", raw_value=str(value), value=value,
+            column_id=column, evidence=[witness]))
     driver, = case[3]["drivers"]
     driver.update(subject="Participation ratio")
     driver["movement"].update(display_subject=driver["subject"], source_subject=driver["subject"])

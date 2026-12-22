@@ -439,7 +439,11 @@ class PresentationPlanValidator:
                     return copies.get(text, text)
                 if reason == slide.message and slide.id in horizon_messages:
                     reason = horizon_messages[slide.id]
-                fields = (slide.title, display_copy(slide.message), slide.analytical_question,
+                from adaptive_document_agent.agent.exhibit_subject import title_view
+                proved = authored_context.get(slide.id)
+                bound = proved.judgment if proved else None
+                fields = (title_view(slide.title, bound), display_copy(slide.message),
+                          title_view(slide.analytical_question, bound),
                           reason, *(display_copy(b) for index,b in enumerate(slide.bullets)
                                     if index not in reported_positions.get(slide.id,set())), *block_titles)
                 from adaptive_document_agent.services.source_day_count import mask_day_count_conventions
