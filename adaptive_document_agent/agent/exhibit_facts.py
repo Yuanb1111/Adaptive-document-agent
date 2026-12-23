@@ -68,7 +68,7 @@ def _proofs(source, keys):
 
 
 def bind_driver(row, source, options, attribution, coordinates, observations, *, earlier=(), statements=(), pages=(),
-                movement=None):
+                movement=None, offset_target=None):
     if any(key not in source for key in row.passages):
         raise ValueError("Use the exact original passage IDs for each source driver.")
     cited = [source[key] for key in dict.fromkeys(row.passages)]
@@ -93,7 +93,8 @@ def bind_driver(row, source, options, attribution, coordinates, observations, *,
                        passage_ids=tuple(dict.fromkeys(row.passages)))
     if movement:
         plan, wording, activity = movement
-        explanation = bind_movement(explanation, plan, coordinates, observations, pages, wording, activity=activity)
+        explanation = bind_movement(explanation, plan, coordinates, observations, pages, wording, activity=activity,
+                                    offset_target=offset_target)
     elif attribution and needs_change(attribution):
         explanation = bind_change(explanation, attribution.wording, coordinates, observations, pages)
     elif attribution:
@@ -174,6 +175,7 @@ def compile_exhibit(item, source, options, endpoints, *, observations=None, page
             attribution = declaration.drivers[index] if declaration else None
             driver, explanation, terms = bind_driver(row, source, options, attribution, coordinates, observations,
                                                       movement=authorship.movement(index) if authorship else None,
+                                                      offset_target=authorship.plan.offset_target(index) if authorship else None,
                                                       earlier=explanations, statements=(decision, limitation), pages=pages)
             if driver.scope != options["context_only"] and driver.scope not in coordinates:
                 raise ValueError("Driver scope has no displayed row evidence")

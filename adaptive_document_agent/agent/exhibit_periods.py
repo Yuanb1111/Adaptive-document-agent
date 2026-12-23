@@ -2,6 +2,7 @@
 from calendar import monthrange
 from dataclasses import dataclass
 from datetime import date
+import re
 
 from adaptive_document_agent.extraction.period_header_geometry import month_count
 from adaptive_document_agent.services.claim_facts import ActivityBinding, ChangeEndpoint, Reference, ReportedPeriod
@@ -54,8 +55,13 @@ def mentions(event):
         if token.isdigit():
             previous = max((p.source.end for p in spans if p.source.end <= span.start), default=None)
             start = previous - event.start if previous is not None else 0
-            previous_year = previous is not None and keys(event.text[start:match.start()]) == ("to",)
-            if not previous_year and not reported_coordinates(event.text[start:match.end()].casefold()):
+            before = event.text[start:match.start()]
+            # Accept a single physical line wrap after a calendar preposition.
+            # Normalize only this separator, never the evidence or its offsets.
+            gap = before[len(before.rstrip()):]
+            attached = gap and re.fullmatch(r"[ \t\u00a0]*(?:\r?\n[ \t\u00a0]*)?", gap)
+            prefix = before.rstrip().casefold() + " " + token
+            if not attached or reported_coordinates(prefix)[-1:] != [token]:
                 raise ValueError("An isolated number does not establish a calendar year")
             spans.append(PeriodMention(span, "FY" + token, date(int(token), 12, 31).isoformat()))
         elif "-" in token:

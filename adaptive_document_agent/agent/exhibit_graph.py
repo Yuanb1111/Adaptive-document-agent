@@ -88,6 +88,9 @@ def _edge_context(graph, event, statements, plan, proof):
                 continuations.add(link)
             elif not pronoun:
                 _resumes(context, plan.source_subject, plan.direction, named=False)
+                if (len(prefix) >= 3 and prefix[0] in {"this", "these", "the", "those"}
+                        and _direction_kind(prefix[1]) and prefix[-1] in {"was", "were", "is", "are"}):
+                    continuations.add(link)
         # Never interpret a date, a negated predicate or a stated offset as affirmative support.
         prefix = keys(context)
         terms = set(keys(link.text))
@@ -130,11 +133,15 @@ def _solution(excerpt, statements, plan, reasons, proof):
     return event, link, reason, graph, anchor, marker
 
 
-def resolve_declared_graph(excerpt, plan, *, proof, event=None):
+def resolve_declared_graph(excerpt, plan, *, proof, event=None, comparison=False):
     """Require one graph in context, including each link, polarity and attachment."""
     from .exhibit_graph_locator import candidates, component_slot
     statements = tuple(_statements(excerpt))
     component_reason = None
+    if (comparison and event is None and not plan.window and plan.graph.event.endswith(".")
+            and not any(occurrences(excerpt.text, keys(plan.graph.event)))):
+        from .exhibit_inline_clause import inline_event
+        event = inline_event(proof, excerpt, plan)
     if event is None and plan.window:
         locator, window = keys(plan.graph.event), keys(plan.window)
         if locator[:len(window)] == window and any(keys(s.text) == locator for s in statements):

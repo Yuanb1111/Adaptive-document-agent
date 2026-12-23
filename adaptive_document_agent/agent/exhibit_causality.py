@@ -5,7 +5,7 @@ from typing import Literal
 from pydantic import Field
 
 from adaptive_document_agent.services.calendar_claims import _DATED_PERIOD, _MONTH_YEAR
-from adaptive_document_agent.services.claim_facts import CausalGraph, CausalStep, Reference
+from adaptive_document_agent.services.claim_facts import CausalGraph, CausalStep, ContinuedReference, Reference
 from adaptive_document_agent.services.executive_brief import _MONEY_QUANTITY
 from adaptive_document_agent.services.llm.structured import StrictStructuredOutput
 from adaptive_document_agent.services.relation_spans import keys, occurrences, original, words
@@ -13,6 +13,7 @@ from adaptive_document_agent.services.subject_references import _names
 
 from .change_evidence import _cut, direction_of
 from .change_series import _periods
+from .exhibit_schema import choose_last
 from .chart_operating_timing import _CAUSE, _COORDINATE, _terms
 from .operating_evidence import _literal, _sentences
 from .source_context_periods import _OPENING_WINDOW
@@ -43,6 +44,7 @@ class BranchDeclaration(StrictStructuredOutput):
 
 
 class GraphDeclaration(StrictStructuredOutput):
+    model_config = choose_last("selected")
     event: str = Field(min_length=1, max_length=3600)
     selected: int = Field(ge=1)
     branches: list[BranchDeclaration] = Field(min_length=1, max_length=32)
@@ -50,7 +52,12 @@ class GraphDeclaration(StrictStructuredOutput):
 
 class Movement(QuotedMovement):
     """The author supplies the roles. Local checks bind them to this original excerpt."""
+    model_config = choose_last("anchor")
     graph: GraphDeclaration
+    anchor: str = Field(min_length=1, max_length=180, description=(
+        "Copy from the selected branch's reason. For a directed branch use its entire measure. "
+        "For a qualitative branch use distinctive words within that reason. The event is a separate span."
+    ))
 
 
 class ArchivedMovement(_Claim):
@@ -62,23 +69,28 @@ class ArchivedMovement(_Claim):
 
 @dataclass(frozen=True)
 class CausalEvidence:
-    excerpt: Reference
+    excerpt: Reference | ContinuedReference
     event: Reference
     link: Reference
-    reason: Reference
-    anchor: Reference
+    reason: Reference | ContinuedReference
+    anchor: Reference | ContinuedReference
     marker: Reference
     subject: Reference
     explicit_subject: str | None
     graph: CausalGraph
     steps: tuple[CausalStep, ...] = ()
     passages: tuple[str, ...] = ()
+    reader_noun: Reference | None = None
 
     @property
     def via(self):
         return tuple(step.reason for step in self.steps[:-1])
 
     def anchor_parts(self):
+        if isinstance(self.anchor, ContinuedReference):
+            text = self.anchor.text
+            return tuple(self.anchor.portion(part.start, part.end)
+                         for part in qualitative_parts(Reference(0, 0, len(text), text)))
         return qualitative_parts(self.anchor)
 
 
@@ -245,8 +257,6 @@ def _continuity(event, subject, marker):
 def _subject(proof, event, marker, subject, display, explicit, *, allow_alias):
     """Use the actual source name or a same-sentence antecedent. Never invent an omitted label."""
     target = keys(explicit or subject)
-    if explicit and keys(subject) not in (target, keys(display)):
-        raise ValueError("The named subject must own the source or displayed series")
     if not target:
         raise ValueError("Missing source subject")
     local = list(_names(event.text, target))
@@ -393,7 +403,8 @@ def resolve_cause(proof, plan, subject, scope, *, allow_alias, excerpt=None, exp
     continued = None
     if isinstance(plan, Movement):
         event, link, reason, graph, anchor, continued = resolve_declared_graph(
-            excerpt, plan, proof=proof, event=table_event)
+            excerpt, plan, proof=proof, event=table_event,
+            comparison=allow_alias and not activity and " to " in scope)
     else:
         from .exhibit_legacy_graph import resolve_legacy_graph
         # Intersect the archived activity and the excerpt before locating a repeated anchor.
@@ -409,7 +420,22 @@ def resolve_cause(proof, plan, subject, scope, *, allow_alias, excerpt=None, exp
         if " to " not in scope or plan.window or not isinstance(plan, Movement) or continued:
             raise ValueError("A recovery needs an explicitly named, dated comparison")
         require_fact_start(proof, event)
+        if keys(event.text[:marker.start-event.start]) != keys(plan.source_subject):
+            raise ValueError("Copy the complete source subject from this recovery event before its direction")
+    reader_noun = None
+    if explicit and keys(subject) not in (keys(explicit), keys(plan.display_subject)):
+        if (not allow_alias or not isinstance(plan, Movement) or plan.window or activity or continued
+                or " to " not in scope or explicit != plan.source_subject):
+            raise ValueError("The named subject must own the source or displayed series")
+        from .exhibit_comparison_subject import literal_reader_noun
+        reader_noun = literal_reader_noun(proof, event, marker, subject, explicit)
+        validate_graph(graph, excerpt, anchor, reader_noun)
     name = _subject(proof, event, marker, subject, plan.display_subject, explicit, allow_alias=allow_alias)
+    if (allow_alias and isinstance(plan, Movement) and explicit and keys(explicit) == keys(subject)
+            and keys(subject) != keys(plan.display_subject)
+            and event.start <= name.start < name.end <= marker.start < event.end
+            and keys(event.text[:name.start-event.start])[-1:] in {("our",), ("the",), ("their",), ("its",)}):
+        raise ValueError("Keep the original determiner in the explicit comparison subject")
     parts = list(_sentences(event.text))
     if len(parts) == 2:
         resumed = original(event, parts[1])
@@ -419,6 +445,7 @@ def resolve_cause(proof, plan, subject, scope, *, allow_alias, excerpt=None, exp
     validate_graph(graph, excerpt, anchor, name)
     steps = tuple(CausalStep(b.link, anchor if b.node == graph.selected else b.reason, b.direction, b.measure)
                   for b in graph.path(graph.selected))
-    evidence = CausalEvidence(excerpt, event, link, reason, anchor, marker, name, explicit, graph, steps)
+    evidence = CausalEvidence(excerpt, event, link, reason, anchor, marker, name, explicit, graph, steps,
+                              reader_noun=reader_noun)
     evidence.anchor_parts()
     return evidence

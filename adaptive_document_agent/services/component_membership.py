@@ -17,9 +17,9 @@ def check_membership_order(between, *, whole_first):
         raise ValueError("Contradictory table membership")
 
 
-def _names(part, whole):
+def membership_names(component: str, whole: str):
     """Keep every distinguishing word. A shared measure can follow both category names."""
-    a, b = keys(part.subject), keys(whole.subject)
+    a, b = keys(component), keys(whole)
     if not a or not b or a == b:
         return
     yield a, b
@@ -104,7 +104,7 @@ def membership(whole: Fact, part: Fact, declaration=None):
                        and keys(f.mention.text) == keys(f.subject) for f in (part, whole))):
         return None
     found = []
-    for member, parent in _names(part, whole):
+    for member, parent in membership_names(part.subject, whole.subject):
         if declaration and (keys(declaration.source_component) != member
                             or keys(declaration.source_whole) != parent):
             continue

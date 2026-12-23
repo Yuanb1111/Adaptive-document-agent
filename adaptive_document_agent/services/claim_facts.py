@@ -31,6 +31,31 @@ class Reference:
 
 
 @dataclass(frozen=True)
+class ContinuedReference:
+    """One interrupted quotation with two independently addressable physical ranges."""
+    first: Reference
+    second: Reference
+
+    @property
+    def text(self) -> str:
+        return self.first.text + "\n" + self.second.text
+
+    def portion(self, start: int, end: int) -> Reference | ContinuedReference:
+        """Project a matched range back to the original pages, excluding the separator."""
+        boundary = len(self.first.text)
+        if not 0 <= start < end <= boundary + 1 + len(self.second.text) or start == boundary or end == boundary + 1:
+            raise ValueError("Invalid bounds for a continued quotation")
+        if end <= boundary:
+            ref = self.first
+        elif start > boundary:
+            ref = self.second
+            start, end = start - boundary - 1, end - boundary - 1
+        else:
+            return ContinuedReference(self.portion(start, boundary), self.portion(boundary + 1, end))
+        return Reference(ref.page, ref.start + start, ref.start + end, ref.text[start:end])
+
+
+@dataclass(frozen=True)
 class Mention:
     """The author's chosen words in one Fact.text, never a direction exemption."""
 
@@ -90,7 +115,7 @@ class ActivityBinding:
 class CausalStep:
     """An original linking expression and the reason immediately governed by it."""
     link: Reference
-    reason: Reference
+    reason: Reference | ContinuedReference
     direction: str | None = None
     measure: Reference | None = None
 
@@ -102,7 +127,7 @@ class CauseBranch:
     parent: int
     role: str
     link: Reference
-    reason: Reference
+    reason: Reference | ContinuedReference
     direction: str | None = None
     measure: Reference | None = None
 
@@ -127,17 +152,54 @@ class CausalGraph:
 
 
 @dataclass(frozen=True)
+class ComparisonSubject:
+    """A literal reader noun and its table witnesses. Keep distinct rows independently addressable."""
+    noun: Reference
+    page: int
+    table_id: str
+    display_row: int
+    named_row: int | None
+    cells: tuple["TableCell", ...]
+    named_cells: tuple["TableCell", ...]
+
+
+@dataclass(frozen=True)
+class DetailComparison:
+    """Positive detailed presentation of the same two signed totals."""
+    page: int
+    table_id: str
+    total_row: int
+    cells: tuple["TableCell", ...]
+
+
+@dataclass(frozen=True)
+class OffsetContext:
+    """A separately named outcome, its contributors and the subsequent counterweight."""
+    subject: str
+    link: Reference
+    comparison: Reference
+    contributors: Reference
+    offset: Reference
+    delta: Reference
+    start: ChangeEndpoint
+    end: ChangeEndpoint
+    table_id: str
+    parent_row: int
+    component_row: int
+
+
+@dataclass(frozen=True)
 class AttributionProof:
     """Source roles and the immutable start of a reader-facing causal statement."""
     display_subject: str
     connector: Reference
-    anchor: Reference
+    anchor: Reference | ContinuedReference
     window: Reference | None
     lead: str
     form: str
     link: str
     emphasis: str
-    excerpt: Reference
+    excerpt: Reference | ContinuedReference
     source_subject: str | None
     activity: ActivityBinding | None = None
     via: tuple[Reference, ...] = ()
@@ -147,6 +209,9 @@ class AttributionProof:
     declared_graph: str | None = None
     graph_copy: str | None = None
     series: SeriesInterval | None = None
+    comparison_subject: ComparisonSubject | None = None
+    offset_context: OffsetContext | None = None
+    details: DetailComparison | None = None
 
 
 @dataclass(frozen=True)
@@ -178,7 +243,7 @@ class SingleChange:
     direction: str
     source_direction: Reference
     source_comparison: Reference
-    source_cause: Reference
+    source_cause: Reference | ContinuedReference
     period: ReportedPeriod
     attribution: AttributionProof
 
@@ -393,6 +458,17 @@ class Fact:
                 data["change"].pop("attribution")
             else:
                 proof = data["change"]["attribution"]
+                if proof["offset_context"] is None:
+                    proof.pop("offset_context")
+                if proof["details"]:
+                    proof["details"]["cells"] = list(proof["details"]["cells"])
+                else:
+                    proof.pop("details")
+                if proof["comparison_subject"]:
+                    for key in ("cells", "named_cells"):
+                        proof["comparison_subject"][key] = list(proof["comparison_subject"][key])
+                else:
+                    proof.pop("comparison_subject")
                 if proof["series"]:
                     for key in ("levels", "qualifiers"):
                         proof["series"][key] = list(proof["series"][key])

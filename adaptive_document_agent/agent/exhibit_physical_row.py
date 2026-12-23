@@ -37,7 +37,22 @@ def _wrapped_line(page, source, printed):
         raise ValueError("The comparison row and its local header must agree with the original page")
 
 
-def verify_printed_row(page, table, index, *, wrapped=False):
+def _body_row(page, table, printed):
+    """A label in the table body can occupy multiple lines above its complete amount line."""
+    def compact(lines):
+        return "\n".join(" ".join(line.split()) for line in lines if line.strip())
+    body = compact(table.raw_body_lines)
+    header = compact(table.raw_header_lines)
+    if (not body or not header or not all(printed)
+            or compact(page.text.splitlines()).count(header + "\n" + body) != 1):
+        raise ValueError("Missing the complete original table on its cited page")
+    label = r"[ \n]".join(map(re.escape, printed[0].split()))
+    amounts = re.escape(" ".join(printed[1:]))
+    if len(re.findall(rf"^{label} {amounts}$", body, re.M)) != 1:
+        raise ValueError("The entire row must be uniquely identifiable inside the original table")
+
+
+def verify_printed_row(page, table, index, *, wrapped=False, full_table=False):
     """Keep raw and reconstructed cells, dates and labels on one physical source row."""
     copies = [table]
     if getattr(page, "raw_tables", ()):
@@ -60,6 +75,9 @@ def verify_printed_row(page, table, index, *, wrapped=False):
                     or any(p and p != source.column_periods[i] for i, p in enumerate(row.column_periods)))):
             raise ValueError("The comparison row cannot be located in the original table")
         printed = _printed_cells(source, cells)
+        if full_table:
+            _body_row(page, source, printed)
+            continue
         if wrapped:
             _wrapped_line(page, source, printed)
             continue
@@ -69,7 +87,7 @@ def verify_printed_row(page, table, index, *, wrapped=False):
             raise ValueError("Missing or ambiguous literal comparison row on the cited page")
 
 
-def verify_source_cell(row, pages):
+def verify_source_cell(row, pages, *, wrapped=False, full_table=False):
     """When the document is present, a stored cell witness cannot supersede the table."""
     if not any(hasattr(page, "tables") for page in pages):
         return
@@ -79,7 +97,7 @@ def verify_source_cell(row, pages):
     if len(matches) != 1:
         raise ValueError("Missing or ambiguous source table for the reported endpoint")
     page, table = matches[0]
-    verify_printed_row(page, table, row.row_id)
+    verify_printed_row(page, table, row.row_id, wrapped=wrapped, full_table=full_table)
     cells, column = table.rows[row.row_id].cells, row.column_id
     types = {"amount", "ratio"} if row.unit == "multiple" else {"amount"}
     if (not 0 < column < len(cells) or keys(cells[0]) != keys(row.metric_original)

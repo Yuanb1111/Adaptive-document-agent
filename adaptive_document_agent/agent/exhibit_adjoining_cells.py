@@ -47,7 +47,7 @@ def _inherited_default(table, path):
         raise ValueError("An explicit or inconsistent column unit conflicts with the reported series")
 
 
-def verify_adjoining_cells(path, pages):
+def verify_adjoining_cells(path, pages, *, final_period=None):
     """Bind every printed level, including the start of the preceding comparison."""
     first = path[0]
     if (not first.table_id or first.row_id is None or first.row_id < 0 or len(first.evidence) != 1
@@ -80,8 +80,17 @@ def verify_adjoining_cells(path, pages):
     calendar = {}
     for offset, row in enumerate(path):
         col = row.column_id
+        duration, expected_close = "FY", None
+        if final_period is not None and offset == len(path) - 1:
+            if (final_period.endpoint.observation != row.id or final_period.endpoint.period != row.period
+                    or not final_period.closing or not re.fullmatch(r"FY|[1-9]\d?M", final_period.basis)):
+                raise ValueError("The final calendar column must belong to the verified observation")
+            expected_close = final_period.closing
+            if final_period.basis.endswith("M"):
+                duration = int(final_period.basis[:-1])
+        closing = _column_closing(row, duration, row.period[-4:], {page.page_number: page}, calendar)
         if (not col or not 0 < col < width or col != first.column_id + offset
-                or not _column_closing(row, "FY", row.period[-4:], {page.page_number: page}, calendar)
+                or not closing or expected_close and closing != expected_close
                 or row.table_id != first.table_id or row.row_id != first.row_id
                 or table.column_periods[col] != row.period or table.column_periods.count(row.period) != 1
                 or table.column_types[col] != "amount" or row.dimensions.get("column_role", "amount") != "amount"

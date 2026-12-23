@@ -6,8 +6,8 @@ from typing import Literal
 from pydantic import Field
 
 from adaptive_document_agent.services.claim_facts import (
-    ActivityBinding, AttributionProof, ChangeEndpoint, ChangeEvidence, Mention, Reference, ReportedPeriod,
-    SeriesInterval, SingleChange,
+    ActivityBinding, AttributionProof, ChangeEndpoint, ChangeEvidence, ComparisonSubject, Mention, Reference, ReportedPeriod,
+    DetailComparison, OffsetContext, SeriesInterval, SingleChange,
 )
 from adaptive_document_agent.services.llm.structured import StrictStructuredOutput
 from adaptive_document_agent.services.relation_spans import keys, occurrences, original, words
@@ -28,8 +28,9 @@ from .exhibit_level_evidence import (
 from .exhibit_periods import bind_activity, bind_single_period, comparison_periods, mentions
 from .exhibit_series import check_alias, check_direction, series_interval
 from .exhibit_signed_amount import verify_signed_amount
+from .exhibit_single import verify_single_disclosure
 from .exhibit_spans import cited_span
-from .operating_evidence import _sentences
+from .operating_evidence import _literal, _sentences
 
 
 class CauseOpening(StrictStructuredOutput):
@@ -50,6 +51,11 @@ class GraphCopy(CauseOpening):
                          reason=project_phrases(plan.graph, self.phrases, plan.anchor))
 
 
+class NamedGraphCopy(GraphCopy):
+    """Keep the source noun visible whenever it differs from the displayed label."""
+    form: Literal["statement", "nominal", "named", "series"]
+
+
 def forms(subject, direction):
     """Voice is a writing decision. The subject and the sign are fixed by the plan."""
     up = direction == "increase"
@@ -68,7 +74,7 @@ def forms(subject, direction):
     }
 
 
-def _levels(causal, name, rows, magnitude, coordinates, observations, pages, direction, proof):
+def _levels(causal, name, rows, magnitude, coordinates, observations, pages, direction, proof, *, details=None):
     """Bind inline amounts. A separate reported list must pass through series_interval."""
     effect, marker, subject = causal.event, causal.marker, causal.subject
     periods = comparison_periods(effect, rows, pages)
@@ -102,7 +108,8 @@ def _levels(causal, name, rows, magnitude, coordinates, observations, pages, dir
     if not path or len(amounts) != len(path):
         raise ValueError("The selected source levels must match every period on the displayed path")
     check_alias(subject, path, periods, amounts, coordinates, observations, pages)
-    verify_signed_amount(causal, path, amounts, observations, pages, proof)
+    if not details:
+        verify_signed_amount(causal, path, amounts, observations, pages, proof)
     if len(parts) not in (1, 2):
         raise ValueError("The dated comparison must be local to this attribution")
     if not subject.end <= marker.start < amounts[0].start:
@@ -149,12 +156,17 @@ class ResolvedMovement:
     period: ReportedPeriod | None = None
     activity: ActivityBinding | None = None
     series: SeriesInterval | None = None
+    comparison_subject: ComparisonSubject | None = None
+    offset_context: OffsetContext | None = None
+    details: DetailComparison | None = None
 
     def writing_data(self, plan):
         data = dict(display_subject=plan.display_subject, direction=plan.direction, passage=plan.passage,
                     source_subject=self.causal.subject.text, evidence=self.causal.excerpt.text,
                     anchor=self.causal.anchor.text, window=self.window.text if self.window else None)
         graph = self.causal.graph
+        if self.offset_context:
+            data["offset_context"] = [self.offset_context.contributors.text, self.offset_context.offset.text]
         data["graph"] = dict(selected=graph.selected, event=self.causal.event.text, branches=[
             dict(node=b.node, parent=b.parent, role=b.role, link=b.link.text, reason=b.reason.text,
                  direction=b.direction, measure=b.measure.text if b.measure else None) for b in graph.branches])
@@ -179,16 +191,18 @@ class ResolvedMovement:
         return data
 
 
-def resolve_movement(owner, plan, coordinates, observations, pages, *, retained=None, activity=None):
+def resolve_movement(owner, plan, coordinates, observations, pages, *, retained=None, activity=None, offset_target=None):
     """Identical evidence checks at planning, composition, reload and publication."""
     activity = retained.activity if retained else activity
-    result = _resolve(owner, plan, coordinates, observations, pages, retained, activity)
+    if retained and (context := retained.offset_context):
+        offset_target = context.subject, context.link.text
+    result = _resolve(owner, plan, coordinates, observations, pages, retained, activity, offset_target)
     if activity:
         result = replace(result, activity=bind_activity(activity, plan, result))
     return result
 
 
-def _resolve(owner, plan, coordinates, observations, pages, retained, activity):
+def _resolve(owner, plan, coordinates, observations, pages, retained, activity, offset_target):
     if owner.relation != "reported_cause" or plan.passage not in owner.passage_ids:
         raise ValueError("The movement requires its own causal passage")
     span = cited_span(owner, plan.passage, pages)
@@ -200,6 +214,12 @@ def _resolve(owner, plan, coordinates, observations, pages, retained, activity):
         pair, _ = _rows(replace(owner, subject=plan.display_subject), coordinates, observations, plan.direction)
         proof = prose_after_table(span, plan, pair, coordinates, observations, pages)
     table = None
+    if (not comparison and isinstance(plan, Movement) and not activity
+            and any(ref.page != proof.page for ref in owner.evidence)
+            and not _literal(proof.text, plan.evidence)):
+        from .exhibit_page_break import continued_disclosure
+        causal, period = continued_disclosure(owner, plan, coordinates, observations, pages)
+        return ResolvedMovement(causal, (period.endpoint.observation,), period=period)
     if (not comparison and isinstance(plan, Movement)
             and not any(occurrences(proof.text, keys(plan.graph.event)))):
         from .exhibit_event_row import bind_event_row
@@ -216,14 +236,21 @@ def _resolve(owner, plan, coordinates, observations, pages, retained, activity):
     if not comparison:
         from adaptive_document_agent.services.subject_references import _same_noun
         display = keys(plan.display_subject)
-        if (plan.window is not None or len(display) != len(name)
-                or any(not _same_noun(a, b) for a, b in zip(display, name))
-                or keys(owner.subject) != display
+        if (plan.window is not None or keys(owner.subject) != display
                 or len(list(_sentences(effect.text))) != 1
                 or (causal.subject.end > marker.start and marker.text.casefold() not in {"higher", "lower"})):
             raise ValueError("Expected a single named, dated source effect")
         period = bind_single_period(owner, plan, causal, coordinates, observations, pages)
-        period = bind_single_level(period, causal, observations)
+        if len(display) != len(name) or (isinstance(plan, Movement) and not table and name != display):
+            period = verify_single_disclosure(causal, proof, plan, period, observations, pages)
+        else:
+            if (isinstance(plan, Movement) and not table and causal.subject.end <= marker.start
+                    and keys(proof.text[:causal.subject.start-proof.start])[-1:]
+                    in {("its",), ("their",), ("your",)}):
+                raise ValueError("A shortened source name cannot resolve a different possessor")
+            if any(not _same_noun(a, b) for a, b in zip(display, name)):
+                raise ValueError("Expected a single named, dated source effect")
+            period = bind_single_level(period, causal, observations)
         if table:
             period = replace(period, evidence_row=table.row)
         return ResolvedMovement(causal, (period.endpoint.observation,), period=period)
@@ -232,6 +259,13 @@ def _resolve(owner, plan, coordinates, observations, pages, retained, activity):
         from .exhibit_recovery_evidence import verify_recovery
         verify_recovery(causal, owner, rows, coordinates, observations, pages)
     series = None
+    details = None
+    offset_context = None
+    if isinstance(plan, Movement) and not mentions(effect) and not activity:
+        from .exhibit_offset import offset_interval
+        offset_context = offset_interval(proof, causal, rows, observations, pages, window, offset_target)
+        if offset_context:
+            window = offset_context.comparison
     if window is not None:
         delta, levels = _difference(proof, window, effect, name, rows, marker, coordinates, observations, pages)
     else:
@@ -243,20 +277,42 @@ def _resolve(owner, plan, coordinates, observations, pages, retained, activity):
         elif marker.start >= effect.end:
             raise ValueError("A follow-up direction requires the entire verified series")
         else:
+            if (isinstance(plan, Movement) and not magnitude and rows[0].unit == "currency"
+                    and all(row.value < 0 for row in rows)
+                    and sum(not b.parent and bool(b.measure) for b in causal.graph.branches) >= 2):
+                from .exhibit_detail_comparison import verify_details
+                details = verify_details(causal, proof, rows, observations, pages)
+                magnitude = True
             delta, levels, causal = _levels(causal, name, rows, magnitude, coordinates, observations, pages,
-                                            plan.direction, proof)
+                                            plan.direction, proof, details=details)
         check_direction(levels, magnitude, plan.direction)
+    if details or (isinstance(plan, Movement) and not window
+                   and keys(plan.graph.event) == (*keys(effect.text), ".")):
+        from .exhibit_inline_clause import check_inline_levels
+        if series or delta:
+            raise ValueError("A clause locator needs an inline comparison")
+        check_inline_levels(causal, proof, levels, magnitude, observations, pages, details=details)
+    comparison_subject = None
+    if causal.reader_noun is not None:
+        from .exhibit_comparison_subject import verify_reader_series
+        if series or window or delta:
+            raise ValueError("A reader noun needs its own inline comparison")
+        comparison_subject = verify_reader_series(causal, proof, levels, coordinates, observations, pages, magnitude)
     return ResolvedMovement(causal, (levels[0].observation, levels[-1].observation), tuple(levels),
-                            window, delta, series=series)
+                            window, delta, series=series, comparison_subject=comparison_subject,
+                            offset_context=offset_context, details=details)
 
 
-def bind_movement(owner, plan, coordinates, observations, pages, copy, *, retained=None, activity=None):
-    resolved = resolve_movement(owner, plan, coordinates, observations, pages, retained=retained, activity=activity)
+def bind_movement(owner, plan, coordinates, observations, pages, copy, *, retained=None, activity=None, offset_target=None):
+    resolved = resolve_movement(owner, plan, coordinates, observations, pages, retained=retained, activity=activity,
+                                offset_target=offset_target)
     causal, levels = resolved.causal, resolved.levels
     graph_copy = None
     if isinstance(plan, Movement):
         if not isinstance(copy, GraphCopy):
             raise ValueError("A declared graph requires bound branch phrases")
+        if resolved.comparison_subject:
+            NamedGraphCopy.model_validate(copy.model_dump())
         graph_copy = copy.model_dump_json()
         copy = copy.projected(plan)
     lead, mention = _visible_slot(owner, plan, copy, causal)
@@ -264,7 +320,8 @@ def bind_movement(owner, plan, coordinates, observations, pages, copy, *, retain
                                copy.form, copy.link, copy.emphasis, causal.excerpt, causal.explicit_subject,
                                resolved.activity, causal.via, causal.steps, causal.passages, causal.graph,
                                plan.graph.model_dump_json() if isinstance(plan, Movement) else None, graph_copy,
-                               series=resolved.series)
+                               series=resolved.series, comparison_subject=resolved.comparison_subject,
+                               offset_context=resolved.offset_context, details=resolved.details)
     if resolved.period:
         edge = SingleChange(owner.subject, mention, plan.passage, plan.direction, causal.marker, causal.event,
                             causal.reason, resolved.period, binding)

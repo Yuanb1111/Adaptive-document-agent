@@ -43,7 +43,7 @@ def check_alias(subject, path, periods, amounts, coordinates, observations, page
         raise ValueError("The dated amounts cannot distinguish the displayed series")
 
 
-def _list_subject(source: Reference, name, amounts, periods) -> Reference:
+def _list_subject(source: Reference, name, amounts, periods, *, grouped=False) -> Reference:
     """Both calendar-first and value-first lists need explicit ordered correspondence."""
     hits = list(occurrences(source.text, name))
     if len(hits) != 1 or len(periods) < 2 or len(amounts) != len(periods):
@@ -64,7 +64,9 @@ def _list_subject(source: Reference, name, amounts, periods) -> Reference:
     # A coordinated day/month is physically shared by successively longer
     # spans. Distinct dates, like distinct amounts, need actual list separators.
     if not (dates[-1].end <= subject.start < subject.end <= amounts[0].start
-            and all(a.start == b.start or _list_separator(gap(a, b)) for a, b in zip(dates, dates[1:]))
+            and all(a.start == b.start or _list_separator(gap(a, b))
+                    or grouped and keys(gap(a, b)) == ("and", "the") and periods[i].duration != periods[i+1].duration
+                    for i, (a, b) in enumerate(zip(dates, dates[1:])))
             and all(_list_separator(gap(a, b)) for a, b in zip(amounts, amounts[1:]))
             and keys(source.text[amounts[-1].end-source.start:]) in {
                 (",", "respectively", "."), ("respectively", "."), (",", "respectively"), ("respectively",)}

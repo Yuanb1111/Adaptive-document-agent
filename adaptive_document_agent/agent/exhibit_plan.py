@@ -1,5 +1,5 @@
 """Separate semantic decisions from reader copy. Neither phase may edit the other's fields."""
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 
 from pydantic import Field, create_model, field_validator
 from pydantic.json_schema import SkipJsonSchema
@@ -15,9 +15,12 @@ from .exhibit_declarations import (
     ScopedDurationLimit, SubjectPredicate, WiderEffect,
 )
 from .exhibit_causality import ArchivedMovement, Movement, QuotedMovement
+from .exhibit_basis import SeriesBasis, verify_basis, verify_basis_copy
 from .exhibit_components import bind_component, total_label
-from .exhibit_movement import CauseCopy, GraphCopy, forms, resolve_movement, select_lead
+from .exhibit_effects import EffectLink, MemberLink, SourcedEffect, verify_effect_link
+from .exhibit_movement import CauseCopy, GraphCopy, NamedGraphCopy, forms, resolve_movement, select_lead
 from .exhibit_wording import FullWording, Link, ReferenceLink, Wording
+from .exhibit_schema import choose_last
 
 
 class Subject(Closed):
@@ -32,7 +35,27 @@ class Subject(Closed):
         return subject
 
 
-class Question(Subject):
+class _Topic(Subject):
+    """Choose supporting passages and the analytical role before naming the topic."""
+    model_config = choose_last("subject")
+    subject: str = Field(
+        min_length=1, max_length=200, pattern=r"^\S(?:[^\r\n]*[^\s,;:，；：、…])?$",
+        description=(
+            "One short, complete noun phrase naming the issue supported by these passages. "
+            "Keep essential distinctions. Reserve the sentence and explanation for the later writing step. "
+            "Use a shorter complete name if needed. Never cut a word, use an ellipsis or pad the ends."
+        ),
+    )
+
+    @field_validator("subject")
+    @classmethod
+    def complete_ending(cls, subject):
+        if subject.endswith("..."):
+            raise ValueError("A topic must not end in an ellipsis")
+        return subject
+
+
+class Question(_Topic):
     role: Literal["feasibility_test", "risk_test", "decision_criterion"]
 
 
@@ -48,7 +71,7 @@ class ScopeContrast(Closed):
         return not total_label(self.group) and any(occurrences(self.group, keys(self.item)))
 
 
-class Limit(Subject):
+class Limit(_Topic):
     role: Literal["uncertainty", "scope_limit", "source_condition"]
     contrast: ScopeContrast | None
 
@@ -77,7 +100,7 @@ class Driver(Subject):
     passages: list[str] = Field(min_length=1, max_length=16)
     scope: Annotated[str, Field(min_length=1, max_length=160)] | Scope
     relation: (Literal["reported_cause", "definition", "source_assessment", "reported_context"]
-               | Activity | Membership | WiderEffect)
+               | Activity | Membership | SourcedEffect | WiderEffect)
     movement: Movement | SkipJsonSchema[QuotedMovement | ArchivedMovement] | None
 
     def relation_for_copy(self):
@@ -97,8 +120,20 @@ class DirectedDriver(Driver):
 
 
 class OtherDriver(Driver):
-    relation: Literal["definition", "source_assessment", "reported_context"] | Activity | Membership | WiderEffect
+    relation: (Literal["definition", "source_assessment", "reported_context"]
+               | Activity | Membership | SourcedEffect | WiderEffect)
     movement: None
+
+
+class BasisDriver(Subject):
+    """A complete series has one stated basis and no change of its own."""
+    passages: list[str] = Field(min_length=1, max_length=1)
+    scope: Background
+    relation: SeriesBasis
+    movement: None
+
+    def relation_for_copy(self):
+        return self.relation
 
 
 class VerifiedPlan(dict):
@@ -113,7 +148,9 @@ class VerifiedPlan(dict):
 class ExhibitPlan(Closed):
     judgment: Question
     qualification: Limit
-    drivers: list[DirectedDriver | OtherDriver | SkipJsonSchema[Driver]] = Field(max_length=4)
+    # Reload typed basis records, but do not advertise a new choice on the legacy wire.
+    drivers: list[DirectedDriver | OtherDriver | SkipJsonSchema[BasisDriver] | SkipJsonSchema[Driver]] = Field(
+        max_length=4)
 
     def citations(self):
         return dict.fromkeys(key for statement in [self.judgment, self.qualification, *self.drivers]
@@ -125,6 +162,18 @@ class ExhibitPlan(Closed):
         if pair and not pair.joint_name and name and keys(name) == keys(pair.item):
             return pair.item
         return driver.subject
+
+    def offset_target(self, index):
+        """Only the author's explicit, same-scope effect can identify a parent comparison."""
+        driver = self.drivers[index]
+        if not isinstance(driver.movement, Movement) or driver.relation != "reported_cause":
+            return None
+        targets = [(item.subject, item.relation.source_link) for item in self.drivers[index+1:]
+                   if isinstance(item.relation, SourcedEffect) and item.relation.kind == "partly_offsets"
+                   and item.relation.component_driver == index+1 and item.scope == driver.scope
+                   and item.relation.passage == driver.movement.passage
+                   and item.relation.passage in item.passages]
+        return targets[0] if len(targets) == 1 else None
 
     def writing_data(self, verified):
         data = self.model_dump()
@@ -142,9 +191,10 @@ class ExhibitPlan(Closed):
                 locked["subject"] = self.reader_subject(driver)
                 locked["relation"] = driver.relation_for_copy()
                 locked["movement"] = verified[i-1].writing_data(driver.movement)
+                allowed = get_args(_copy_type(driver).model_fields["form"].annotation)
                 locked["forms"] = {
                     key: dict(opening=prefix + effect, links=links) for key, (prefix, effect, links)
-                    in forms(locked["subject"], driver.movement.direction).items()}
+                    in forms(locked["subject"], driver.movement.direction).items() if key in allowed}
             data["drivers"][f"driver_{i}"] = locked
         return data
 
@@ -164,6 +214,8 @@ def _literal(source, statement, passage, phrase):
 
 def validate_plan(plan, source, options, coordinates, observations, pages, *, issued=None):
     """All selected pages must pass this barrier before the wording request."""
+    if isinstance(plan, SubmittedPlan):
+        plan = plan.ordered()
     for field in (plan.judgment, plan.qualification):
         _proofs(source, field)
     source.citations(plan.judgment.passages + plan.qualification.passages)
@@ -195,6 +247,10 @@ def validate_plan(plan, source, options, coordinates, observations, pages, *, is
             period = catalog.select(driver.scope)
             check_period_groups(period.label, period.groups, observations, pages)
             verified.periods.append(period)
+            if isinstance(relation, SeriesBasis):
+                if period.kind != "context" or len(refs) != 1 or driver.movement is not None:
+                    raise ValueError("A series basis cannot express a comparative movement")
+                verify_basis(driver, refs[0], coordinates, observations, pages)
             if isinstance(relation, str) and relation != "reported_cause" and period.kind == "comparison":
                 raise ValueError("A context or definition cannot carry a comparison")
             if (relation == "reported_cause" or isinstance(relation, Activity)) and period.kind == "context":
@@ -204,7 +260,7 @@ def validate_plan(plan, source, options, coordinates, observations, pages, *, is
                              scope=period.label, passage_ids=tuple(driver.passages))
                 activity = driver.relation if isinstance(driver.relation, Activity) else None
                 verified[i] = resolve_movement(owner, driver.movement, coordinates, observations, pages,
-                                               activity=activity)
+                                                activity=activity, offset_target=plan.offset_target(i))
                 if edge := verified.component:
                     movement = verified[i]
                     selected = {c.observation for c in edge.cells}
@@ -215,15 +271,20 @@ def validate_plan(plan, source, options, coordinates, observations, pages, *, is
                                 or keys(plan.reader_subject(driver)) != keys(edge.item_name)):
                             raise ValueError("A component movement must belong to the displayed detail row")
             if isinstance(relation, WiderEffect):
-                if relation.component_driver > i:
+                if type(relation.component_driver) is not int or not 1 <= relation.component_driver <= i:
                     raise ValueError("An effect requires an earlier component")
                 part = plan.drivers[relation.component_driver-1]
                 if verified.periods[relation.component_driver-1] != period or isinstance(part.relation, WiderEffect):
                     raise ValueError("A wider effect needs its own same-period component")
+                component = plan.reader_subject(part)
+                if keys(driver.subject) in (keys(component), keys(part.subject)):
+                    raise ValueError("A wider effect must name a different subject from its component")
                 if isinstance(relation, Membership):
                     _literal(source, part, relation.component_passage, relation.source_component)
                     for phrase in (relation.source_whole, relation.source_link, relation.source_component):
                         _literal(source, driver, relation.passage, phrase)
+                if isinstance(relation, (Membership, SourcedEffect)):
+                    verify_effect_link(driver, refs, component, verified.get(relation.component_driver - 1))
             if isinstance(relation, Activity):
                 from .operating_evidence import check_activity_plan
                 if relation.passage not in driver.passages:
@@ -264,11 +325,21 @@ class MembershipCopy(Closed):
     predicate: str
 
 
+def _copy_type(driver):
+    movement = driver.movement
+    if isinstance(movement, Movement):
+        if keys(driver.subject) not in (keys(movement.source_subject), keys(movement.display_subject)):
+            return NamedGraphCopy
+        return GraphCopy
+    if movement:
+        return CauseCopy
+    if isinstance(driver.relation, Activity):
+        return ActivityCopy
+    return MembershipCopy if isinstance(driver.relation, Membership) else Text
+
+
 def driver_types(plan):
-    return {f"driver_{i}": (GraphCopy if isinstance(d.movement, Movement) else
-                            CauseCopy if d.movement else ActivityCopy if isinstance(d.relation, Activity)
-                            else MembershipCopy if isinstance(d.relation, Membership) else Text)
-            for i, d in enumerate(plan.drivers, 1)}
+    return {f"driver_{i}": _copy_type(d) for i, d in enumerate(plan.drivers, 1)}
 
 
 def _schema(name, fields):
@@ -291,16 +362,64 @@ class Description(OtherDriver):
 
 class RelatedEffect(OtherDriver):
     scope: Scope
-    relation: Membership | WiderEffect
+    relation: Membership | SourcedEffect | WiderEffect
 
 
 class GeneratedExhibitPlan(ExhibitPlan):
     """The scope choices available on each route depend on the claim's role."""
-    drivers: list[DirectedChange | TimedActivity | Description | RelatedEffect] = Field(max_length=4)
+    drivers: list[DirectedChange | TimedActivity | Description | RelatedEffect | BasisDriver] = Field(max_length=4)
+
+
+IndependentDriver = DirectedChange | TimedActivity | Description
+
+
+class DependentEffect(Subject):
+    """An effect can belong only to the component in its own group."""
+    passages: list[str] = Field(min_length=1, max_length=16)
+    scope: Scope
+    relation: EffectLink | MemberLink
+    movement: None
+
+
+class ComponentGroup(Closed):
+    component: IndependentDriver
+    effects: list[DependentEffect] = Field(min_length=1, max_length=3)
+
+
+class SubmittedPlan(Closed):
+    """Fresh authors declare ownership by containment, never by guessing a position."""
+    judgment: Question
+    qualification: Limit
+    drivers: list[IndependentDriver | ComponentGroup | BasisDriver] = Field(max_length=4)
+
+    @field_validator("drivers")
+    @classmethod
+    def count_statements(cls, drivers):
+        if len(drivers) + sum(len(d.effects) for d in drivers if isinstance(d, ComponentGroup)) > 4:
+            raise ValueError("At most four drivers including all wider effects")
+        return drivers
+
+    def citations(self):
+        return self.ordered().citations()
+
+    def ordered(self) -> GeneratedExhibitPlan:
+        """Number a separate plan in submitted order. Keep every supplied scope and citation."""
+        drivers = []
+        for entry in self.drivers:
+            if not isinstance(entry, ComponentGroup):
+                drivers.append(entry)
+                continue
+            drivers.append(entry.component)
+            position = len(drivers)
+            for effect in entry.effects:
+                data = effect.model_dump()
+                data["relation"]["component_driver"] = position
+                drivers.append(RelatedEffect.model_validate(data))
+        return GeneratedExhibitPlan(judgment=self.judgment, qualification=self.qualification, drivers=drivers)
 
 
 def plan_schema(order, *, fresh=False):
-    page = GeneratedExhibitPlan if fresh else ExhibitPlan
+    page = SubmittedPlan if fresh else ExhibitPlan
     return _schema("SelectedExhibitFacts", {ref: page for ref in order})
 
 
@@ -376,6 +495,12 @@ class Authorship(Closed):
                 data["wording"] = visible.wording.model_dump()
                 data["relation"].update(visible.model_dump(exclude={"wording"}))
             else:
+                if isinstance(driver.relation, SeriesBasis):
+                    verify_basis_copy(driver, visible)
+                    data["relation"] = "reported_context"
+                if isinstance(driver.relation, SourcedEffect):
+                    # The locator stays in the plan for revalidation on every compile.
+                    data["relation"] = driver.relation.model_dump(include={"kind", "component_driver"})
                 data["wording"] = visible.model_dump()
             drivers.append(data)
         return DeclaredExhibit.model_validate(dict(judgment=judgment, qualification=qualification, drivers=drivers))

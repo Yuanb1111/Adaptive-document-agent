@@ -143,13 +143,22 @@ def _resumed_offset(statement, plan):
 def continued_marker(proof, event, links, graph, plan):
     """Check whole adjacent statements. A direction in a link can only qualify a full list."""
     statements = tuple(_statements(proof))
-    if event not in statements or plan.window:
+    # A locator may end immediately before the physical full stop. Do not
+    # trim a qualifier, a list item or a competing subject to make it fit.
+    sentence = next((s for s in statements if s.start == event.start), None)
+    if (not sentence or plan.window or sentence.page != event.page
+            or sentence.text[:event.end-event.start] != event.text
+            or sentence.text[event.end-event.start:] not in {"", ".", "。"}):
         raise ValueError("The follow-up requires its complete original event")
-    following = statements[statements.index(event)+1:]
+    following = statements[statements.index(sentence)+1:]
     link = min(links, key=lambda ref: ref.start)
-    if not following or following[0].start != link.start or not _adjacent(proof, event, link):
+    if (not following or not following[0].start <= link.start < link.end <= following[0].end
+            or not _adjacent(proof, sentence, following[0])):
         raise ValueError("The attribution must immediately follow the reported event")
-    marker, named = _reference(link, plan)
+    # Check the complete source opening even when the author separately
+    # located the predicate. Keep the declared link and its exact offsets.
+    opening = _cut(following[0], 0, link.end-following[0].start)
+    marker, named = _reference(opening, plan)
     _covered(following[0], link, graph, "contributes")
     covered = {link}
     if len(following) > 1 and _resumed_offset(following[1], plan):
@@ -165,8 +174,8 @@ def continued_marker(proof, event, links, graph, plan):
         covered.add(offset)
     if covered != links:
         raise ValueError("A later statement cannot borrow this attribution")
-    if any(_direction_kind(t.value) for t in words(event.text)):
-        _directed_event(event, plan)
+    if any(_direction_kind(t.value) for t in words(sentence.text)):
+        _directed_event(sentence, plan)
         return None  # The reported movement itself must still prove the direction.
     if not named or "respectively" not in keys(event.text):
         raise ValueError("Only a named, paired series can take its direction from a follow-up")
