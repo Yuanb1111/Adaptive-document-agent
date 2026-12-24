@@ -1,10 +1,11 @@
 """Literal record-table fields and reporting periods, independent of domain."""
 
 import re
+from .period_header_geometry import MONTH_DURATION
 
 
 _REPORTING_DATE = re.compile(
-    r"(?i)^(?:(?:for\s+)?(?:the\s+)?(?:year|period|(?:\d+|three|six|nine|twelve)\s+months)"
+    r"(?i)^(?:(?:for\s+)?(?:the\s+)?(?:year|period|" + MONTH_DURATION + r")"
     r"\s+ended|as\s+(?:of|at))\s+"
     r"(?:[A-Za-z]+\s+\d{1,2},?\s+(?:19|20)\d{2}|"
     r"\d{1,2}\s+[A-Za-z]+\s+(?:19|20)\d{2})\s*$"

@@ -9,7 +9,9 @@ from adaptive_document_agent.services.llm.structured import StrictStructuredOutp
 from adaptive_document_agent.services.relation_spans import keys, occurrences
 
 from .chart_driver_periods import check_period_groups
-from .exhibit_scopes import Background, DatedScope, PeriodCatalog, PeriodOption, Scope, SinglePeriod, archived_label
+from .exhibit_scopes import (
+    Background, Comparison, DatedScope, PeriodCatalog, PeriodOption, Scope, SinglePeriod, archived_label,
+)
 from .exhibit_declarations import (
     Argument, DeclaredExhibit, DurationLimit, ExcludedMeasure, Modifier, ResourceUse,
     ScopedDurationLimit, SubjectPredicate, WiderEffect,
@@ -21,6 +23,7 @@ from .exhibit_effects import EffectLink, MemberLink, SourcedEffect, verify_effec
 from .exhibit_movement import CauseCopy, GraphCopy, NamedGraphCopy, forms, resolve_movement, select_lead
 from .exhibit_wording import FullWording, Link, ReferenceLink, Wording
 from .exhibit_schema import choose_last
+from .exhibit_quotations import Quotation, SentenceSelection, checked_quotations, selection_schema
 
 
 class Subject(Closed):
@@ -103,6 +106,15 @@ class Driver(Subject):
                | Activity | Membership | SourcedEffect | WiderEffect)
     movement: Movement | SkipJsonSchema[QuotedMovement | ArchivedMovement] | None
 
+    def evidence_movement(self):
+        """An exact echo of the verified comparison choice supplies no parent quotation."""
+        if (isinstance(self.scope, Comparison) and isinstance(self.movement, Movement)
+                and self.movement.window == self.scope.option):
+            # The original option stays in the submitted plan. The full event must
+            # prove its own comparison without borrowing any dates from this ID.
+            return self.movement.model_copy(update={"window": None})
+        return self.movement
+
     def relation_for_copy(self):
         """Project one reader relation. Do not change the submitted declaration."""
         if self.movement is None:
@@ -143,6 +155,7 @@ class VerifiedPlan(dict):
     def __init__(self):
         super().__init__()
         self.periods: list[PeriodOption] = []
+        self.quotations: list[Quotation] = []
 
 
 class ExhibitPlan(Closed):
@@ -259,7 +272,7 @@ def validate_plan(plan, source, options, coordinates, observations, pages, *, is
                 owner = Fact(Role.SOURCE, 0, 0, "", refs, subject=driver.subject, relation=relation,
                              scope=period.label, passage_ids=tuple(driver.passages))
                 activity = driver.relation if isinstance(driver.relation, Activity) else None
-                verified[i] = resolve_movement(owner, driver.movement, coordinates, observations, pages,
+                verified[i] = resolve_movement(owner, driver.evidence_movement(), coordinates, observations, pages,
                                                 activity=activity, offset_target=plan.offset_target(i))
                 if edge := verified.component:
                     movement = verified[i]
@@ -305,13 +318,30 @@ class Text(FullWording):
     link: Link | ReferenceLink
 
 
+class QuestionText(Text):
+    body: str = Field(min_length=1, max_length=870, description=(
+        "One short, direct question testing a single issue. Prefer a modal verb, a named "
+        "subject and one concrete test, e.g. 'Can staff cover weekend demand?' with "
+        "arguments []. End there. Leave surrounding activities, change nouns, historical "
+        "trends, amounts, time spans and targets to the supporting evidence."))
+
+
+class LimitationText(Text):
+    body: str = Field(min_length=1, max_length=870, description=(
+        "One specific limitation, uncertainty or source condition. State only what this "
+        "evidence supports. The caption supplies the audit status. Omit it here. Keep "
+        "measured changes, numbers, date ranges and explanations "
+        "out of this field and its subject. For example, 'Site attendance alone cannot "
+        "establish whether each participant completed training.'"))
+
+
 class TestCopy(Closed):
-    wording: Text
+    wording: QuestionText
     arguments: list[ResourceUse | SubjectPredicate | Argument] = Field(max_length=8)
 
 
 class LimitCopy(Closed):
-    wording: Text
+    wording: LimitationText
     modifiers: list[Modifier | ScopedDurationLimit | DurationLimit | ExcludedMeasure] = Field(max_length=4)
 
 
@@ -418,8 +448,27 @@ class SubmittedPlan(Closed):
         return GeneratedExhibitPlan(judgment=self.judgment, qualification=self.qualification, drivers=drivers)
 
 
-def plan_schema(order, *, fresh=False):
+class QuotedPlan(Closed):
+    """A quotation has no author-supplied direction, comparison or causal interpretation."""
+    judgment: Question
+    qualification: Limit
+    drivers: SentenceSelection
+
+    def citations(self):
+        return dict.fromkeys(self.judgment.passages + self.qualification.passages)
+
+    def bind(self, menu):
+        if any(key not in menu for key in self.drivers.sentence_ids):
+            raise ValueError("Unknown original sentence ID")
+        plan = GeneratedExhibitPlan(judgment=self.judgment, qualification=self.qualification, drivers=[])
+        return plan, [menu[key] for key in self.drivers.sentence_ids]
+
+
+def plan_schema(order, *, fresh=False, quotations=None):
     page = SubmittedPlan if fresh else ExhibitPlan
+    if fresh and quotations:
+        quoted = create_model("VerbatimPlan", __base__=QuotedPlan, drivers=(selection_schema(quotations), ...))
+        page = quoted | SubmittedPlan
     return _schema("SelectedExhibitFacts", {ref: page for ref in order})
 
 
@@ -454,11 +503,13 @@ class Authorship(Closed):
     plan: ExhibitPlan
     wording: dict
     periods: list[PeriodOption] | None = Field(default=None, exclude_if=lambda value: value is None)
+    quotations: list[Quotation] = Field(default_factory=list, max_length=2, exclude_if=lambda value: not value)
 
     @classmethod
     def bound(cls, plan, wording, verified):
         typed = any(not isinstance(d.scope, str) for d in plan.drivers)
-        return cls(plan=plan, wording=wording, periods=verified.periods if typed else None)
+        return cls(plan=plan, wording=wording, periods=verified.periods if typed else None,
+                   quotations=verified.quotations)
 
     def _labels(self):
         drivers = self.plan.drivers
@@ -507,6 +558,8 @@ class Authorship(Closed):
 
     def verify(self, declaration, source, options, coordinates, observations, pages):
         verified = validate_plan(self.plan, source, options, coordinates, observations, pages)
+        checked_quotations(self.quotations, self.plan, source, pages)
+        verified.quotations = self.quotations
         if self.periods is not None and self.periods != verified.periods:
             raise ValueError("Stale verified period choices")
         if self.project() != declaration:
@@ -518,4 +571,4 @@ class Authorship(Closed):
         if driver.movement:
             activity = driver.relation if isinstance(driver.relation, Activity) else None
             schema = GraphCopy if isinstance(driver.movement, Movement) else CauseCopy
-            return driver.movement, schema.model_validate(self.wording[f"driver_{index+1}"]), activity
+            return driver.evidence_movement(), schema.model_validate(self.wording[f"driver_{index+1}"]), activity

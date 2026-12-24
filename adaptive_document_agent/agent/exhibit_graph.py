@@ -94,6 +94,11 @@ def _edge_context(graph, event, statements, plan, proof):
         # Never interpret a date, a negated predicate or a stated offset as affirmative support.
         prefix = keys(context)
         terms = set(keys(link.text))
+        # A bare origin or comparison marker cannot justify wording it as
+        # "due to". Keep such modifiers in their owning literal reason.
+        if keys(link.text) == ("from",):
+            raise ValueError("Keep 'from' and its qualifier in the full reason. "
+                             "A separate cause requires the complete attribution words.")
         if _NEGATION.intersection((*prefix[-2:], *terms, *keys(reason.text))):
             raise ValueError("Negated attribution in the declared graph")
         if terms & COUNTERWEIGHTS and branch.role != "offsets":

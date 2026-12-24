@@ -163,6 +163,17 @@ def direction_owners(clause, directions, aliases, metric_spans, alias_matches):
             if proof:
                 return None, (SourceDirection(a, b, fact, proof),)
     exact = _identities(fact.subject, aliases) if fact.mention.link != "aspect" else set()
+    if (fact.role == Role.DECISION and not clause.arguments and len(directions) == 1
+            and clause.text == fact.text and all(start <= a < b <= end for a, b in metric_spans)):
+        # A named row may be the subject of a complete feasibility question.
+        # Its terminal activity still needs its own literal purpose in evidence.
+        from adaptive_document_agent.services.source_condition_facts import accompanying_activity
+        visible = _identities(fact.mention.text, aliases)
+        a, b, _ = directions[0]
+        if len(visible) <= 1 and (not exact or visible == exact) and end < a:
+            event = accompanying_activity(fact, a, b)
+            if event:
+                return None, (SourceDirection(a, b, fact, event),)
     if fact.subject_reference and 0 <= start < end <= len(clause.text):
         # The noun of a short reference can itself be a shared series alias.
         # Narrow only that occurrence using the verified earlier name. Do
@@ -214,6 +225,10 @@ def direction_owners(clause, directions, aliases, metric_spans, alias_matches):
                     or any(lo <= x < y <= hi and (a, b) != (x, y) for x, y, _ in directions)):
                 continue
         proof = _source_span(fact, a + delta, b + delta) if source_role else None
+        if (source_role and inside and not quantified and not proof
+                and 0 <= start < end <= len(clause.text)):
+            from .period_change_phrase import reported_change
+            proof = reported_change(fact, a + delta, b + delta)
         if not inside and not quantified and fact.role == Role.DECISION:
             from adaptive_document_agent.services.source_condition_facts import hypothetical_event
             event = hypothetical_event(fact, clause.arguments, a + delta, b + delta)

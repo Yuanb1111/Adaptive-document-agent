@@ -6,6 +6,7 @@ import re
 
 from adaptive_document_agent.services.calendar_claims import bound_period_dates, normalized_chinese_dates
 from adaptive_document_agent.services.qualification_terms import numeric_view
+from .exhibit_latest_assurance import latest_statement
 from .exhibit_subject import decision_view
 
 
@@ -130,6 +131,11 @@ def bind_display_copy(fields, rows, comparison='', rate='', *, narrative=None):
             for limit in narrative.limits:
                 facts.append(dict(field=field, kind='duration_limit', literal=limit.predicate.text,
                                   pages=[limit.evidence[0].page], binding=limit.record()))
+        if field == 'qualification' and not comparison and text == original:
+            statement = latest_statement(fields, narrative, rows, single)
+            if statement:
+                facts.append(statement)
+                text = text[:statement['start']] + ' ' + text[statement['end']:]
         for kind, literal in captions.items():
             if not literal or (kind == 'assurance' and not all(r.get('pages') for r in rows)):
                 continue

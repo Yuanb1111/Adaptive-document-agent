@@ -301,7 +301,15 @@ def prepare_decision_edition(gateway, result, *, progress=None, required=False, 
         'a multiplier to a token. Put comparable periods in the same order as the measurements. '
         'Use compact parallel lists with one shared date and unit heading for dense numeric quotations. '
         'For four points aim under 105 English characters each, for three under 150. Keep headings short. '
+        'Write a concise international consulting briefing. Put the client question or scope in subject, '
+        'distinct from the company name already on the cover. Open with the answer the evidence supports '
+        'and what could change it. Make the sequence of titles tell the argument. Give each analytical '
+        'page one short, specific finding as its title. Use the takeaway for the decisive comparison, '
+        'assumption or qualification. The implication explains why it matters or what remains to verify. '
+        'Distinguish reported facts, management expectations and your own judgment. Do not assign '
+        'causes or propose actions beyond the evidence. Prefer plain verbs over slogans. '
         'Aim for one short title line and a concise distinct subtitle. Shorten prose before filling space. '
+        'Keep figures and reference tokens in the permitted evidence fields. '
         'Avoid generic instructions and claims without evidence.',
         packet)
     notify('Compiling evidence references, page layout and disclosure coverage')

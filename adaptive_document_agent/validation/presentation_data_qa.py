@@ -99,6 +99,7 @@ def validate_presentation_data(result: PipelineResult):
     from .presentation_topic_relations import TopicRelationValidator
     topic_relations = TopicRelationValidator(result)
     charts = {c.id: c for c in result.charts}
+    authored_context = None
     seen = {}
     for slide in result.presentation_plan.slides:
         if slide.slide_type not in {"analysis", "executive_summary"}:
@@ -143,7 +144,13 @@ def validate_presentation_data(result: PipelineResult):
             issues.append(QAItem(code="slide_topic_mismatch", severity="CRITICAL", slide_id=slide.id,
                 related_ids=sorted(block_ids), message=f"Visual block table does not match slide '{slide.title}'."))
         from .scoped_narrative_values import scoped_value_errors
-        for error in scoped_value_errors(slide, [observations[oid] for oid in obs_ids if oid in observations], result.observations):
+        if (authored_context is None and slide.slide_type == "analysis"
+                and any('The source states, “' in text for text in slide.bullets)):
+            from adaptive_document_agent.agent.retained_page_sources import bound_authored_context
+            authored_context = bound_authored_context(result, result.presentation_plan)
+        for error in scoped_value_errors(slide, [observations[oid] for oid in obs_ids if oid in observations],
+                                         result.observations, result=result, plan=result.presentation_plan,
+                                         checked_context=authored_context):
             issues.append(QAItem(code="metric_value_provenance_mismatch", severity="CRITICAL", slide_id=slide.id, message=error))
         if slide.slide_type != "analysis":
             continue

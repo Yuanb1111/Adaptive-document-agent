@@ -112,6 +112,11 @@ def project_retained_budget(result, proposal, before_counts):
     kept = [iid for iid in original if decisions[iid].include]
     if not kept:
         raise ValueError('Physical selection must retain analytical evidence.')
+    removed = set(original) - set(kept)
+    if record.get('fact_protocol') == 2:
+        owners = {d.insight_id for d in selection.decisions if d.page}
+        if set(record.get('fact_bindings', {})) != owners:
+            raise ValueError('Missing or detached retained page facts')
     candidate = result.model_copy(deep=True)
     for decision in selection.decisions:
         if decision.insight_id in decisions:
@@ -127,9 +132,16 @@ def project_retained_budget(result, proposal, before_counts):
                   requirements=candidate.profile.report_requirements.model_dump(mode='json'))
     updated = {**record, 'input_fingerprint': fingerprint(context),
                'selection': selection.model_dump(mode='json', exclude_none=True), 'physical_budget': budget}
+    # The earlier selection remains in the audit. Only the new active page
+    # index follows the model's removals. Do not reindex or drop raw evidence.
+    for key in ('fact_bindings', 'driver_periods', 'repeated_display_evidence',
+                'approved_chart_ids', 'review_source_notes'):
+        if key in record:
+            updated[key] = {iid: value for iid, value in record[key].items() if iid not in removed}
+    if removed:
+        updated['final_presentation_approval'] = False
     candidate.validation_warnings.append(ValidationIssue(code=SELECTION_CODE, stage='presentation',
         severity='info', message=json.dumps(updated, ensure_ascii=False)))
-    removed = set(original) - set(kept)
     plan = candidate.presentation_plan
     removed_slides = {s.id for s in plan.slides if s.slide_type == 'analysis' and set(s.insight_ids) & removed}
     plan.slides = [s for s in plan.slides if s.id not in removed_slides]

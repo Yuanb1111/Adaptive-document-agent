@@ -134,3 +134,22 @@ def layout_line_evidence(source: str, page_number: int, result, *, geometry_cach
 def mechanical_layout(source: str, page_number: int, result, *, geometry_cache=None) -> bool:
     return all(line['proved'] for line in layout_line_evidence(
         source, page_number, result, geometry_cache=geometry_cache))
+
+
+def terminal_page_marker(block, lines, result):
+    """Locate a printed folio only at the verified end of the original page."""
+    if result is None or ''.join(lines) != block.text:
+        return None
+    page = next((p for p in result.document.pages if p.page_number == block.page), None)
+    if (page is None or page.text[block.char_start:block.char_end] != block.text
+            or page.text[block.char_end:].strip()):
+        return None
+    marker = next((i for i in range(len(lines), 0, -1) if lines[i-1].strip()), None)
+    # A bare integer, parentheses, percentages and footnote labels can be data.
+    if not marker or not re.fullmatch(
+            r'(?:page\s+\d+|([-–—])\s*(?:\d+|[ivxlcdm]+)\s*\1)', lines[marker-1].strip(), re.I):
+        return None
+    proof = layout_line_evidence(''.join(lines[marker-1:]), block.page, result)
+    if proof and proof[0]['basis'] == 'literal_terminal_page_marker':
+        return marker, proof[0]
+    return None

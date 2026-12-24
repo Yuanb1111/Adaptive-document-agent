@@ -14,7 +14,8 @@ from .decision_layout import chart_width, columns, point_offsets
 from .chart_comparison_layout import align_comparison_axes
 from .decision_evidence import authored_copy, checked_edition
 from .decision_passages import passage_notes
-from .fourier_brand import PRIMARY, TEXT, MUTED, SURFACE, WHITE, TECH_BLUE, AMBER
+from .decision_style import latest_column, row_separator, style_body, table_edges
+from .fourier_brand import PRIMARY, TEXT, MUTED, SURFACE, WHITE, TECH_BLUE, DEEP_PURPLE
 from .presentation_export_trace import clear_trace, record_section
 from .presentation_language import primary_display_language, resolve_language
 from .text_capacity import wrap_copy
@@ -120,6 +121,7 @@ def _footer(slide, pages):
 def _base(deck, key, page):
     from .pptx_export import _base_slide, _content_zone
     slide = _base_slide(deck, page.title, page.takeaway, measured_copy=True)
+    style_body(slide)
     slide.name = 'composed_decision_' + key
     top, height = _content_zone(slide)
     return slide, top + .06, height - .06
@@ -136,7 +138,8 @@ def _charts(slide, exhibit, rows, top, bottom):
     for pos, m in enumerate(measures):
         x = .47 + (width+.32)*pos
         series = rows[m.series]
-        _put(slide, f'label-{pos}', m.label, x, top, width, heading_height, 16, bold=True)
+        _put(slide, f'label-{pos}', m.label, x, top, width, heading_height, 16,
+             bold=True, color=DEEP_PURPLE)
         _put(slide, f'unit-{pos}', _caption(series), x, y, width if narrow else width-1.64, .38,
              10 if narrow else 10.5, color=MUTED)
         _put(slide, f'change-{pos}', series.change, x if narrow else x+width-1.60,
@@ -153,6 +156,8 @@ def _charts(slide, exhibit, rows, top, bottom):
         scale, unit = _add_native_chart(slide, chart, values, rect, compact=True, source_window=True)
         shape = slide.shapes[-1]
         shape.name = 'chart:' + chart.id
+        if m.mark == 'bar':
+            latest_column(shape.chart)
         panels.append((shape.chart, values, scale, unit, rect))
     align_comparison_axes(panels)
 
@@ -199,14 +204,17 @@ def _table(slide, exhibit, rows, top, bottom, chinese):
             pt = 11 if is_unit or (header and (grouped or mixed or j>=2)) or (mixed and j==0) else body_pt
             lines = sum(len(wrap_copy(line,widths[j]-.14,pt)) for line in text.splitlines())
             heights.append(lines * pt/72 * 1.20 + padding)
-            fill = PRIMARY if header else WHITE if i % 2 else SURFACE
-            if grouped and i and j:
-                fill = WHITE if j%2 else SURFACE
-            if spec and i:
-                fill = SURFACE if row[0] in emphasized else WHITE
-            _cell_style(cell, fill=fill,
-                        color=WHITE if header else MUTED if is_unit else PRIMARY if row[0] in emphasized else TEXT,
-                        size=pt, bold=(header or j == 0 or (not is_unit and row[0] in emphasized)))
+            # In a horizontal time series the last column is the closing
+            # period or its change. In a chart companion, periods run down.
+            # A matrix has several measures and no single last comparison.
+            focus = not header and not grouped and (
+                i == len(values)-1 if mixed else j == len(row)-1)
+            subtotal = not header and row[0] in emphasized
+            fill = DEEP_PURPLE if header else SURFACE if subtotal or focus else WHITE
+            ink = WHITE if header else MUTED if is_unit else DEEP_PURPLE if subtotal or focus else TEXT
+            _cell_style(cell, fill=fill, color=ink, size=pt,
+                        bold=header or j == 0 or focus or (not is_unit and subtotal))
+            table_edges(cell, header=header, subtotal=subtotal, final_row=i == len(values)-1)
             if exhibit.layout in ('annual_and_balances','statement'):
                 # Keep both insets inside the measured row allowance above.
                 # A viewer can grow a row past the stored shape bounds otherwise.
@@ -218,8 +226,10 @@ def _table(slide, exhibit, rows, top, bottom, chinese):
     free = bottom - top - sum(needed)
     if free < -.01:
         raise ValueError(f'Insufficient space for the table on {exhibit.title!r}.')
-    for row, height in zip(table.rows, needed, strict=True):
-        row.height = Inches(height + free/len(needed))
+    header_extra = min(.14, free/len(needed))
+    body_extra = (free - len(header_rows)*header_extra) / (len(needed)-len(header_rows))
+    for i, (row, height) in enumerate(zip(table.rows, needed, strict=True)):
+        row.height = Inches(height + (header_extra if i in header_rows else body_extra))
 
 
 def _scope(key, title, pages, observations=(), charts=()):
@@ -250,7 +260,9 @@ def _exhibit(deck, result, n, exhibit, rows):
             _charts(slide, exhibit, rows, top, bottom)
         if exhibit.layout != 'charts':
             _table(slide, exhibit, rows, top, bottom, _chinese(result))
-        _put(slide, 'implication', exhibit.implication, .47, bottom+.11, 11.6, copy_h, 16)
+        row_separator(slide, bottom, bottom+.11)
+        _put(slide, 'implication', exhibit.implication, .47, bottom+.11, 11.6, copy_h, 16,
+             color=DEEP_PURPLE)
         _footer(slide, pages)
         slide.notes_slide.notes_text_frame.text = 'Sources\n' + '\n'.join(
             json.dumps(s.record(), ensure_ascii=False) for s in selected)
@@ -267,12 +279,16 @@ def _narrative(deck, result, n, page, draft, rows, links):
     with record_section(deck, _scope('decision_text_' + str(n), page.title, pages), result):
         slide, top, height = _base(deck, 'text_' + str(n), page)
         style = columns(page, height)
+        last_bottom = None
         for i, (point, (offset, space)) in enumerate(zip(page.points, point_offsets(page,height), strict=True)):
             y = top + offset
+            if last_bottom is not None:
+                row_separator(slide, last_bottom, y)
+            last_bottom = y + space
             _put(slide, f'ordinal-{i}', f'{previous+i+1:02}', .47, y,
-                 style.heading_x-.62, .52, style.ordinal, color=PRIMARY)
+                 style.heading_x-.62, .52, style.ordinal, color=PRIMARY, bold=True)
             label = _put(slide, f'heading-{i}', point.heading, style.heading_x, y+.02,
-                         style.heading_width, space-.02, style.heading_pt, bold=True)
+                         style.heading_width, space-.02, style.heading_pt, bold=True, color=DEEP_PURPLE)
             if point.exhibit:
                 links.append((label, point.exhibit))
             _put(slide, f'point-{i}', point.text, style.body_x, y+.02,
@@ -294,12 +310,15 @@ def render(deck, result):
     _add_cover(deck, result, title=layout['cover'].title, purpose=draft.subject)
     groups = [[m.label for m in x.chart_measures] for x in draft.exhibits if x.chart_measures]
     deck._ada_colors = deck_color_map([k for group in groups for k in group], groups=groups,
-        preferred={k:(PRIMARY, TECH_BLUE, AMBER)[i] for group in groups for i,k in enumerate(group)})
+        preferred={k:(PRIMARY, TECH_BLUE, DEEP_PURPLE)[i] for group in groups for i,k in enumerate(group)})
     links, targets = [], []
     for offset in range(len(draft.pages)+1):
         if offset == draft.introduction_after:
             with record_section(deck, layout['company_overview'], result):
+                start = len(deck.slides)
                 _add_company_at_a_glance(deck, result, layout['company_overview'])
+                for index in range(start, len(deck.slides)):
+                    style_body(deck.slides[index], introduction=True)
         if offset == len(draft.pages):
             break
         page = draft.pages[offset]

@@ -3,6 +3,7 @@ import json
 
 from adaptive_document_agent.models import ValidationIssue
 from adaptive_document_agent.services.llm.exceptions import LLMStructuredOutputError
+from adaptive_document_agent.services.llm.structured import StrictStructuredOutput
 from .presentation_budget_output import complete_budget_output, SELECTION_TOKEN_LIMITS
 
 
@@ -13,7 +14,8 @@ def selection_request(gateway, messages, schema, result, attempt, *, max_tokens=
         return complete_budget_output(gateway, messages, schema, output,
             audit_key='attempts', token_limits=(max_tokens, capacity_tokens or max_tokens * 2))
     except LLMStructuredOutputError as exc:
-        if getattr(getattr(gateway, 'settings', None), 'stop_on_first_error', False):
+        if (getattr(getattr(gateway, 'settings', None), 'stop_on_first_error', False)
+                or isinstance(schema, type) and issubclass(schema, StrictStructuredOutput)):
             raise
         diagnostic = dict(attempt=attempt + 1, error=str(exc),
                           validation_detail=str(exc.__cause__ or exc),

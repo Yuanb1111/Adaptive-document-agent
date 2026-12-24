@@ -47,15 +47,31 @@ def _reference(link, plan):
 
 def _covered(statement, link, graph, role):
     """Every list entry must keep its original attachment, including counterweights."""
-    branches = sorted((b for b in graph.branches if b.link == link), key=lambda b: b.reason.start)
+    branches = sorted((b for b in graph.branches if statement.start <= b.reason.start < statement.end),
+                      key=lambda b: b.reason.start)
     cursor = link.end
+    previous = None
     for branch in branches:
         gap = statement.text[cursor-statement.start:branch.reason.start-statement.start]
-        if (branch.parent or branch.role != role or branch.reason.start < cursor
-                or branch.reason.end > statement.end
-                or not re.fullmatch(r"\s*[,;]?\s*(?:and\s+)?(?:\((?:[0-9]+|[a-z]|[ivxlcdm]+)\)\s*)?", gap, re.I)):
+        if branch.reason.start < cursor or branch.reason.end > statement.end:
+            raise ValueError("Overlapping or detached reason in a continued attribution")
+        if branch.parent:
+            # A child can explain the immediately preceding signed item. It
+            # cannot bridge a list separator, switch owners or change its role.
+            if (not previous or previous.node != branch.parent or not previous.measure
+                    or previous.measure.end != cursor or branch.role != "contributes"
+                    or not cursor < branch.link.start < branch.link.end < branch.reason.start
+                    or gap.strip() != branch.link.text
+                    or not re.fullmatch(r"(?:(?:primarily|mainly|largely|principally) )?"
+                                        r"(?:arising from|resulting from|due to|because of|attributable to|"
+                                        r"driven by|caused by|explained by|owing to)",
+                                        " ".join(branch.link.text.casefold().split()))):
+                raise ValueError("A continued reason must directly explain its own component")
+        elif (branch.link != link or branch.role != role
+              or not re.fullmatch(r"\s*[,;]?\s*(?:and\s+)?(?:\((?:[0-9]+|[a-z]|[ivxlcdm]+)\)\s*)?", gap, re.I)):
             raise ValueError("Unbound text or mismatched role in a continued attribution")
         cursor = branch.reason.end
+        previous = branch
     if statement.text[cursor-statement.start:].strip() not in {"", ".", "。"}:
         raise ValueError("Unaccounted source material after a continued attribution")
 

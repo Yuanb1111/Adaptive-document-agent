@@ -618,10 +618,11 @@ def compile_retained_analysis(result):
         note_rows = []
         if record.get('chart_interpretation') and decision.page:
             from .chart_publication import bound_reader_copy
+            from .exhibit_quotations import publication_notes
             copy, reported, ids = bound_reader_copy(copy, reported, decision.page.source_context,
                                                      observations, context['source_rows'], result,
                                                      context_evidence=decision.page.context_evidence,
-                                                     notes=record.get('review_source_notes', {}).get(iid),
+                                                     notes=publication_notes(record, iid),
                                                      note_rows=note_rows)
         reason = copy if decision.page else decision.reason
         # Exact provenance only. Prefer one complete existing visual; otherwise

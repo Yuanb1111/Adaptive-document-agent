@@ -278,7 +278,8 @@ def _publish_revised_copy(result, issue, record, updated, context, selection, re
             acceptable.append([published, *concise])
             completed = complete_reporting_subjects(concise, original_drivers[iid])
             acceptable.append([published, *completed])
-            notes = record.get('review_source_notes', {}).get(iid)
+            from .exhibit_quotations import publication_notes
+            notes = publication_notes(record, iid)
             if notes:
                 from .review_source_notes import with_source_notes
                 for base in (completed, concise, published_parts):
@@ -320,7 +321,9 @@ def _publish_revised_copy(result, issue, record, updated, context, selection, re
                 reported, ids = with_source_notes(reported, ids, revised_notes, result,
                                                   page.source_context, rows, bullet_rows=note_rows,
                                                   context_evidence=page.context_evidence)
-                updated['review_source_notes'][iid] = revised_notes
+                review_count = len(record.get('review_source_notes', {}).get(iid, ()))
+                if review_count:
+                    updated['review_source_notes'][iid] = revised_notes[-review_count:]
         if not set(slide.observation_ids) <= ids:
             raise ValueError('Local copy correction removed its compiled observation scope.')
         if not slide.bullets or slide.bullets[:owned_count] not in acceptable:

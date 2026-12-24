@@ -286,10 +286,21 @@ class TableReconstructor:
     def combine_continuations(self, tables: list[ExtractedTable]) -> list[ExtractedTable]:
         if not tables:
             return []
-        ordered = sorted((self.reconstruct(table) for table in tables), key=lambda table: (table.page, table.table_id))
+        # IDs carry no reading order. Only the bottom table on one page and
+        # the top table on the next can share a page break. Keep input order
+        # on pages without a complete set of reading coordinates.
+        unpositioned = {t.page for t in tables if t.reading_bbox is None}
+        def position(t):
+            if t.page in unpositioned:
+                return t.page, 0, 0
+            return t.page, t.reading_bbox[1], t.reading_bbox[0]
+
+        ordered = sorted((self.reconstruct(table) for table in tables), key=position)
         combined: list[ExtractedTable] = []
+        previous = None
         for table in ordered:
-            if combined and self._compatible(combined[-1], table):
+            if (previous is not None and self._compatible(previous, table)
+                    and (previous is combined[-1] or self._same_scope(combined[-1], table))):
                 parent = combined[-1]
                 parent.rows.extend(table.rows)
                 parent.context_label = parent.context_label or table.context_label
@@ -299,6 +310,7 @@ class TableReconstructor:
                 parent.warnings.append(f"Combined with compatible continuation on page {table.page}.")
             else:
                 combined.append(table)
+            previous = table
         return combined
 
     @staticmethod
@@ -311,7 +323,11 @@ class TableReconstructor:
 
     @staticmethod
     def _compatible(left: ExtractedTable, right: ExtractedTable) -> bool:
-        if right.page != left.page + 1 or len(left.headers) != len(right.headers):
+        return right.page == left.page + 1 and TableReconstructor._same_scope(left, right)
+
+    @staticmethod
+    def _same_scope(left: ExtractedTable, right: ExtractedTable) -> bool:
+        if len(left.headers) != len(right.headers):
             return False
         # An unproved header cannot authorize borrowing another page's scope.
         if any(table.rows and all(row.alignment_status == 'ambiguous' for row in table.rows)
@@ -321,10 +337,15 @@ class TableReconstructor:
         left_caption,right_caption=explicit_caption_key(left),explicit_caption_key(right)
         if left_caption and right_caption and left_caption != right_caption:
             return False
-        left_periods = [period for period in left.column_periods if period]
-        right_periods = [period for period in right.column_periods if period]
-        if left_periods and right_periods and left_periods != right_periods:
+        # A new dated block cannot retroactively lend its dates to an
+        # unscoped grid. Check positions too, including gaps between dates.
+        if any(right.column_periods) and left.column_periods != right.column_periods:
             return False
+        for a, b in ((left.column_currencies, right.column_currencies),
+                     (left.column_scales, right.column_scales),
+                     (left.column_types, right.column_types)):
+            if any(x and y and x != y for x, y in zip(a, b)):
+                return False
         left_assurance = left.column_audit_statuses or ["unknown"] * len(left.headers)
         right_assurance = right.column_audit_statuses or ["unknown"] * len(right.headers)
         if left_assurance != right_assurance:

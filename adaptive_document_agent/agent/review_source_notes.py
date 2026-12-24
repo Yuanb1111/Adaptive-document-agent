@@ -25,13 +25,14 @@ class ReviewSourceNote(BaseModel):
         description='When a visible source-attributed sentence is materially misleading, copy that complete sentence exactly to replace it with this original quotation. Otherwise null.')
 
 
-def _original_sentence(page, sentence, *, table_intro=False):
+def original_sentence(page_text, sentence, *, table_intro=False):
+    """Require a whole, unique sentence. Only physical line wrapping may differ."""
     text = ' '.join(sentence.split())
     ending = r'.+[.!?:]' if table_intro else r'.+[.!?]'
     if not re.fullmatch(ending, text) or re.search(r'[.!?]\s+[A-Z]', text):
         raise ValueError('A source note needs one complete sentence.')
     starts = []
-    for paragraph in re.split(r'\n\s*\n', page.text):
+    for paragraph in re.split(r'\n\s*\n', page_text):
         paragraph = ' '.join(paragraph.split())
         starts.extend(m.start() for m in re.finditer(r'(?:^|(?<=[.!?]) )' + re.escape(text) + r'(?= |$)', paragraph))
     if len(starts) != 1:
@@ -159,7 +160,7 @@ def render_source_note(note, result, allowed_pages):
     if note.page not in allowed_pages:
         raise ValueError('A review note references a page outside this finding.')
     page = next(p for p in result.document.pages if p.page_number == note.page)
-    sentence = _original_sentence(page, note.sentence, table_intro=bool(note.cells))
+    sentence = original_sentence(page.text, note.sentence, table_intro=bool(note.cells))
     rows = _table_cells(note, page, result, sentence) if note.cells else []
     tables = {t.table_id:t for t in page.tables}
     facts = []
@@ -229,12 +230,13 @@ def direction_copy(slide, plan, result, *, checked_context=None):
     """
     from .retained_analysis import selected_record
     from .retained_page_sources import bound_authored_context
+    from .exhibit_quotations import publication_notes
 
     if (len(slide.insight_ids) != 1 or len(slide.bullets) != len(slide.bullet_observation_ids)
             or not any('The source states, “' in part for part in slide.bullets)):
         return slide.bullets
     record = selected_record(result) or {}
-    notes = record.get('review_source_notes', {}).get(slide.insight_ids[0], [])
+    notes = publication_notes(record, slide.insight_ids[0])
     if not notes:
         return slide.bullets
     context = bound_authored_context(result, plan) if checked_context is None else checked_context
@@ -299,6 +301,7 @@ def apply_review_notes(result, review):
     from adaptive_document_agent.validation.presentation_plan_validator import PresentationPlanValidator
     from .retained_analysis import SELECTION_CODE, selected_record, RetainedAnalysisSelection, selection_context, findings
     from .retained_page_sources import bound_authored_context
+    from .exhibit_quotations import publication_notes
     proposed = {v.slide_id: [n for n in [v.source_note, *(v.additional_source_notes or [])] if n]
                 for v in review.verdicts if not v.accepted and not v.assurance_changes
                 and (v.source_note or v.additional_source_notes)}
@@ -320,7 +323,8 @@ def apply_review_notes(result, review):
         if slide.id not in proposed or slide.id not in bindings or len(slide.insight_ids) != 1:
             continue
         owner, = slide.insight_ids
-        existing = list(notes.get(owner, []))
+        existing = publication_notes(record, owner)
+        authored_count = len(existing) - len(notes.get(owner, ()))
         page = pages[owner]
         insight, primary, _ = linked[owner]
         message, base, base_ids, rows = source_note_base(page, insight, primary, context, result,
@@ -333,8 +337,8 @@ def apply_review_notes(result, review):
             # disclosure only if its exact replacement also validates.
             prior = note.model_dump(exclude_none=True, exclude={'replaces'})
             proposed_notes = list(existing)
-            if note.replaces and prior in existing:
-                proposed_notes[existing.index(prior)] = data
+            if note.replaces and prior in existing[authored_count:]:
+                proposed_notes[existing.index(prior, authored_count)] = data
             else:
                 proposed_notes.append(data)
             if len(proposed_notes) > 6 or data in existing:
@@ -370,7 +374,7 @@ def apply_review_notes(result, review):
         for theme in candidate.presentation_plan.themes:
             if theme.id == slide.theme_id:
                 theme.observation_ids = sorted(set(theme.observation_ids) | ids)
-        notes[owner] = existing
+        notes[owner] = existing[authored_count:]
         added.add(slide.id)
     if not added:
         return False

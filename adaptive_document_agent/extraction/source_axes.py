@@ -136,19 +136,57 @@ _DATE_ROW = re.compile(
 )
 
 
+def _record_fields(table, labels, values):
+    """Keep the literal text fields of otherwise indistinguishable records.
+
+    Two printed rows can have the same short label. Only use a separately
+    headed, non-measure field present on every such row. No page number,
+    position or synthetic suffix can resolve a conflict. This preserves the
+    record's scope without inferring that the entities are different.
+    """
+    if table.source_layout_status != "checked" or not table.raw_header_cells:
+        return {}
+    records = {}
+    for i, row in enumerate(table.rows):
+        if labels[i] and values[i] and row.alignment_status == "resolved":
+            records.setdefault(labels[i].casefold(), []).append(i)
+    repeated = [group for group in records.values() if len(group) > 1]
+    if not repeated:
+        return {}
+    axes = {}
+    for c, name in enumerate(table.headers[1:], 1):
+        header = [_text(row[c]) for row in table.raw_header_cells if c < len(row) and _text(row[c])]
+        if (not name or name not in header or not _field(name) or table.headers.count(name) != 1
+                or any(_unit(h) or REFERENCE_HEADER.fullmatch(h) for h in header)):
+            continue
+        cells = [_text(row.cells[c]) if c < len(row.cells) else "" for row in table.rows]
+        if any(parse_number(cell) for cell in cells if cell):
+            continue
+        for group in repeated:
+            texts = [cells[i] for i in group]
+            if (len({s.casefold() for s in texts}) < 2
+                    or not all(re.search(r"[^\W\d_]", s) and not _unit(s)
+                               and not re.fullmatch(r"(?i)(?:n/?a|nil|see (above|below)|ditto)\.?", s)
+                               for s in texts)):
+                continue
+            for i in group:
+                axes.setdefault(i, {})[name] = cells[i]
+    return axes
+
+
 def row_axes(table):
     """Track printed boundaries of movement schedules and repeated breakdowns."""
     labels = [_text(r.cells[0]) if r.cells else "" for r in table.rows]
     values = [any(parse_number(cell) for cell in r.cells[1:]) for r in table.rows]
     anchors = [i for i, name in enumerate(labels) if _DATE_ROW.match(name)]
-    axes = {}
+    axes = _record_fields(table, labels, values)
     if len(anchors) >= 2 and not any(table.column_periods):
         for start, end in zip(anchors, anchors[1:]):
             if labels[start] == labels[end] or table.rows[start].page != table.rows[end].page:
                 continue
             for i in range(start+1, end):
                 if values[i]:
-                    axes[i] = {"opening_row":labels[start], "closing_row":labels[end]}
+                    axes.setdefault(i, {}).update(opening_row=labels[start], closing_row=labels[end])
     # A repeated "… to/by/of" heading qualifies the immediately preceding
     # measurement. A stand-alone heading cannot borrow arbitrary prior prose.
     parents = [i for i, name in enumerate(labels) if i and not values[i] and values[i-1]

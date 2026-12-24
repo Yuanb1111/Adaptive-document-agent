@@ -69,8 +69,16 @@ def _number(value):
 
 
 def scoped_value_errors(slide: PresentationSlide, observations: list[Observation],
-                        label_catalog: list[Observation] | None = None) -> list[str]:
-    components = [slide.title, slide.message, *slide.bullets]
+                        label_catalog: list[Observation] | None = None, *,
+                        result=None, plan=None, checked_context=None) -> list[str]:
+    bullets = slide.bullets
+    if slide.slide_type == "analysis" and result is not None and plan is not None:
+        # A disclosure can have its own subject, units and dates. Use the same
+        # reconstruction as direction validation. A quote marker alone or an
+        # altered bullet never removes an endpoint from the analyst's claims.
+        from adaptive_document_agent.agent.review_source_notes import direction_copy
+        bullets = direction_copy(slide, plan, result, checked_context=checked_context)
+    components = [slide.title, slide.message, *bullets]
     if not any(_AMOUNT.search(component) for component in components):
         return []  # This validator only checks explicit from/to endpoints.
     by_label: dict[str, list[Observation]] = {}

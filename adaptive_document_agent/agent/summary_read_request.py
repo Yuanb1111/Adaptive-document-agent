@@ -20,16 +20,17 @@ def reading_failure_kind(error, audit):
     return 'format' if any(r.get('status') in {'failed', 'disabled'} for r in repairs(audit)) else 'evidence'
 
 
-def reading_request(gateway, messages, schema, blocks, cancelled, record):
+def reading_request(gateway, messages, schema, blocks, cancelled, record, *, whole_batch=False, result=None):
     scoped = uses_scopes(gateway)
     if scoped:
-        schema = schema_for(gateway)
+        schema = schema_for(gateway, blocks if whole_batch else None)
     response = _request(gateway, messages, schema, blocks, cancelled, record)
     if not scoped:
         return response
     record['submitted'] = response.model_dump(mode='json')
     try:
-        return compile_ranges(response, blocks)
+        return compile_ranges(response, blocks, whole_batch_audit=record if whole_batch else None,
+                              result=result if whole_batch else None)
     except ValueError as exc:
         record['errors'] = [str(exc)]
         if getattr(getattr(gateway, 'settings', None), 'stop_on_first_error', False):

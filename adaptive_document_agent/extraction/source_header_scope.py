@@ -122,11 +122,12 @@ def source_header_issues(document):
 
 def explicit_caption_key(table):
     """A conflicting literal caption prevents treating a new table as continuation."""
+    from .record_table_headers import reporting_period_row
     if table.table_title:
         title=re.sub(r"(?i)\b(?:continued|cont[.]?)\b|\(continued\)", "", table.table_title)
         return " ".join(re.findall(r"[^\W_]+",title,re.UNICODE)).casefold()
     for text in table.raw_header_lines:
-        if not text:
+        if not text or reporting_period_row([text]):
             continue
         text = re.sub(r"(?i)\b(?:continued|cont[.]?)\b|\(continued\)", "", text)
         words = re.findall(r"[^\W\d_]+", text, re.UNICODE)

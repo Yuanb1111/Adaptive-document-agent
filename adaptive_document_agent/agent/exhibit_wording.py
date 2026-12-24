@@ -198,7 +198,14 @@ def _bind(subject: str, original: str, body: str, start: int, mention: str, link
 def bind_decision(fact, test):
     """Resolve the two operands through the authored predicate, never by first occurrence."""
     wording = test.wording
-    if not isinstance(wording, FullWording) or len(hits := wording.positions()) != 2:
+    if not isinstance(wording, FullWording):
+        return bind_wording(fact, wording)
+    hits = wording.positions()
+    if not hits:
+        from .exhibit_question_spans import compound_name
+        if visible := compound_name(test, fact):
+            return bind_wording(fact, wording.model_copy(update={"mention": visible}))
+    if len(hits) != 2:
         return bind_wording(fact, wording)
     from adaptive_document_agent.services.claim_facts import WordingSpan
     from adaptive_document_agent.services.decision_comparisons import bind_comparison

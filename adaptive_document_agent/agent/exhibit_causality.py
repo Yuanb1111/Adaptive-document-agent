@@ -24,7 +24,10 @@ class _Claim(StrictStructuredOutput):
     direction: Literal["increase", "decrease"]
     passage: str
     anchor: str = Field(min_length=1, max_length=180, description="Distinctive words of the reason in evidence.")
-    window: str | None
+    window: str | None = Field(description=(
+        "Normally null, including dated comparisons. Only for a component delta lacking its own "
+        "dates, quote the complete earlier parent comparison verbatim. Never put a scope ID here."
+    ))
 
 
 class QuotedMovement(_Claim):
@@ -37,7 +40,9 @@ class BranchDeclaration(StrictStructuredOutput):
     node: int = Field(ge=1)
     parent: int = Field(ge=0)
     role: Literal["contributes", "offsets"]
-    link: str = Field(min_length=1, max_length=240)
+    link: str = Field(min_length=1, max_length=240, description=(
+        "Exact attribution words. Never use 'from' alone. Keep a source or starting point "
+        "inside its owner's full reason. Quote explicit connectors in full."))
     reason: str = Field(min_length=1, max_length=580)
     direction: Literal["increase", "decrease"] | None
     measure: str | None

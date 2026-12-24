@@ -2,6 +2,7 @@
 from concurrent.futures import CancelledError
 from adaptive_document_agent.services.llm import LLMGateway
 from adaptive_document_agent.services.llm.output_budget import CompletionBudget
+from adaptive_document_agent.services.llm.structured import StrictStructuredOutput
 
 from adaptive_document_agent.services.llm.exceptions import (
     LLMStructuredOutputError, LLMTransportError, PrivacyViolationError,
@@ -28,11 +29,13 @@ def complete_budget_output(gateway, messages, schema, record, *, audit_key, toke
         allocation = None
         try:
             cancellation = {'cancelled': cancelled} if cancelled is not None else {}
-            if isinstance(gateway, LLMGateway) and gateway.settings.stop_on_first_error:
-                # The strict path can never spend a second allowance. Plan a
-                # single call within the original aggregate workflow envelope.
-                allocation = CompletionBudget(inline_schema=True, total_floor=limit,
-                                              total_ceiling=sum(token_limits))
+            single = isinstance(gateway, LLMGateway) and gateway.settings.stop_on_first_error
+            native = isinstance(schema, type) and issubclass(schema, StrictStructuredOutput)
+            if single or native:
+                # Charge the schema once. Only a single-attempt request may
+                # use the aggregate allowance reserved for length recovery.
+                allocation = CompletionBudget(inline_schema=not native, total_floor=limit,
+                                              total_ceiling=sum(token_limits) if single else limit)
                 options = dict(budget=allocation)
             else:
                 options = dict(max_tokens=limit)

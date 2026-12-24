@@ -58,6 +58,7 @@ def _legacy_group(owner, arguments):
 
 def decision_arguments(test, owner, proofs):
     """The author chooses the relation. Python checks spans, field scope and citations."""
+    from .exhibit_question_spans import direct_predicate
     group = _legacy_group(owner, test.arguments)
     facts = []
     for i, arg in enumerate(test.arguments):
@@ -67,11 +68,12 @@ def decision_arguments(test, owner, proofs):
             from .exhibit_purposes import bind_resource_use
             facts.append(bind_resource_use(owner, arg, proofs[arg.passage]))
             continue
-        linked = i in group or getattr(arg, "owner", None) == "judgment"
+        explicit = getattr(arg, "owner", None) == "judgment"
+        linked = i in group or explicit or direct_predicate(owner, arg)
         if i in group:
             context, start, end = group[i]
         else:
-            fragment = arg.predicate if linked else arg.phrase
+            fragment = arg.predicate if explicit else arg.phrase
             context, start, end = local_term(owner.text, fragment, arg.term, linked=linked)
         fact = Fact(Role.OBJECTIVE, start, end, owner.text[start:end], (proofs[arg.passage],),
                     subject=owner.subject if linked else context.text, relation=arg.role,

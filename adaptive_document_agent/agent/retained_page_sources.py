@@ -484,6 +484,8 @@ def bound_authored_slides(result, slides, *, caption_mismatches=None):
         bound[decision.insight_id] = [original]
         if record.get('chart_interpretation'):
             from .chart_publication import bound_reader_copy, reader_balance, reader_copy, reader_periods
+            from .exhibit_quotations import publication_notes
+            notes = publication_notes(record, decision.insight_id)
             title, message, ids, paragraphs = original
             rows = [o for o in result.observations if o.id in ids]
             from .chart_comparison_copy import display_driver_scopes, published_driver_scopes
@@ -498,7 +500,7 @@ def bound_authored_slides(result, slides, *, caption_mismatches=None):
             published, published_parts, published_ids = bound_reader_copy(
                 message, paragraphs, decision.page.source_context, rows, context['source_rows'], result,
                 context_evidence=decision.page.context_evidence,
-                notes=record.get('review_source_notes', {}).get(decision.insight_id), previous_paragraphs=prior_parts)
+                notes=notes, previous_paragraphs=prior_parts)
             bound[decision.insight_id].append((title, published, published_ids, published_parts))
             bound[decision.insight_id].append((title, published, ids, published_parts))
             if published != current and 'became ' in message and ' negative from ' in message:
@@ -530,7 +532,7 @@ def bound_authored_slides(result, slides, *, caption_mismatches=None):
                                       rows, context['source_rows'], legacy_order=True)
             if previous != visible:
                 bound[decision.insight_id].append((title, previous, ids, parts))
-            if record.get('review_source_notes', {}).get(decision.insight_id):
+            if notes:
                 bound[decision.insight_id] = [(title, published, published_ids, published_parts)]
             # Earlier checkpoints printed a repeated annual heading. Match
             # only the exact same rendered disclosures and underlying rows.
@@ -987,6 +989,7 @@ def source_row_assurance(result, row_refs):
 def planned_source_citations(selection, context, result):
     """Expose the compiler's actual page references, never model-proposed citations."""
     from .cited_table_coordinates import context_calendar_dates
+    from .exhibit_quotations import publication_notes
     from adaptive_document_agent.services.source_day_count import literal_day_count_conventions
     from adaptive_document_agent.services.source_citations import evidence_pages, source_footer
     observations = {o.id: o for o in result.observations}
@@ -1034,7 +1037,8 @@ def planned_source_citations(selection, context, result):
                 citation['corroborated_reported_rates'] = proofs
                 cited_cells = {p['reported_observation_id'] for p in proofs if 'reported_observation_id' in p}
                 citation['observation_ids'] = sorted(ids | cited_cells)
-        notes = context.get('selection_record', {}).get('review_source_notes', {}).get(decision.insight_id)
+        record = context.get('selection_record', {})
+        notes = publication_notes(record, decision.insight_id)
         if notes and decision.page:
             from .review_source_notes import source_note_base, with_source_notes
             # Replacements must match the same complete sentence as at publication.
@@ -1045,7 +1049,12 @@ def planned_source_citations(selection, context, result):
             _, linked = with_source_notes(parts, base_ids, notes, result,
                                          decision.page.source_context, rows, note_texts=text,
                                          context_evidence=decision.page.context_evidence)
-            citation.update(reviewed_source_notes=text, observation_ids=sorted(linked))
+            reviewed = len(record.get('review_source_notes', {}).get(decision.insight_id, ()))
+            if len(text) > reviewed:
+                citation['authored_source_quotations'] = text[:len(text)-reviewed]
+            if reviewed:
+                citation['reviewed_source_notes'] = text[-reviewed:]
+            citation['observation_ids'] = sorted(linked)
         marked_tables = {o.effective_table_id for o in bound
                          if o.effective_table_id and o.audited_status in {'audited', 'unaudited'}}
         if marked_tables:

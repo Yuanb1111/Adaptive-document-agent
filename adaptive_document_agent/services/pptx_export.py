@@ -269,6 +269,7 @@ def _compose_presentation(result, template_path=None, *, artwork=None, source_pd
             PresentationPlanValidator().validate(result.presentation_plan, result)
         if result.decision_edition:
             from .decision_render import render
+            presentation._ada_consulting = resolved_path.resolve() == BUNDLED_TEMPLATE_PATH.resolve()
             render(presentation, result)
         else:
             _build_planned_presentation(presentation, result)
@@ -1389,6 +1390,12 @@ def _add_cover(
     from .localized_summary_copy import localized_label
     clean_title = localized_label(result, clean_title)
     clean_purpose = localized_label(result, clean_purpose)
+    if ' '.join(clean_title.split()).casefold() == ' '.join(clean_purpose.split()).casefold():
+        # Keep the original subject in notes. Older drafts sometimes repeat
+        # the identity verbatim instead of giving the context for the report.
+        clean_purpose = ''
+        note_data['displayed_subtitle'] = clean_purpose
+        notes = json.dumps(note_data, ensure_ascii=False, indent=2)
     if getattr(presentation, "_ada_artwork", None):
         from .presentation_artwork import add_picture_cover
         slide = add_picture_cover(presentation, clean_title, clean_purpose, presentation._ada_artwork)
@@ -1450,6 +1457,8 @@ def _add_cover(
         spTree = slide.shapes._spTree
         spTree.remove(ph16._element)
         spTree.insert(spTree.index(ph15._element), ph16._element)
+        if not clean_purpose:
+            spTree.remove(ph15._element)
 
 
 def _add_evidence_overview(presentation: Any, result: PipelineResult) -> None:
@@ -2614,6 +2623,7 @@ def _base_slide(presentation: Any, title: str, subtitle: str = "", *, background
         slide = presentation.slides.add_slide(presentation.slide_layouts[0])
 
     slide._ada_colors = getattr(presentation, "_ada_colors", {})
+    slide._ada_consulting = getattr(presentation, "_ada_consulting", False)
 
     _style_content_header(slide, clean_title, clean_subtitle)
     return slide

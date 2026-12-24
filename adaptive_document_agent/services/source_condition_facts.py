@@ -12,6 +12,8 @@ _STOP = frozenset("and or but when once as while which that who is are was were 
 _COMPARISON = frozenset("change changes increase decrease decline growth reduction fall rise "
                         "improvement expansion extension delay difference".split())
 _RESTRICT = frozenset("not never only unless except immediately shortly just approximately up".split())
+_EVENT_BLOCKERS = (_STOP | _RESTRICT | _COMPARISON | _TIME
+                   | {"no", "actual", "recorded", "reported", "historical", "prior", "last", "past"})
 _DASHES = {"-", "‐", "‑"}
 
 
@@ -21,6 +23,55 @@ class Condition:
     count: str
     unit: str
     subject: tuple[str, ...]
+
+
+def accompanying_activity(owner: Fact, start: int, end: int) -> Reference | None:
+    """Prove a terminal activity in a direct, qualitative feasibility question.
+
+    The question supplies a complete subject and predicate before the adjunct.
+    Require its distinct, full event name as a purpose in the question's own
+    source. Do not infer any historical change, date or causal connection.
+    """
+    mention = owner.mention
+    if (owner.role != Role.DECISION or not mention or mention.link not in {"name", "paraphrase"}
+            or owner.relation not in {"feasibility_test", "risk_test", "decision_criterion"}
+            or owner.subject_reference or owner.comparison
+            or owner.text[:mention.start].strip().casefold() not in {"can", "could", "would", "will"}
+            or owner.text[end:] not in {"?", "？"}
+            or any(c.isdigit() for c in cardinal_claim_text(owner.text))):
+        return None
+    tail = tokens(owner.text[mention.end:end])
+    if not 5 <= len(tail) <= 9 or tail[-1].start + mention.end != start:
+        return None
+    verb, quality, link, *activity = [t.value for t in tail]
+    if (verb not in {"be", "remain", "stay"}
+            or quality not in {"adequate", "available", "affordable", "feasible", "manageable",
+                               "reliable", "sufficient", "sustainable", "viable"}
+            or link not in {"alongside", "amid", "during", "throughout"}
+            or activity[-1] not in _COMPARISON
+            or any(not word.isalpha() or word in _EVENT_BLOCKERS for word in activity[:-1])):
+        return None
+    subject = [t.value for t in tokens(mention.text)]
+    if subject and any(activity[i:i+len(subject)] == subject for i in range(len(activity))):
+        return None
+    found = None
+    for source in owner.evidence:
+        if not isinstance(source, Reference):
+            continue
+        words = [t for t in tokens(source.text) if t.value != "\n"]
+        for i in range(len(words) - len(activity) + 1):
+            j = i + len(activity)
+            if [t.value for t in words[i:j]] != activity:
+                continue
+            if (found or i == 0 or words[i-1].value != "for"
+                    or any(t.value in {"no", "not", "never", "except", "without"}
+                           for t in words[max(0, i-5):i-1])
+                    or (j < len(words) and words[j].value not in {".", ",", ";", "in", "at", "across"})):
+                return None
+            a, b = words[i-1].start, words[j-1].end
+            found = Reference(source.page, source.start + a, source.start + b,
+                              source.text[a:b], source.quote_index)
+    return found
 
 
 def hypothetical_event(owner, arguments, start, end):

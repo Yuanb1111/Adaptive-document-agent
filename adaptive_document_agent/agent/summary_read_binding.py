@@ -2,7 +2,9 @@
 from collections import Counter
 
 from adaptive_document_agent.models.summary import SummaryFact, SummaryPart
-from adaptive_document_agent.services.summary_reference import reader_identified_reference, standalone_reference
+from adaptive_document_agent.services.summary_reference import (
+    editorial_reference, reader_identified_reference, standalone_reference,
+)
 from adaptive_document_agent.services.summary_ranges import locate_range
 from adaptive_document_agent.services.summary_validation import fact_errors
 from adaptive_document_agent.services.summary_value_binding import compile_values
@@ -10,6 +12,7 @@ from adaptive_document_agent.utils.ids import stable_id
 from .summary_literal_evidence import (
     literal_facts, preserve_terminal_page_marker, quarantine_annotation, terminal_layout_endpoint,
 )
+from .summary_time_annotations import calendar_annotations
 
 
 def bind_reading(response, blocks, result, record, *, literal_fallback=False, repair_owned_ranges=False,
@@ -36,8 +39,12 @@ def bind_reading(response, blocks, result, record, *, literal_fallback=False, re
         bridge = part.role == 'transition'
         pointer = (owned and not part.facts and reader_identified_reference(part)
                    and standalone_reference(source))
-        if bridge or pointer:
-            role = 'content' if bridge else 'reference'
+        # A citation inside prose can accompany a warning. Keep the entire
+        # passage in editorial scope, including words outside the citation.
+        detailed = (owned and part.role == 'reference' and not pointer and not part.facts
+                    and 'facts' in part.model_fields_set and editorial_reference(source))
+        if bridge or pointer or detailed:
+            role = 'reference' if pointer else 'content'
             record.setdefault('source_roles', []).append(dict(
                 block_id=block.id, page=block.page, start_line=part.start_line, end_line=part.end_line,
                 original_role=part.role, role=role))
@@ -87,6 +94,14 @@ def bind_reading(response, blocks, result, record, *, literal_fallback=False, re
                 bound = SummaryFact(label=fact.label, text=fact.text,
                     source_quote=quote,
                     source_pages=[block.page])
+                if part.role == 'content' and (tags := calendar_annotations(fact, quote)):
+                    record.setdefault('calendar_annotations', []).append(dict(
+                        block_id=block.id, page=block.page, start_line=fact.quote_start_line,
+                        end_line=fact.quote_end_line, quote=quote, annotations=tags))
+                    # Calendar tags do not constitute measurements. Only the
+                    # precise source is available for a fresh editorial claim.
+                    facts.append(bound.model_copy(update=dict(text=quote, evidence_only=True)))
+                    continue
                 failures = []
                 if fact.evidence is not None or fact.value_links or fact.text != quote:
                     try:
@@ -150,7 +165,74 @@ def line_coverage(parts, blocks):
     return details
 
 
-def reconcile_layout(parts, blocks, record, *, targeted=False):
+def _adjacent_pointers(parts, block, lines, counts, changes):
+    """A blank reference can own one unassigned, literal neighbouring pointer.
+
+    The model must already have chosen the navigation role. Require one
+    unique match in both directions, with no other missing line on its far
+    side. Keep the original blank as part of the verified source range.
+    """
+    choices = {}
+    for i, part in enumerate(parts):
+        a, b = part.start_line, part.end_line
+        if (part.block_id != block.id or part.source_page != block.page
+                or part.role != 'reference' or part.facts or not 1 <= a <= b <= len(lines)
+                or part.source_text.strip() or part.source_text != ''.join(lines[a-1:b])
+                or any(counts[n] != 1 for n in range(a, b+1))):
+            continue
+        choices[i] = [n for n, far in ((a-1, a-2), (b+1, b+2))
+                      if 1 <= n <= len(lines) and not counts[n]
+                      and (not 1 <= far <= len(lines) or counts[far] == 1)
+                      and standalone_reference(lines[n-1])]
+    owners = Counter(n for options in choices.values() for n in options)
+    for i, options in choices.items():
+        if len(options) != 1 or owners[options[0]] != 1:
+            continue
+        n, = options
+        part = parts[i]
+        start, end = min(part.start_line, n), max(part.end_line, n)
+        parts[i] = part.model_copy(update=dict(
+            id=stable_id('summary_part', block.id, start, end), start_line=start, end_line=end,
+            source_text=''.join(lines[start-1:end])))
+        counts[n] += 1
+        changes.append(dict(action='include_adjacent_pointer', block_id=block.id,
+                            part_id=part.id, original_lines=[part.start_line, part.end_line],
+                            start_line=start, end_line=end))
+
+
+def _separate_reference_footer(parts, block, lines, counts, changes, result):
+    """Separate a literal page marker from an otherwise complete model-assigned pointer."""
+    from adaptive_document_agent.services.summary_layout_evidence import terminal_page_marker
+
+    for i, part in enumerate(parts):
+        start, end = part.start_line, part.end_line
+        if (part.role != 'reference' or part.facts or part.bound_fact_indices or part.block_id != block.id
+                or part.source_page != block.page or not 1 <= start < end == len(lines)
+                or part.source_text != ''.join(lines[start-1:])
+                or any(counts[n] != 1 for n in range(start, end+1))):
+            continue
+        match = terminal_page_marker(block, lines, result)
+        if not match or match[0] <= start:
+            continue
+        marker, proof = match
+        pointer = ''.join(lines[start-1:marker-1])
+        footer = ''.join(lines[marker-1:])
+        if not standalone_reference(pointer):
+            continue
+        reference = part.model_copy(update=dict(end_line=marker-1, source_text=pointer,
+            id=stable_id('summary_part', block.id, start, marker-1)))
+        layout = SummaryPart(id=stable_id('summary_part', block.id, marker, end),
+            block_id=block.id, start_line=marker, end_line=end, source_page=block.page,
+            source_text=footer, title='Page marker', role='layout', facts=[],
+            reading_note='The last visible line is a printed page marker.')
+        parts[i:i+1] = [reference, layout]
+        changes.append(dict(action='separate_reference_footer', block_id=block.id, page=block.page,
+            part_id=part.id, start_line=start, end_line=end, marker_line=marker,
+            reference_id=reference.id, layout_id=layout.id, proof=proof))
+        return
+
+
+def reconcile_layout(parts, blocks, record, *, targeted=False, result=None):
     """Keep substantive spans intact; account for whitespace and redundant layout.
 
     Nonblank missing lines are never inferred to be headings or page numbers.
@@ -163,6 +245,10 @@ def reconcile_layout(parts, blocks, record, *, targeted=False):
     for block in blocks:
         lines = block.text.splitlines(keepends=True)
         counts = _counts(parts, block.id, len(lines))
+        if not targeted:
+            if result is not None:
+                _separate_reference_footer(parts, block, lines, counts, changes, result)
+            _adjacent_pointers(parts, block, lines, counts, changes)
         substantive = {i for p in parts if p.block_id == block.id and p.role != 'layout'
                        and 1 <= p.start_line <= p.end_line <= len(lines)
                        for i in range(p.start_line, p.end_line+1)}

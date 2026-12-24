@@ -394,7 +394,9 @@ def bind_statements(declaration, source):
     single_test = not (any(c.isdigit() for c in cardinal_claim_text(test.text))
                        or any(c in test.text.rstrip().rstrip(".?!。？！") for c in ".;!?。；！？\n"))
     if test.arguments and not single_test:
-        raise ValueError("Decision arguments require one unquantified test without dates")
+        from .exhibit_question_spans import repeated_window
+        if not repeated_window(test, fields[0], proofs):
+            raise ValueError("Decision arguments require one unquantified test without dates")
     arguments = decision_arguments(test, fields[0], proofs)
     from adaptive_document_agent.services.decision_comparisons import check_counterpart, validate_comparison
     validate_comparison(fields[0], arguments)
@@ -468,6 +470,10 @@ def _verify_drivers(declaration, source, saved, page, options, display, statemen
                     for a, b in zip(periods[k], group, strict=True)) for k, group in coordinates.items())):
             raise ValueError("Stale retained operating row evidence")
     verified = authorship.verify(declaration, source, options, coordinates, observations, pages) if authorship else None
+    if verified is not None and any(
+            not any(proof.page == q.page and q.text in proof.text for proof in page.all_context_evidence)
+            for q in verified.quotations):
+        raise ValueError("Missing retained exhibit quotation")
     earlier = []
     for statement, record, published in zip(declaration.drivers, stored, visible, strict=True):
         row = SourceDriver(**statement.driver_fields())

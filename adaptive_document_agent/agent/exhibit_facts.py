@@ -145,6 +145,8 @@ def compile_exhibit(item, source, options, endpoints, *, observations=None, page
     declaration = item.declaration
     authorship = getattr(item, "authorship", None)
     verified = authorship.verify(declaration, source, options, coordinates, observations, pages) if authorship else None
+    if verified is not None and verified.quotations:
+        proofs = tuple(source.citations([*item.passages, *(q.passage for q in verified.quotations)]))
     if declaration:
         expected = declaration.copy_fields()
         if (any(getattr(item, k) != expected[k] for k in ("judgment", "qualification", "passages"))

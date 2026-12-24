@@ -32,6 +32,23 @@ if TYPE_CHECKING:
 _BANNED_PLACEHOLDERS = re.compile(
     r"(?i:\b(?:unknown|nan|undefined)\b)|" + NULL_VALUE_PLACEHOLDER.pattern
 )
+_UNCERTAINTY_PREDICATE = re.compile(
+    r"(?i)\w[ \t]+(?:is|are|was|were|remain|remains|remained|be)[ \t]+"
+    r"(?:(?:still|currently|largely|as yet)[ \t]+)?$"
+)
+
+
+def _without_placeholders(text: str) -> str:
+    """Keep a grammatical statement of uncertainty verbatim, including in a quote."""
+    def replace(match):
+        if (match[0].casefold() == "unknown"
+                and _UNCERTAINTY_PREDICATE.search(text, 0, match.start())
+                and re.match(r"(?i)\s*(?:$|[.,;:!?]|(?:whether|until|to|for|at|and|but)\b)",
+                             text[match.end():])):
+            return match[0]
+        return ""
+    return _BANNED_PLACEHOLDERS.sub(replace, text)
+
 
 _FLOAT_ARTIFACT_PATTERN = re.compile(
     r"\b\d+\.\d{5,}\b"
@@ -116,9 +133,9 @@ class CrossSlideValidator:
         issues: list[QAItem] = []
         for slide in self.plan.slides:
             # Check title
-            if slide.title and _BANNED_PLACEHOLDERS.search(slide.title):
+            if slide.title and (clean := _without_placeholders(slide.title)) != slide.title:
                 if auto_repair:
-                    slide.title = _BANNED_PLACEHOLDERS.sub("", slide.title).strip(" :;,-")
+                    slide.title = clean.strip(" :;,-")
                     issues.append(_qa_item(
                         code="banned_placeholder_repaired",
                         severity="INFO",
@@ -134,9 +151,9 @@ class CrossSlideValidator:
                     ))
 
             # Check message
-            if slide.message and _BANNED_PLACEHOLDERS.search(slide.message):
+            if slide.message and (clean := _without_placeholders(slide.message)) != slide.message:
                 if auto_repair:
-                    slide.message = _BANNED_PLACEHOLDERS.sub("", slide.message).strip(" :;,-")
+                    slide.message = clean.strip(" :;,-")
                     issues.append(_qa_item(
                         code="banned_placeholder_repaired",
                         severity="INFO",
@@ -155,9 +172,9 @@ class CrossSlideValidator:
             cleaned_bullets: list[str] = []
             kept_indexes = []
             for index, b in enumerate(slide.bullets):
-                if _BANNED_PLACEHOLDERS.search(b):
+                if (clean := _without_placeholders(b)) != b:
                     if auto_repair:
-                        cb = _BANNED_PLACEHOLDERS.sub("", b).strip(" :;,-")
+                        cb = clean.strip(" :;,-")
                         issues.append(_qa_item(
                             code="banned_placeholder_repaired",
                             severity="INFO",

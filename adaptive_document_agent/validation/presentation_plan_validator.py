@@ -470,7 +470,8 @@ class PresentationPlanValidator:
                 if unsupported_numbers:
                     errors.append(f"slide {slide.id} contains unsupported numeric claims: {sorted(unsupported_numbers)}")
                 from .scoped_narrative_values import scoped_value_errors
-                errors.extend(scoped_value_errors(slide, selected_observations, result.observations))
+                errors.extend(scoped_value_errors(slide, selected_observations, result.observations,
+                                                  result=result, plan=plan, checked_context=authored_context))
                 from .claim_validator import ClaimValidator
                 from .presentation_direction_evidence import validate_displayed_claims
                 errors.extend(issue.message for issue in validate_displayed_claims(

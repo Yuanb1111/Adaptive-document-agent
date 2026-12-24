@@ -87,6 +87,94 @@ def _column(word,anchors):
         (anchors[i][1] if anchors[i][2]=='right' else anchors[i][0])))
 
 
+def _within_columns(line, columns):
+    """Use only complete words inside one strip. Never split a crossing word."""
+    indices = []
+    for word in line.words:
+        hits = [i for i, (start, end) in enumerate(columns)
+                if start - 1 <= word.left and word.right <= end + 1]
+        if len(hits) != 1:
+            return None
+        indices.append(hits[0])
+    return indices
+
+
+def _column_bands(lines, guides):
+    """Require one row of aligned, individually underlined headings."""
+    bands = []
+    for a, y, b in sorted(guides, key=lambda line: line[1]):
+        if not bands or y - bands[-1][0] > 1:
+            bands.append((y, set()))
+        bands[-1][1].add((a, b))
+    for y, segments in bands:
+        columns = tuple(sorted(segments))
+        if len(columns) < 2 or any(a - b <= 2 for (_, b), (a, _) in zip(columns, columns[1:])):
+            continue
+        if any(-1 <= y - line.bottom <= max(4, line.size)
+               and set(_within_columns(line, columns) or ()) == set(range(len(columns)))
+               for line in lines):
+            yield y, columns
+
+
+def _band_boundaries(lines, rules, guides, height):
+    """A wide column underline is not a separate table border.
+
+    Inside a page frame, prose can also precede a new grid. Start a
+    separate band only at a complete reporting-date heading followed
+    directly by the ruled fields and a corroborating numeric body.
+    """
+    from .record_table_headers import reporting_period_row
+    boundaries = set(rules)
+    for y, columns in _column_bands(lines, guides):
+        if len(columns) < 3:
+            continue
+        left, right = columns[0][0], columns[-1][1]
+        prior = [r for r in rules if r[1] < y - 1]
+        if not prior or abs(prior[-1][0] - left) > 2 or abs(prior[-1][2] - right) > 2:
+            continue
+        top = prior[-1][1]
+        bottom = next((v for _, v, _ in rules if v > y + 1), height - 42)
+        block = [l for l in lines if top < l.top and l.bottom <= bottom + .5]
+        body = [l for l in block if l.top > y]
+        anchors = _anchors(body, left)
+        if (not body or not anchors
+                or _ruled_columns([l for l in block if l.top < y], body[0].top,
+                                   anchors, guides, left, right) != columns):
+            continue
+        for a, b in columns:
+            boundaries.discard((round(a, 2), round(y, 2), round(b, 2)))
+        dates = [l for l in block if l.bottom < y and reporting_period_row([l.text])]
+        if not dates or not any(_prose(l, left) and l.bottom < dates[-1].top for l in block):
+            continue
+        date = dates[-1]
+        tiers = [l for l in block if date.bottom < l.top < y]
+        if tiers and all(_within_columns(l, columns) and not value_words(l, left) for l in tiers):
+            boundaries.add((left, date.top, right))
+    return sorted(boundaries, key=lambda r: r[1])
+
+
+def _ruled_columns(header, body_top, anchors, guides, left, right):
+    """Prove a full set of column underlines in reading coordinates.
+
+    Numbers embedded in a wide text cell can act like a third numeric
+    anchor. The nearest anchor then misplaces shorter words. Require a
+    distinct printed heading in every strip, including the row-label strip,
+    and agreement with all body anchors before using physical boundaries.
+    """
+    if not header or not guides:
+        return ()
+    candidates = set()
+    for y, columns in _column_bands(header, guides):
+        if (not header[0].top < y < body_top or len(columns) != len(anchors) + 1
+                or abs(columns[0][0] - left) > 2 or abs(columns[-1][1] - right) > 2):
+            continue
+        if not all(a <= (x + z) / 2 <= b
+                   for (a, b), (x, z, _) in zip(columns[1:], anchors, strict=True)):
+            continue
+        candidates.add(columns)
+    return next(iter(candidates)) if len(candidates) == 1 else ()
+
+
 def _row_label(line,values,left):
     return (any(w.right<values[0].left-8 for w in line.words)
             and line.words[0].left<left+max(20,(values[0].left-left)*.5))
@@ -235,6 +323,8 @@ def _grid(lines,left,right,guides):
         return [],[],[]
     width=len(anchors)+1
     body_start=_body_start(lines,anchors,left)
+    columns = (_ruled_columns(lines[:body_start], lines[body_start].top, anchors, guides, left, right)
+               if body_start < len(lines) else ())
     headers,body,spans=[],[],[]
     for index,line in enumerate(lines):
         if index<body_start:
@@ -243,8 +333,9 @@ def _grid(lines,left,right,guides):
             spans.extend((index,a,b) for a,b in merges)
             continue
         cells=[[] for _ in range(width)]
-        for word in line.words:
-            column=_column(word,anchors)
+        positions = _within_columns(line, columns) if columns else None
+        for i, word in enumerate(line.words):
+            column = positions[i] if positions is not None else _column(word, anchors)
             cells[column].append(word.text)
         row=[' '.join(c) for c in cells]
         body.append((row,line))
@@ -313,13 +404,14 @@ def _notes(lines,tables):
 def extract_ruled_source_tables(textpage,page,page_number):
     lines,rules,rotation=page_geometry(textpage,page)
     height=page.rect.width if rotation in (90,270) else page.rect.height
-    regions=[part for region in table_regions(lines,rules,height)
-             for part in _split_repeated_headers(region)]
     guides=[]
     for drawing in page.get_drawings():
         box=rotate_box(tuple(drawing['rect']),page.rect.width,page.rect.height,rotation)
         if box[2]-box[0]>12 and box[3]-box[1]<2:
             guides.append((box[0],(box[1]+box[3])/2,box[2]))
+    rules = _band_boundaries(lines, rules, guides, height)
+    regions=[part for region in table_regions(lines,rules,height)
+             for part in _split_repeated_headers(region)]
     tables=[]
     for left,top,right,bottom,content in regions:
         headers,rows,spans=_grid(content,left,right,guides)

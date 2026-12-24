@@ -12,7 +12,8 @@ from .exhibit_components import component_choices
 from .exhibit_basis import SeriesBasis
 from .exhibit_scopes import PeriodCatalog, fact_request
 from .exhibit_facts import period_facts
-from .exhibit_plan import Authorship, ExhibitPlan, SubmittedPlan, plan_schema, validate_plan, wording_schema
+from .exhibit_plan import Authorship, ExhibitPlan, QuotedPlan, SubmittedPlan, plan_schema, validate_plan, wording_schema
+from .exhibit_quotations import checked_quotations, sentence_menu
 from .exhibit_request import writing_message
 
 
@@ -21,6 +22,9 @@ PLAN_RULES = (
     "selection. Do not draft any reader text. For judgment and qualification, choose the supporting "
     "local passage IDs and role first. Name just the issue to test or the specific limitation in "
     "subject. Use one compact, complete noun phrase in each. Keep necessary scope qualifiers. "
+    "The program already prints the precise audit status for each supported period. Do not "
+    "select a column's audit label as your qualification or as its subject. Choose a distinct "
+    "limitation on the inference, supported by a substantive passage about this measure. "
     "Do not append findings, dates of other observations, caveat sentences or causes to this name. "
     "Cite all material evidence in passages. Keep the name well within its limit by expressing it "
     "more concisely, never by clipping it. Check the last word and remove any surrounding whitespace "
@@ -105,7 +109,11 @@ PLAN_RULES = (
     "an increase. Do not infer an edge's role merely from its sign. For each node copy reason from "
     "that branch and link from the source words attributing it to the parent. Siblings may share "
     "a link. For a numbered list reuse the exact common attribution words for each sibling, "
-    "excluding list labels. Never splice those words onto a later list marker. Check each link "
+    "excluding list labels. Never splice those words onto a later list marker. A bare 'from' "
+    "can mark an origin, period or starting value. Never make it a separate causal edge. "
+    "Retain that phrase in the complete parent reason, including it in measure when it qualifies "
+    "the measure. Only split an explicit attribution such as 'arising from' into a child and "
+    "copy the entire connector. Keep all offsets and their own qualifiers. Check each link "
     "as one continuous quotation. Keep each reason distinct from other nodes. When the node is itself a change, put "
     "its own increase or decrease in direction and copy its exact measure from reason. Use null "
     "for both fields for qualitative factors. Finish all branches before choosing graph.selected. "
@@ -126,12 +134,32 @@ PLAN_RULES = (
     "subject use its explicit antecedent in the same sentence. "
     "The reader subject must be the source name or the exact display name. The source must "
     "attribute this effect to that reason. Co-occurrence or chronology alone does not prove a cause. "
-    "Use null for window except for a component with its own explicit delta. In that case quote the "
+    "Keep scope.option only in scope. For an event that names its own periods set movement.window "
+    "to null. This field is never a period label or an option ID. Only for a component with its "
+    "own explicit delta lacking its own dates quote the "
     "earlier dated comparison in window and the complete component attribution in evidence. "
     "When a list of contributors intervenes before an offset, quote only the dated parent "
     "sentence for window. Cite the same passage and its exact offset link in the wider effect. "
     "Keep the parent and component explanations separate."
     + FACT_PERIOD_RULES
+)
+
+QUOTATION_RULES = (
+    " The historical display already contains the verified rows and dates. For each finding, "
+    "prefer drivers={\"sentence_ids\":[...]} to print a material source explanation, definition "
+    "or caveat unchanged. Read the entire original_passages paragraph. Each key in display_sentences "
+    "identifies one complete sentence in that paragraph, e.g. p12.3/2. Copy only an issued key. "
+    "Use the passage key without the slash in judgment and qualification. Select one short, "
+    "self-contained sentence (two only if indispensable) about this finding. Preserve qualifications, "
+    "counterevidence, affected measure and timing. A sentence requiring an unstated antecedent or a "
+    "missing offset is unsuitable. Quote complex explanations in the source's own words, especially "
+    "where the source distinguishes an association from a cause, reports multiple changes or uses "
+    "different terms in the table. A quotation makes no additional claim about the plotted periods. "
+    "Do not duplicate the quote in other fields. The alternative array of authored drivers is for "
+    "claims requiring a separate verified synthesis when no self-contained quotation suffices. "
+    "Never use 'as' or 'in line with' alone as a causal link. A sentence explaining changes cannot "
+    "be a series_basis. Never invent a driver to fill space. Use [] if no explanation is supported. "
+    "Use at most three relevant passage IDs each for judgment and qualification."
 )
 
 WORDING_RULES = (
@@ -148,14 +176,27 @@ WORDING_RULES = (
     "driver within 600 characters. If revisiting a legacy reason, use graph_reason when supplied, "
     "otherwise preserve the via phrases in order before the exact anchor and end with punctuation. "
     "Keep a table component's movement distinct from its total. "
+    "Use a short, specific question about future feasibility or risk and a separate limitation "
+    "explaining what the evidence cannot establish. Prefer concrete nouns and plain non-directional "
+    "predicates. Keep literal quotations out of the prose. Selected source sentences are already "
+    "printed separately with attribution and must not be restated or strengthened. "
     "If anchor_parts are supplied, use these literal parts "
     "in order instead of copying the dates or quantities in the full evidence anchor. Never add a second "
     "effect, a new scope or a different cause. Prefer a form with an explicit subject. For a group/item "
     "contrast use the exact group and separately repeat the item in its own right, with the item as "
     "mention and link name. Otherwise identify one unique whole visible mention in each field except "
     "for prospective benchmarks. Keep amounts, dates, assurance and historical comparisons out of the "
-    "judgment and qualification. For non-movement drivers start with a reporting verb and keep all "
+    "judgment and qualification. Leave audited and unaudited labels to the dated caption, "
+    "including when the source mentions them. For non-movement drivers start with a reporting verb and keep all "
     "reporting dates outside the text. Keep each claim faithful to its own supplied evidence. "
+    "For the decision question prefer one concrete, qualitative test with no change term and "
+    "arguments []. The chart and drivers already cover levels, comparisons and reported directions. "
+    "Omit them and period lengths (including number words) from the question and limitation. "
+    "For a scope limit, name the subject and what remains unknown. Avoid embedding a change, "
+    "population count or causal explanation inside its name. "
+    "After drafting each body, copy mention directly from it with identical spelling, case, "
+    "hyphens and grammatical number. A plan label or source noun absent from body is not a mention. "
+    "A lone predicate after the mention needs owner judgment and predicate, never phrase. "
 )
 
 BASIS_RULES = (
@@ -190,16 +231,17 @@ def preflight_protocol():
     wording_schema({ref: mixed if i % 2 else sample for i, ref in enumerate(refs)}).wire_schema()
 
 
-def _reject(gateway, evidence, source, catalog, phase, failures, plans, wording=None):
+def _reject(gateway, evidence, source, catalog, phase, failures, plans, wording=None, *, submissions=None):
     records = []
     for ref, issue in failures.items():
         proof = {}
         for key in plans[ref].citations():
             span = source.spans.get(key)
             proof[key] = dict(zip(("page", "start", "end"), span)) if span else None
+        submitted = (submissions or {}).get(ref)
         records.append(dict(finding=ref, insight_id=evidence.entries[ref]["insight"]["id"],
                             problems=issue, proof=proof, display=catalog[ref],
-                            submitted=dict(plan=plans[ref].model_dump(),
+                            submitted=dict(plan=(submitted if isinstance(submitted, QuotedPlan) else plans[ref]).model_dump(),
                                            wording=wording[ref] if wording is not None else None)))
     strict = getattr(getattr(gateway, "settings", None), "stop_on_first_error", False)
     record = dict(stage="presentation", validation=phase, failures=records, stop_on_first_error=strict,
@@ -226,7 +268,8 @@ def planned_exhibits(gateway, order, omissions, catalog, source, evidence, packe
                                   **{k: (v.annotation, ...) for k, v in schema.model_fields.items()})
         return gateway.generate_structured(messages, schema, stage="presentation", allow_repair=False)
 
-    menus, contrasts = {}, {}
+    menus, contrasts, quotes = {}, {}, {}
+    quote_options = {}
     if retained is None:
         fresh = getattr(gateway, "replays_responses", False) is not True
         if fresh:
@@ -237,32 +280,47 @@ def planned_exhibits(gateway, order, omissions, catalog, source, evidence, packe
                 contrasts[ref] = component_choices(source, packet.get("original_passages"), coordinates,
                                                     evidence.observations, evidence.pages)
             packet = dict(fact_request(packet, menus), table_contrasts=contrasts)
-        response = request([dict(role="system", content=PLAN_RULES), *requirements, writing_message(packet),
-                            *feedback], plan_schema(order, fresh=fresh))
+            quote_options = sentence_menu(source, packet.get("original_passages") or {})
+            if quote_options:
+                packet["display_sentences"] = {k: " ".join(q.text.split()) for k, q in quote_options.items()}
+        rules = PLAN_RULES + (QUOTATION_RULES if quote_options else "")
+        response = request([dict(role="system", content=rules), *requirements, writing_message(packet),
+                            *feedback], plan_schema(order, fresh=fresh, quotations=quote_options))
         submitted = {ref: getattr(response, ref) for ref in order}
     else:
         submitted = {ref: retained[ref].plan for ref in order}
-    plans = {ref: plan.ordered() if isinstance(plan, SubmittedPlan) else plan for ref, plan in submitted.items()}
+    plans = {}
     failures, verified = {}, {}
-    for ref, plan in plans.items():
+    for ref, draft in submitted.items():
+        plan = draft.ordered() if isinstance(draft, SubmittedPlan) else draft
+        quotes[ref] = getattr(retained[ref], "quotations", []) if retained is not None else []
         try:
+            if isinstance(draft, QuotedPlan):
+                plan, quotes[ref] = draft.bind(quote_options)
+            checked_quotations(quotes[ref], plan, source, evidence.pages)
             options = catalog[ref]["driver_periods"]
             coordinates = period_facts(options, evidence.endpoints[ref])
             verified[ref] = validate_plan(plan, source, options, coordinates, evidence.observations, evidence.pages,
                                           issued=menus.get(ref))
+            verified[ref].quotations = quotes[ref]
             pair = plan.qualification.contrast
             if ref in contrasts and pair and not pair.joint_name and pair.model_dump() not in contrasts[ref]:
                 raise ValueError("Table contrast was not among this finding's verified options")
         except ValueError as exc:
             failures[ref] = str(exc)
+        plans[ref] = plan
     if failures:
-        _reject(gateway, evidence, source, catalog, "exhibit_facts", failures, plans)
+        _reject(gateway, evidence, source, catalog, "exhibit_facts", failures, plans, submissions=submitted)
 
     locked = {ref: dict(facts=plan.writing_data(verified[ref]),
                         original_passages={k: source[k].text for k in plan.citations()},
                         display={k: catalog[ref][k] for k in ("rows", "companion_rows", "printed_comparison",
                                                              "printed_rate", "displayed_assurance")})
               for ref, plan in plans.items()}
+    for ref, selected in quotes.items():
+        if selected:
+            locked[ref]["printed_source_sentences"] = {q.sentence_id: q.text for q in selected}
+            locked[ref]["original_passages"].update({q.passage: source[q.passage].text for q in selected})
     if "owners" in packet:
         for ref, item in locked.items():
             item["review"] = packet["owners"][ref]["issue"]
@@ -284,5 +342,6 @@ def planned_exhibits(gateway, order, omissions, catalog, source, evidence, packe
         except ValueError as exc:
             failures[ref] = str(exc)
     if failures:
-        _reject(gateway, evidence, source, catalog, "exhibit_wording", failures, plans, wording)
+        _reject(gateway, evidence, source, catalog, "exhibit_wording", failures, plans, wording,
+                submissions=submitted)
     return InterpretedExhibits(pages=pages, omissions=omissions)

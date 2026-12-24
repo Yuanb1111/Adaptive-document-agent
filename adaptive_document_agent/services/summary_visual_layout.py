@@ -107,22 +107,29 @@ def _render_pair_panels(slide, items, top, width, capacity):
         plans.append((item, heading_height, parts, geometry))
     for index, (item, heading_height, parts, geometry) in enumerate(plans):
         x = .65 + index * (panel_width + gap)
+        text_x = x + padding + .04
         # Capacity is a fit limit, not the height of a content card. Each
         # independent item keeps its own measured copy and bottom padding.
         panel_height = padding * 2 + heading_height + .10 + geometry[1]
-        _rule(slide, x, top, panel_width, panel_height, WHITE)
-        slide.shapes[-1].name = 'summary:panel'
-        _rule(slide, x, top, .035, panel_height, FOURIER_PURPLE)
-        slide.shapes[-1].name = 'summary:accent'
+        if getattr(slide, '_ada_consulting', False):
+            from .decision_style import row_separator
+            text_x = x
+            row_separator(slide, top + padding + heading_height, top + padding + heading_height + .10,
+                          x=text_x, width=text_width)
+        else:
+            _rule(slide, x, top, panel_width, panel_height, WHITE)
+            slide.shapes[-1].name = 'summary:panel'
+            _rule(slide, x, top, .035, panel_height, FOURIER_PURPLE)
+            slide.shapes[-1].name = 'summary:accent'
         y = top + padding
-        heading = _text(slide, item.title, x + padding + .04, y, text_width, heading_height,
+        heading = _text(slide, item.title, text_x, y, text_width, heading_height,
                         size=HEADING_PT, bold=True, color=FOURIER_PURPLE)
         heading.name = 'brief:heading'
         heading.text_frame.paragraphs[0].line_spacing = Pt(HEADING_PT * LINE_HEIGHT_FACTOR)
         y += heading_height + .10
         heights, _, gap_y = geometry
         for text, height in zip(parts, heights):
-            body = _text(slide, text, x + padding + .04, y, text_width, height,
+            body = _text(slide, text, text_x, y, text_width, height,
                          size=BODY_PT, color=FOURIER_DARK)
             body.name = 'brief:body'
             for paragraph in body.text_frame.paragraphs:
