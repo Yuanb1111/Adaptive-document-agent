@@ -51,19 +51,26 @@ def uses_scopes(gateway):
     return getattr(gateway, 'replays_responses', None) is False
 
 
-def schema_for(gateway, blocks=None):
+def schema_for(gateway, blocks=None, *, starts_only=False):
     if not uses_scopes(gateway):
         from .summary_reader import SummaryReadBatch as ArchivedBatch
         return ArchivedBatch
     base = SummaryReadBatch if gateway.supports_strict_schema('presentation') else TextBatch
     if not blocks:
         return base
-    # A full read may select only issued identifiers. Share one definition
-    # between endpoints, without putting any document prose in the schema.
+    # Multiple complete blocks have independent ends. Keep each start a
+    # model decision and derive its exclusive boundary inside the same block.
+    # An oversized enum must not re-enable a second, conflicting boundary.
+    fallback = base
+    if starts_only:
+        start = create_model('ScopedPart', __base__=ScopedPart,
+                             last_ref=(Literal['before_next'], ...))
+        fallback = create_model('SummaryReadBatch', __base__=base,
+                                parts=(list[start], Field(min_length=1, max_length=256)))
     ids = tuple(b.id for b in blocks)
     count = sum(len(b.text.splitlines(keepends=True)) for b in blocks)
     if not count or count > 1000:
-        return base
+        return fallback
     refs = tuple(fragment_ref(b, n) for b in blocks
                  for n in range(1, len(b.text.splitlines(keepends=True))+1))
     ref = TypeAliasType('SummaryFragment', Literal[refs])
@@ -72,12 +79,13 @@ def schema_for(gateway, blocks=None):
         # No source range in this request can earn a navigation exemption.
         # The editor still sees prose with citations and all its qualifications.
         fields['role'] = (Literal['content', 'heading', 'layout', 'transition'], ...)
+    end = Literal['before_next'] if starts_only else ref | Literal['before_next']
     part = create_model('ScopedPart', __base__=ScopedPart, block_id=(Literal[ids], ...),
-                        first_ref=(ref, ...), last_ref=(ref | Literal['before_next'], ...), **fields)
+                        first_ref=(ref, ...), last_ref=(end, ...), **fields)
     schema = create_model('SummaryReadBatch', __base__=base,
                           parts=(list[part], Field(min_length=1, max_length=256)))
     # Large blocks still undergo the identical local ownership checks.
-    return base if inspect_schema(schema.model_json_schema()).needs_compact_choices else schema
+    return fallback if inspect_schema(schema.model_json_schema()).needs_compact_choices else schema
 
 
 def fragment_ref(block, line):

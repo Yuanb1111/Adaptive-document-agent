@@ -12,7 +12,7 @@ from adaptive_document_agent.agent.exhibit_author import planned_exhibits
 from adaptive_document_agent.agent.exhibit_facts import compile_exhibit
 from adaptive_document_agent.agent.exhibit_plan import plan_schema
 from adaptive_document_agent.agent.exhibit_quotations import (
-    checked_quotations, publication_notes, sentence_menu,
+    checked_quotations, publication_notes, revision_notes, sentence_menu,
 )
 from adaptive_document_agent.agent.review_source_notes import with_source_notes
 from adaptive_document_agent.agent.retained_analysis import SELECTION_CODE
@@ -87,6 +87,21 @@ def test_verbatim_authoring_retains_original_span_and_independent_notes(ids, nat
     assert "review_source_notes" not in compiled.record()
 
 
+def test_author_change_validates_each_version_with_its_own_quotes_and_the_same_review():
+    old = dict(fact_bindings={"grants": compile_case(*build()).record()})
+    reviewed = dict(page=9, sentence=OTHER, cells=[])
+    old["review_source_notes"] = {"grants": [reviewed]}
+    new = deepcopy(old)
+    new["fact_bindings"]["grants"]["authorship"]["quotations"] = []
+    before, after = revision_notes(old, new, "grants")
+    assert before == [dict(page=9, sentence=TEXT), reviewed]
+    assert after == [reviewed]
+    assert revision_notes(new, old, "grants") == (after, before)
+    new["review_source_notes"]["grants"].clear()
+    with pytest.raises(ValueError, match="independently reviewed"):
+        revision_notes(old, new, "grants")
+
+
 @pytest.mark.parametrize("text", [
     TEXT + " " + TEXT, TEXT[:-1], TEXT + " However, the award may lapse.",
     "This depends on a different grant.", "They may not be collected.",
@@ -140,6 +155,34 @@ def test_source_and_passage_must_match_at_offering_and_at_recheck():
 def test_duplicate_choice_stops_before_wording():
     with pytest.raises(LLMResponseError, match="distinct"):
         build(("p9.1/1", "p9.1/1"))
+
+
+@pytest.mark.parametrize("field", ["judgment","qualification"])
+@pytest.mark.parametrize("drivers", [[], {"sentence_ids": ["p9.1/1"]}])
+def test_topics_cannot_take_sentence_ids_even_for_a_direct_quote(field, drivers):
+    plan = dict(sample()[3], drivers=drivers)
+    for name in ("judgment","qualification"):
+        plan[name]["passages"] = ["p9.1"]
+    schema = plan_schema(["a"], fresh=True, quotations=menu(), passages={"p9.1": PAGE, "p9.2": OTHER})
+    assert schema.wire_schema()["$defs"]["ExhibitParagraph"]["enum"] == ["p9.1","p9.2"]
+    assert schema.model_validate(dict(a=plan)).a.judgment.passages == ["p9.1"]
+    for value in ("p9.1/1","p9.3",TEXT):
+        plan[field]["passages"] = [value]
+        with pytest.raises(ValidationError):
+            schema.model_validate(dict(a=plan))
+
+
+def test_large_topic_index_preserves_full_catalogue_and_excludes_sentence_ids():
+    keys = {f"p8.{i}": "untrusted text" for i in range(1,1201)}
+    schema = plan_schema(["a"], fresh=True, quotations=menu(), passages=keys)
+    assert "untrusted text" not in json.dumps(schema.wire_schema())
+    plan = dict(sample()[3], drivers=[])
+    for name in ("judgment","qualification"):
+        plan[name]["passages"] = ["p8.1200"]
+    assert schema.model_validate(dict(a=plan)).a.qualification.passages == ["p8.1200"]
+    plan["qualification"]["passages"] = ["p8.1200/1"]
+    with pytest.raises(ValidationError):
+        schema.model_validate(dict(a=plan))
 
 
 @pytest.mark.parametrize("ids", [[], ["p9.1/5"], [TEXT], ["p9.1/1"] * 3])

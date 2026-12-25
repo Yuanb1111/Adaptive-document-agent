@@ -49,6 +49,37 @@ def _category_cell(o, label, table, page_number):
                     and e.row_label == label and e.column_label == o.metric_original for e in o.evidence))
 
 
+def _section_category_cell(o, label, table, page):
+    """A dated row can carry a literal category under a separate section metric."""
+    from .cited_table_coordinates import _row_quoted
+    i, j = o.row_id, o.column_id
+    if (not label or label == o.metric_original or not o.metric_original
+            or getattr(o, 'parent_section', None) != o.metric_original
+            or o.dimensions.get('category') != label or o.category_dimensions.get('category') != label
+            or i is None or not 0 < i < len(table.rows)
+            or j is None or not 0 < j < min(len(table.headers), len(table.column_periods))
+            or not o.period or table.column_periods[j] != o.period):
+        return False
+    row = table.rows[i]
+    if (row.page != page.page_number or not row.cells or row.cells[0] != label
+            or j >= len(row.cells) or row.cells[j] != o.raw_value
+            or table.raw_cells.count(row.cells) != 1):
+        return False
+    # Do not promote a similar name or a value alone to a row match. Require
+    # the preceding printed section and the entire ordered row in both views.
+    parent = next((r for r in reversed(table.rows[:i]) if r.cells and r.cells[0]
+                   and not any(r.cells[1:])), None)
+    if not parent or parent.page != row.page or parent.cells[0] != o.metric_original:
+        return False
+    for lines in (table.raw_body_lines, page.text.splitlines()):
+        matched = [k for k, line in enumerate(lines) if _row_quoted(row, [' '.join(line.split())])]
+        if len(matched) != 1 or not any(' '.join(line.split()) == parent.cells[0]
+                                        for line in lines[:matched[0]]):
+            return False
+    return any(e.page == page.page_number and e.table_id == table.table_id and e.text == o.raw_value
+               and e.row_label == label and e.column_label == table.headers[j] for e in o.evidence)
+
+
 def _section_label(table, row, label):
     """Check a disambiguating section against the actual adjacent printed rows."""
     section, sep, leaf = label.partition(' — ')
@@ -93,7 +124,8 @@ def _table_cells(note, page, result, sentence):
         rows = [o for o in result.observations if o.table_id == table.table_id
                 and o.raw_value == cell.raw_value
                 and (o.metric_original == label or _section_label(table, o, label)
-                     or _category_cell(o, label, table, page.page_number))
+                     or _category_cell(o, label, table, page.page_number)
+                     or _section_category_cell(o, label, table, page))
                 and o.validation_status == 'valid' and any(e.page == page.page_number
                     and e.table_id == table.table_id and e.text == cell.raw_value for e in o.evidence)
                 and _same_period(o, cell.period, page)]
@@ -168,6 +200,8 @@ def render_source_note(note, result, allowed_pages):
         table = tables[o.table_id]
         label = table.rows[o.row_id].cells[0]
         title = o.metric_original if label == o.metric_original else f'{label} — {o.metric_original}'
+        if _section_category_cell(o, label, table, page):
+            title = label
         if _section_label(table, o, cell.row_label):
             title = cell.row_label
         period = o.period if re.fullmatch(r'(?:19|20)\d{2}', cell.period) else cell.period
@@ -296,6 +330,8 @@ def source_note_base(page, insight, primary, context, result, *, protected_notes
 def apply_review_notes(result, review):
     """Attach validated evidence to exact rejected findings, then require a new review."""
     import json
+    from copy import deepcopy
+    from .review_note_order import covered_replacement, source_order
     from adaptive_document_agent.models import ValidationIssue
     from adaptive_document_agent.services.presentation_editorial import stamp_editorial_review
     from adaptive_document_agent.validation.presentation_plan_validator import PresentationPlanValidator
@@ -317,6 +353,8 @@ def apply_review_notes(result, review):
     linked = findings(result, allow_new_copy=True)
     candidate = result.model_copy(deep=True)
     notes = dict(record.get('review_source_notes', {}))
+    facts = deepcopy(record.get('fact_bindings', {}))
+    page_text = {p.page_number: p.text for p in result.document.pages}
     verdicts = {v.slide_id:v for v in review.verdicts}
     added = set()
     for slide in candidate.presentation_plan.slides:
@@ -330,6 +368,8 @@ def apply_review_notes(result, review):
         message, base, base_ids, rows = source_note_base(page, insight, primary, context, result,
                                                        protected_notes=existing)
         chosen = None
+        original_count = authored_count
+        retained = list(range(authored_count))
         for note in proposed[slide.id]:
             data = note.model_dump(exclude_none=True)
             # A later reviewer may request the very same verbatim source
@@ -337,11 +377,17 @@ def apply_review_notes(result, review):
             # disclosure only if its exact replacement also validates.
             prior = note.model_dump(exclude_none=True, exclude={'replaces'})
             proposed_notes = list(existing)
-            if note.replaces and prior in existing[authored_count:]:
+            remove = covered_replacement(note, existing, authored_count)
+            if remove is not None:
+                if sum(part.count(note.replaces) for part in bindings[slide.id].reported_paragraphs) != 1:
+                    continue
+                proposed_notes.pop(remove)
+            elif note.replaces and prior in existing[authored_count:]:
                 proposed_notes[existing.index(prior, authored_count)] = data
-            else:
+            elif data not in existing:
                 proposed_notes.append(data)
-            if len(proposed_notes) > 6 or data in existing:
+            proposed_notes = source_order(proposed_notes, authored_count - int(remove is not None), page_text)
+            if len(proposed_notes) > 6 or proposed_notes == existing:
                 continue
             try:
                 bullet_rows = []
@@ -351,6 +397,9 @@ def apply_review_notes(result, review):
                 continue
             chosen = new_parts, ids, bullet_rows
             existing = proposed_notes
+            if remove is not None:
+                retained.pop(remove)
+                authored_count -= 1
         if chosen is None:
             continue
         new_parts, ids, bullet_rows = chosen
@@ -374,12 +423,18 @@ def apply_review_notes(result, review):
         for theme in candidate.presentation_plan.themes:
             if theme.id == slide.theme_id:
                 theme.observation_ids = sorted(set(theme.observation_ids) | ids)
+        if authored_count != original_count:
+            # The prior selection and reviewer instruction remain in the audit.
+            # Only the new, unapproved candidate changes its quotation list.
+            author = facts[owner]['authorship']
+            author['quotations'] = [author['quotations'][i] for i in retained]
         notes[owner] = existing[authored_count:]
         added.add(slide.id)
     if not added:
         return False
     candidate.validation_warnings.append(ValidationIssue(code=SELECTION_CODE, stage='presentation',
-        severity='info', message=json.dumps({**record, 'review_source_notes':notes}, ensure_ascii=False)))
+        severity='info', message=json.dumps({**record, 'review_source_notes':notes,
+                                             'fact_bindings':facts}, ensure_ascii=False)))
     PresentationPlanValidator().validate(candidate.presentation_plan, candidate)
     result.presentation_plan = stamp_editorial_review(candidate.presentation_plan, candidate, origin='repaired')
     result.charts = candidate.charts

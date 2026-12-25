@@ -106,3 +106,12 @@ def publication_notes(record, owner):
     auth = saved.get("authorship") or {}
     notes = [Quotation.model_validate(q).note() for q in auth.get("quotations", ())]
     return [*notes, *record.get("review_source_notes", {}).get(owner, ())]
+
+
+def revision_notes(previous, proposed, owner):
+    """Bind each writer's own quotations and carry the independent review edits unchanged."""
+    before = previous.get("review_source_notes", {}).get(owner, [])
+    after = proposed.get("review_source_notes", {}).get(owner, [])
+    if before != after:
+        raise ValueError("A writer revision cannot change independently reviewed source notes.")
+    return publication_notes(previous, owner), publication_notes(proposed, owner)

@@ -151,6 +151,7 @@ def repair_retained_source_copy(gateway, result, previous=None, *, driver_wordin
         previous_contract = 'Original-page review failed'
     calculation_bindings = {}
     planned = record.get('fact_protocol') == 2
+    original_record = record
     if planned:
         from copy import deepcopy
         from .exhibit_revision import revise_planned
@@ -223,7 +224,7 @@ def repair_retained_source_copy(gateway, result, previous=None, *, driver_wordin
     prior_plan = result.presentation_plan.model_copy(deep=True)
     warning_count = len(result.validation_warnings)
     try:
-        _publish_revised_copy(result, issue, record, updated, context, selection, revised,
+        _publish_revised_copy(result, issue, original_record, updated, context, selection, revised,
                               original_parts, original_drivers, original_evidence, calculation_bindings)
     except Exception:
         result.presentation_plan = prior_plan
@@ -278,13 +279,13 @@ def _publish_revised_copy(result, issue, record, updated, context, selection, re
             acceptable.append([published, *concise])
             completed = complete_reporting_subjects(concise, original_drivers[iid])
             acceptable.append([published, *completed])
-            from .exhibit_quotations import publication_notes
-            notes = publication_notes(record, iid)
-            if notes:
-                from .review_source_notes import with_source_notes
+            from .exhibit_quotations import revision_notes
+            from .review_source_notes import with_source_notes
+            old_notes, notes = revision_notes(record, updated, iid)
+            if old_notes:
                 for base in (completed, concise, published_parts):
                     try:
-                        noted, _ = with_source_notes(base, set(), notes, result,
+                        noted, _ = with_source_notes(base, set(), old_notes, result,
                                                      original_drivers[iid], original_observations,
                                                      context_evidence=original_evidence[iid])
                     except ValueError:

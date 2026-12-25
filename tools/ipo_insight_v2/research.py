@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
 from adaptive_document_agent.services.llm.structured import StrictStructuredOutput
 from .live import save, compact
@@ -21,8 +21,7 @@ class IssueScreen(StrictStructuredOutput):
     questions: list[Question] = Field(min_length=1, max_length=3)
 
 
-class Finding(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
+class Finding(StrictStructuredOutput):
     issue: int = Field(ge=1)
     evidence: list[str] = Field(min_length=1)
     conclusion: str = Field(min_length=5, max_length=540)
@@ -31,8 +30,7 @@ class Finding(BaseModel):
     status: Literal["supported", "conditional", "conflict", "insufficient"]
 
 
-class IndependentAssessment(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
+class IndependentAssessment(StrictStructuredOutput):
     findings: list[Finding] = Field(min_length=1, max_length=3)
 
 

@@ -65,8 +65,11 @@ class LunaGateway(LLMGateway):
             value = super().generate_structured(messages, response_model, **kwargs)
             with self.serial:
                 self.responses[name] = value
-                save(self.folder / f"{len(self.usage):03}-{name}.json",
-                     value.model_dump(mode="json", by_alias=True))
+                artifact = self.folder / f"{len(self.usage):03}-{name}.json"
+                save(artifact, value.model_dump(mode="json", by_alias=True))
+                if self.calls and self.calls[-1]["operation"] == name:
+                    self.calls[-1]["artifact_sha256"] = sha256(artifact.read_bytes()).hexdigest()
+                    self.persist()
             return value
 
     def repair_structured_output(self, error, response_model, **kwargs):

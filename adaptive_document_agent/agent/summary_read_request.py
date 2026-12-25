@@ -23,7 +23,8 @@ def reading_failure_kind(error, audit):
 def reading_request(gateway, messages, schema, blocks, cancelled, record, *, whole_batch=False, result=None):
     scoped = uses_scopes(gateway)
     if scoped:
-        schema = schema_for(gateway, blocks if whole_batch else None)
+        schema = schema_for(gateway, blocks if whole_batch else None,
+                            starts_only=whole_batch and len(blocks) > 1)
     response = _request(gateway, messages, schema, blocks, cancelled, record)
     if not scoped:
         return response

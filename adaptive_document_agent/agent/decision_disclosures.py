@@ -110,7 +110,7 @@ def _restore_templates(draft, record):
             draft.introduction_after -= 1
 
 
-def revise_disclosures(result, parent, review, patch):
+def revise_disclosures(result, parent, review, patch, *, fit=None):
     original,rows,record = restore(result,parent)
     if patch.parent!=parent['checksum'] or patch.verdict!=digest(review.model_dump()):
         raise ValueError('Coverage revision is not bound to this draft and verdict.')
@@ -169,7 +169,7 @@ def revise_disclosures(result, parent, review, patch):
     draft = DecisionDraft.model_validate(draft.model_dump())
     revision = (record, review, patch) if isinstance(review, SemanticReview) else None
     revised = compile_record(result,draft,rows,used,focus=focus,legacy=not record['strict_ids'],
-                             reused=True,revision=revision)
+                             reused=True,revision=revision,fit=fit)
     new = revised['record']
     if revision is not None:
         authorized = set(record['pages']) | repair_sources(record, review, pages)
@@ -192,7 +192,8 @@ def repair_major_findings(gateway, result, parent, archived):
     from .decision_edition import _ask, _inventory
     from adaptive_document_agent.services.decision_reconciliation import sparse_options
     from adaptive_document_agent.services.decision_passages import passage_directory
-    from adaptive_document_agent.services.decision_references import writer_references
+    from adaptive_document_agent.services.decision_references import date_references, writer_references
+    from adaptive_document_agent.models.decision import FittedCopy
     draft,rows,record = restore(result,parent)
     if (archived.get('operation')!='SemanticReview' or archived.get('parent')!=parent['checksum']
             or archived.get('source_sha256')!=result.document.sha256 or 'audit' not in record):
@@ -205,8 +206,11 @@ def repair_major_findings(gateway, result, parent, archived):
     correction = _ask(gateway,ScopedRepair,
         'Edit only affected authored pages, using their one-based page and point numbers. Resolve the '
         'specific major and minor findings together. Ignore suggestions for edit scope. Preserve all '
-        'evidence and unchanged content. Use [[ID]] from references '
-        'for every quantity, context_pages for direct sources and supporting_series with exhibit null '
+        'evidence and unchanged content. Start each edit from its original template. Keep all tokens. '
+        'Use one or two short, complete sentences per point. Stay within the original space. '
+        'Use [[ID]] from references or dates_by_page for every quantity and date including years. '
+        'No typed digits, spelled out dates, added signs or parentheses. Use the exact date ID from '
+        'the paragraph supporting the claim. Use context_pages for direct sources and supporting_series with exhibit null '
         'for exact exhibit links. Preserve or correct qualitative passages using the original paragraph IDs. '
         'For each major material_omission provide additions identifying the finding and original topic by '
         'one-based position and the new series, references or passages used on its affected pages. '
@@ -218,9 +222,19 @@ def repair_major_findings(gateway, result, parent, archived):
         'page and bind new visible evidence from each one to the relevant finding.',
         dict(affected=sorted(affected),newly_retrieved=sorted(requested),findings=[f.model_dump() for f in review.findings],
              proposal=draft.model_dump(),templates=record['templates'],physical_pages=context,
+             dates_by_page=date_references(context),
              restored_labels=record.get('review_scope',{}).get('restored_labels',{}),
              sparse_adjustments=sparse_options(rows,context),
              catalogue=_inventory(rows),references=writer_references(result,context),preflight=record['focus'],
              source_paragraphs=passage_directory(result,read_focus(record['focus']))))
     patch = ScopedPatch(parent=parent['checksum'],verdict=digest(review.model_dump()),**correction.model_dump())
-    return revise_disclosures(result,parent,review,patch)
+    def fit(fields):
+        # A scoped edit may increase the occupied lines. Only refit copy on
+        # the affected, unchanged physical page map. Verify all bindings again.
+        if record['continuation_offsets'] or any(int(k.split('.')[1])+1 not in affected for k in fields):
+            raise ValueError('Cannot fit outside the cited repair scope.')
+        return _ask(gateway, FittedCopy,
+            'Shorten only the listed fields. Preserve each qualification and complete the sentence. '
+            'Use template when present. Retain every [[ID]] in order. No new numbers or signs. '
+            'Allow room for the expanded text. Return each field exactly once.', fields)
+    return revise_disclosures(result,parent,review,patch,fit=fit)

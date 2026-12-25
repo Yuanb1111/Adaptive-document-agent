@@ -8,6 +8,8 @@ from unittest.mock import patch
 
 from adaptive_document_agent.services import export, presentation_visual_qa, qa_reporter
 from adaptive_document_agent.services.decision_evidence import checked_edition
+from adaptive_document_agent.services.decision_assurance import common_qualifications
+from adaptive_document_agent.services.decision_render import _matrix
 from adaptive_document_agent.services.presentation_language import primary_display_language
 from scripts.run_live_checkpoint import export_verified
 
@@ -20,9 +22,42 @@ def safe_text(text):
     return re.sub(r"([\\\x60*{}\[\]()#+!|_])", r"\\\1", value)
 
 
+def _report_grid(grid):
+    """Keep original punctuation, signs, precision, units and printed symbols."""
+    if len(grid)<2 or any(len(row)!=len(grid[0]) for row in grid):
+        raise ValueError("The reviewed financial grid is not rectangular")
+    for i,row in enumerate(grid):
+        yield "| " + " | ".join(map(safe_text,row)) + " |"
+        if not i:
+            yield "| " + " | ".join(["---"]+["---:"]*(len(row)-1)) + " |"
+    yield ""
+
+
+def financial_grids(exhibit,rows,chinese):
+    # Charts can have different units and calendars. Keep them separate unless
+    # the rendered periods match exactly, without inferring missing cells.
+    grids = {}
+    for m in exhibit.chart_measures:
+        s = rows[m.series]
+        grid = grids.setdefault(s.periods,[["指标" if chinese else "Measure",
+                                            "单位" if chinese else "Unit",*s.periods]])
+        grid.append([m.label,s.unit,*[o.raw_value for o in s.observations]])
+    yield from grids.values()
+    if exhibit.layout!="charts":
+        yield _matrix(exhibit,rows,chinese)
+
+
+def _financial_detail(exhibit,rows,chinese):
+    for grid in financial_grids(exhibit,rows,chinese):
+        yield from _report_grid(grid)
+    if notes:=common_qualifications(exhibit,rows,chinese):
+        yield " · ".join(map(safe_text,notes))
+        yield ""
+
+
 def research_report(result):
     """Only reviewed claims, with one location per point and a common research appendix."""
-    draft, _ = checked_edition(result)
+    draft, rows = checked_edition(result)
     scope = describe(result)
     chinese = primary_display_language(scope.language) == "chinese"
     lines = ["# " + safe_text(draft.subject), "", "## 投资判断" if chinese else "## Investment case", ""]
@@ -32,7 +67,7 @@ def research_report(result):
             raise ValueError("No physical source for a report claim")
         return "  (PDF " + ", ".join(map(str, nums)) + ")"
 
-    for item in scope.story.values():
+    for index,item in scope.story.items():
         base = reference(item["pdf"])
         lines.extend(["### " + safe_text(item["title"]) + base, "", safe_text(item["takeaway"]) + base, ""])
         if "points" in item:
@@ -40,6 +75,7 @@ def research_report(result):
                 lines.append("- **" + safe_text(pt["heading"]) + "**  " + safe_text(pt["text"])
                              + reference(pt["sources"]))
         else:
+            lines.extend(_financial_detail(draft.pages[index-1],rows,chinese))
             lines.append(safe_text(item["implication"]) + base)
         lines.append("")
     lines.extend(["---", "", "## 研究底稿" if chinese else "## Research detail", "", result.report_markdown])

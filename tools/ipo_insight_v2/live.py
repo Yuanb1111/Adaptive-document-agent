@@ -25,9 +25,10 @@ ENDPOINT = "https://api.openai.com/v1"
 # Reserves allow the next large request plus the remaining required evidence checks.
 FLOORS = {
     "triage": 1_150_000_000, "crosscheck": 800_000_000,
-    "thesis": 320_000_000, "review": 30_000_000, "comparison": 0,
+    "thesis": 320_000_000, "editor": 320_000_000, "review": 30_000_000, "comparison": 0,
 }
-ROUTES = {"triage": LUNA, "crosscheck": TERRA, "thesis": SOL, "review": LUNA, "comparison": LUNA}
+ROUTES = {"triage": LUNA, "crosscheck": TERRA, "thesis": SOL, "editor": LUNA,
+          "review": LUNA, "comparison": LUNA}
 
 
 def save(path, obj):
@@ -129,6 +130,9 @@ class Experiment:
                 if (receipt.get("resolved_model") != model or receipt.get("status") != "success"
                         or receipt.get("service_tier") != "default" or len(receipt.get("attempts", [])) != 1
                         or receipt.get("finish_reason") != "stop" or receipt.get("operation") != operation
+                        or receipt.get("input_tokens") != record["inputs"]
+                        or receipt.get("output_tokens") != record["outputs"]
+                        or (receipt.get("cached_input_tokens") or 0) != record["cached"]
                         or receipt.get("total_tokens") != record["inputs"] + record["outputs"]):
                     raise BudgetStop("Unexpected model, tier or count in the usage receipt")
                 self.usage.append(receipt)
@@ -143,16 +147,18 @@ class Experiment:
     def ask(self, stage, schema, instruction, data, cap, *, essential=True):
         """Static rules and schema precede varying, explicitly untrusted material."""
         messages = [{"role": "system", "content": instruction}, untrusted_document_message(compact(data))]
-        options = (dict(budget=CompletionBudget(total_ceiling=cap, total_floor=min(4096, cap)))
-                   if issubclass(schema, StrictStructuredOutput) else dict(max_tokens=cap))
+        if not issubclass(schema, StrictStructuredOutput):
+            raise BudgetStop("Specialist reviews and comparisons require a native response schema")
+        budget = CompletionBudget(total_ceiling=cap, total_floor=min(4096, cap))
         with self._call(stage, schema.__name__, essential=essential) as gateway:
             value = gateway.generate_structured(messages, schema, stage="presentation",
-                                                allow_repair=False, **options)
+                                                allow_repair=False, budget=budget)
         save(self.output / f"{len(self.records):03}-{schema.__name__}.json", value.model_dump(mode="json"))
         return value
 
     def review(self, result, checkpoint):
         from adaptive_document_agent.agent.decision_edition import review_proposal
         with self._call("review", "SemanticReview", essential=True) as gateway:
-            review_proposal(gateway, result, checkpoint, print, required=True)
+            review_proposal(gateway, result, checkpoint, print, required=True,
+                            save_review=lambda value: save(self.output / "review_verdict.json", value))
         save(self.output / "independent_review.json", result.decision_edition["review"])

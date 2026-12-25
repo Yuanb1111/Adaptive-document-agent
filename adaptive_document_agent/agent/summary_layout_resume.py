@@ -19,7 +19,7 @@ def pending_group_layout(review):
             and bool(audience_part_ids(review)))
 
 
-def reflow_group_draft(review, result):
+def reflow_group_draft(review, result, *, allow_pending_fit=False):
     """Keep each complete earlier group that fits, using only its own alternative otherwise."""
     from .compact_summary import SummarySynthesisDraft, compact_input, expand_compact
 
@@ -53,7 +53,10 @@ def reflow_group_draft(review, result):
     if compression_binding_errors(base, original, catalog) or authored_coverage_errors(base, source, catalog, {}):
         return None
     pages = pack_theme_pages(expand_compact(base, catalog, probe))
-    if (len(pages) > review.max_intro_slides
-            or presentation_errors(probe, pages, result, verify_compact_review=False)):
+    if len(pages) > review.max_intro_slides:
+        # This remains an unapproved input to paginate_draft. Retry only a
+        # measured failure with the same evidence and no prior semantic verdict.
+        return base if allow_pending_fit and pending_group_layout(review) else None
+    if presentation_errors(probe, pages, result, verify_compact_review=False):
         return None
     return base

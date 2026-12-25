@@ -21,6 +21,23 @@ def bound(text,src,pages=None):
     return expand(template,pages,book,strict=True)
 
 
+def test_flattened_table_values_and_note_markers_do_not_become_narrative_amounts():
+    from adaptive_document_agent.services.decision_literals import _spans, prose_spans
+    text = ('Products(1)(3) Volume nil 1,234 931 19 N/A 32 45 – 67 '
+            'Unit price 1.7 2.1 2.9 Notes: (1) Sales. (3) Ancillary components. '
+            'In 2024 volume was 123 units with a (2) million adjustment and a 5% margin.')
+    raw = dict(_spans(3, text))
+    allowed = dict(prose_spans(3, text))
+    assert [s['raw'] for s in allowed.values()] == ['2024', '123', '(2) million', '5%']
+    assert all(raw[k] == span and text[span['start']:span['end']] == span['raw']
+               for k, span in allowed.items())
+    book = reference_book({}, {3:text})
+    for key, span in raw.items():
+        if key not in allowed:
+            with pytest.raises(ValueError, match='Unknown or uncited'):
+                expand(f'[[{key}]]', [3], book, strict=True)
+
+
 def test_adjacent_token_resolves_cross_page_duplicates_only():
     src={5:'10.0% or HK$13.6 million.',7:'Amount HK$13.6 million.'}
     display,plain,proof=bound('Target [[p5q0]] or HK$13.6 million.',src)

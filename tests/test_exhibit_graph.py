@@ -51,6 +51,29 @@ def graph(case):
     return case[3]["drivers"][0]["movement"]["graph"]
 
 
+def test_copy_budget_counts_signed_roles_and_never_drops_focus_or_offset_groups():
+    from adaptive_document_agent.agent.exhibit_graph_copy import BranchPhrase, graph_length_options, project_phrases
+
+    case = graph_case()
+    openings = {"statement": dict(opening="reports that cash increased", links=["due to", "through"])}
+    movement = ExhibitPlan.model_validate(case[3]).drivers[0].movement
+    assert graph_length_options(movement.graph, openings) is None
+    branches = graph(case)["branches"]
+    branches[1]["reason"] = ("additional restricted support " * 16).strip()
+    movement = ExhibitPlan.model_validate(case[3]).drivers[0].movement
+    sizes = graph_length_options(movement.graph, openings)
+    option = sizes["compact_option"]
+    assert option["null_nodes"] == [20, 30]
+    phrases = [BranchPhrase(node=b["node"], phrase=None if b["node"] in option["null_nodes"]
+                            else b["measure"] or b["reason"]) for b in branches]
+    text = project_phrases(movement.graph, phrases, movement.anchor)
+    assert len(text) == option["reason_length"] <= sizes["reason_budget"] < sizes["full_phrases_length"]
+    assert "partly offset by a decrease in subscriptions (due to delayed permits)" in text
+    branches[2].update(role="offsets", link="partly offset by")
+    movement = ExhibitPlan.model_validate(case[3]).drivers[0].movement
+    assert "compact_option" not in graph_length_options(movement.graph, openings)
+
+
 def test_only_the_graph_contract_is_advertised():
     case = graph_case()
     schema = plan_schema(["a"]).wire_schema()

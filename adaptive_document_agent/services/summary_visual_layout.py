@@ -90,6 +90,29 @@ def _columns(parts, width, capacity, *, gaps=(.12, .08, .04), size=BODY_PT):
             (col_width + gap, col_width, parts[split:], right[0], right[2])]
 
 
+def _reading_columns(parts, width, capacity, size):
+    """Balance long prose at whole sentence boundaries without inserting copy."""
+    if len(parts) < 3 or sum(map(len,parts)) < 600:
+        return None
+    usable = width - .38
+    choices = []
+    total = sum(map(len,parts))
+    for index in range(1, len(parts)):
+        left, right = ''.join(parts[:index]), ''.join(parts[index:])
+        fraction = len(left)/total
+        if not .30 <= fraction <= .70:
+            continue
+        for ratio in (.40,.425,.45,.475,.50,.525,.55,.575,.60):
+            if abs(fraction-ratio) > .10:
+                continue
+            a,b = usable*ratio,usable*(1-ratio)
+            h1,h2 = _copy_height(left,a,size)+.02, _copy_height(right,b,size)+.02
+            if max(h1,h2) <= capacity:
+                score = (max(h1,h2),abs(h1-h2),abs(.5-ratio))
+                choices.append((score, [(0,a,[left],[h1],0),(a+.38,b,[right],[h2],0)]))
+    return min(choices,key=lambda c:c[0])[1] if choices else None
+
+
 def _render_pair_panels(slide, items, top, width, capacity):
     """Group two independent authored items visually, without linking their meanings."""
     from .pptx_export import _text, _rule, FOURIER_DARK, FOURIER_PURPLE
@@ -270,7 +293,7 @@ def render_structured_profile_group(presentation, title, items, *, notes='', com
     return slide
 
 
-def render_structured_profile(presentation, title, item, *, notes=''):
+def render_structured_profile(presentation, title, item, *, notes='', reading_columns=False):
     """Render one complete authored item as editable, readable text groups.
 
     The same geometry guard used for all structures rejects arrangements that
@@ -293,6 +316,18 @@ def render_structured_profile(presentation, title, item, *, notes=''):
         layout == 'paragraphs' and len(parts) >= 3 and len(item.text) >= 600)
     columns = _columns(parts, width, capacity) if use_columns else None
     body_pt = BODY_PT
+    if (reading_columns and columns is None and layout == 'paragraphs' and item.display and not item.display.break_after
+            and len(parts) >= 3 and len(item.text) >= 600):
+        # A single heading needs no subtitle band. Use only space under the
+        # actual title and keep the footer and the reserved page unchanged.
+        edge = max((ph.top.inches+ph.height.inches for ph in slide.placeholders
+                    if ph.has_text_frame and ph.text.strip()),default=top)
+        lift = max(0,min(.28,top-edge-.12))
+        for pt in ((BODY_PT,15,14) if item.display.fit_body else (BODY_PT,)):
+            columns = _reading_columns(parts,width,capacity+lift,pt)
+            if columns:
+                body_pt,top,y = pt,top-lift,y-lift
+                break
     if columns is None:
         single_width = width - .34 if layout == 'timeline' else width
         single = _column_geometry(parts, single_width, capacity)
@@ -320,6 +355,9 @@ def render_structured_profile(presentation, title, item, *, notes=''):
                         size=HEADING_PT, bold=True, color=FOURIER_PURPLE)
         heading.name = 'brief:heading'
         heading.text_frame.paragraphs[0].line_spacing = Pt(HEADING_PT * LINE_HEIGHT_FACTOR)
+        if len(columns) == 2 and getattr(slide, '_ada_consulting',False):
+            from .decision_style import row_separator
+            row_separator(slide,top+heading_height,y,x=.65,width=width)
     for x, column_width, copy, heights, gap_y in columns:
         cursor = y
         for text, height in zip(copy, heights):

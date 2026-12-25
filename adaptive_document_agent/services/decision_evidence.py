@@ -213,6 +213,8 @@ def check_plan(result, draft, inventory, focus_pages, *, templates=None, strict_
             split_rows(exhibit,inventory)
         elif len({inventory[k].periods for k in rows}) != 1:
             raise ValueError(f'Exhibit {n} mixes different reporting windows: {rows}')
+        if exhibit.layout=='paired_table' and len(inventory[rows[0]].periods)!=2:
+            raise ValueError('An extended comparison requires exactly two matched periods.')
         if exhibit.layout=='matrix':
             matrix_groups(exhibit, inventory)
         if frozenset(rows) in seen:

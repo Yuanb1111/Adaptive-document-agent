@@ -23,10 +23,21 @@ def assessment(summary, ratings, a, b, source, before, after, budget):
                      f"{state(gates['presentation'])} | {proof['bound_units']}/{proof['required_units']} | "
                      f"{proof['slides']} | {proof['native_charts']} |")
     lines.extend(["",
-        "出处统计包括分析页主结论、正文要点和图表展项。研究底稿和公司介绍另行审查，不并入该分母。", "",
+        "出处统计包括分析页主结论、正文要点和图表展项。研究底稿和公司介绍另行审查，不并入该分母。", ""])
+    for item in source.get("shared_percentage_headers",{}).values():
+        proof = item["proof"]
+        lines.extend([
+            f"PDF 第 {proof['page']} 页有 {len(set(item['displayed']))} 个展示值引用了跨列百分号。"
+            "部分原始列标签未识别这个共用单位。程序保留了原始标签，并独立核对原页年份、百分号位置、"
+            f"逐行数字和全部 {len(proof['observation_ids'])} 个有效观测值的单位、符号与期间。", ""])
+    lines.extend([
         f"两组使用相同的 {a['verified_series_cells']} 个去重财务序列单元格。"
         f"其中 {source['uniquely_located']} 个通过第二套 PDF 解析器精确定位到唯一行名与完整数值序列。"
-        f"有 {len(source['manual_review'])} 行需要查看原页。期间、合并口径、单位、审计状态和经济含义仍需单独核对。",
+        f"有 {len(source['manual_review'])} 行需要查看原页。", "",
+        f"正文中有 {source['narrative']['total']} 处数字或日期引用，按出现次数统计。"
+        f"其中 {source['narrative']['uniquely_located']} 处可在第二次解析中按上下文或整行定位，"
+        f"{len(source['narrative']['manual_review'])} 处需查看原页。"
+        "精确定位只证明原文位置，期间、合并口径、单位、审计状态和经济含义仍需单独核对。",
         "", "本次没有独立人工标注集，暂不报告整体财务准确率或重大矛盾召回率。"
         "一份文件也无法估计跨项目平均成本和自动完成率。", "", "## 匿名换序评审", "",
         "| 顺序 | 研究表现较好 | 叙事表现较好 |", "| --- | --- | --- |",

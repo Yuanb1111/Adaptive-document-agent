@@ -41,6 +41,25 @@ def continuation(event=CHANGE, link=RESUMED, offset=None, *, between="", before_
     return scoped(case)
 
 
+def test_predicate_only_offset_keeps_the_exact_link_and_full_context():
+    case = continuation(offset=OFFSET)
+    graph(case)['branches'][0]['link'] = 'primarily due to'
+    graph(case)['branches'][1]['link'] = 'partially offset by'
+    edge = resolved(case).causal.graph.branches[1]
+    assert edge.role == 'offsets' and edge.link.text == 'partially offset by'
+    assert case[0].pages[1][edge.link.start:edge.link.end] == edge.link.text
+    assert case[0].pages[1][:edge.link.start].endswith('This was ')
+
+
+@pytest.mark.parametrize('opening', ['This was not ', 'The loss was ', 'This might be ',
+                                     'Other receipts also fell. This was ', 'This was also '])
+def test_predicate_only_offset_cannot_omit_a_qualifier_or_new_event(opening):
+    case = continuation(offset=opening+'partially offset by')
+    graph(case)['branches'][1]['link'] = 'partially offset by'
+    with pytest.raises(ValueError):
+        resolved(case)
+
+
 @pytest.mark.parametrize("event,link,offset", [
     (CHANGE, RESUMED, None), (CHANGE, RESUMED, OFFSET), (LEVELS, NAMED, None),
     (LEVELS, NAMED.replace("increases in", "increases\nin"), None),

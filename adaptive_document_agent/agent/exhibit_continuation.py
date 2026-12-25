@@ -179,12 +179,16 @@ def continued_marker(proof, event, links, graph, plan):
     covered = {link}
     if len(following) > 1 and _resumed_offset(following[1], plan):
         next_sentence = following[1]
-        offsets = {b.link for b in graph.branches if b.link.start == next_sentence.start}
+        offsets = {b.link for b in graph.branches if not b.parent and b.role == 'offsets'
+                   and next_sentence.start <= b.link.start < b.link.end <= next_sentence.end}
         if len(offsets) != 1 or not _adjacent(proof, following[0], next_sentence):
             raise ValueError("Missing continued counterweight")
         offset, = offsets
+        # The submitted reference remains the exact predicate. Test the real
+        # opening from the adjacent sentence, including its pronoun and verb.
+        opening = next_sentence.text[:offset.end-next_sentence.start]
         if not re.fullmatch(r"(?:this|it|these) (?:was|were|is|are) (?:(?:partly|partially|fully|entirely) )?"
-                            r"(?:offset|counterbalanced) by", " ".join(keys(offset.text))):
+                            r"(?:offset|counterbalanced) by", " ".join(keys(opening))):
             raise ValueError("An offset cannot change the resumed subject or direction")
         _covered(next_sentence, offset, graph, "offsets")
         covered.add(offset)

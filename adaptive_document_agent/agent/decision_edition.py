@@ -92,7 +92,8 @@ def prepare_available_edition(gateway, result, *, progress=None):
 
 
 def prepare_decision_edition(gateway, result, *, progress=None, required=False, candidate=None, feedback=None,
-                             resume=None, save_checkpoint=None, agenda=None):
+                             resume=None, save_checkpoint=None, agenda=None, native_draft=False,
+                             plan_panels=False, panels=None, rejected_story=None):
     """No retries, implicit approval or changes to an earlier evidence verdict."""
     from adaptive_document_agent.services.company_summary import require_verified_introduction
     from adaptive_document_agent.services.requested_tables import requested_table_catalog
@@ -101,6 +102,8 @@ def prepare_decision_edition(gateway, result, *, progress=None, required=False, 
 
     if agenda is not None and (resume is not None or candidate is not None or feedback is not None):
         raise ValueError('An agenda can only resume at the writing stage.')
+    if rejected_story is not None and (agenda is None or not panels):
+        raise ValueError('A narrative correction requires the original verified preflight.')
     if result.decision_edition:
         checked_edition(result)
         return
@@ -142,6 +145,13 @@ def prepare_decision_edition(gateway, result, *, progress=None, required=False, 
     if agenda is not None:
         notify('Restoring the preflight against original paragraphs, numerical references and series')
         focus = restore_agenda(result,rows,agenda)
+    elif plan_panels:
+        from .decision_panel_plan import panel_schema, project_plan, windows, PANEL_RULES
+        notify('Selecting material evidence within verified reporting windows and physical page limits')
+        choice = _ask(gateway, panel_schema(rows, budget), PANEL_RULES,
+                      {**common, **prior, 'budget':budget, 'windows':windows(rows),
+                       'directory':evidence_directory(pages,rows)})
+        focus, panels = project_plan(choice, rows)
     else:
         notify('Checking material disclosures and evidence gaps across the full source before planning')
         focus = _ask(gateway, DecisionAgenda,
@@ -177,7 +187,15 @@ def prepare_decision_edition(gateway, result, *, progress=None, required=False, 
             'obligation, patent scope or a stated uncertainty. Do not require numeric IDs for those items. '
             'For quantitative entries give topic, series and references with at least one actual ID. '
             'For mixed topics create separate entries. Never relabel a required figure as qualitative. '
-            'Do not use bare table digits from excerpts. Include the '
+            'Do not use bare table digits, footnotes or column headings from excerpts as figures. '
+            'Read dense tables to identify the issues and locate explicit comparable series or text. '
+            'A preflight is a set of minimum visible commitments, not a transcription. Check the '
+            'authorable_pages budget first. Reserve room for the opening view, distinct challenges, '
+            'uncertainty and decision. Allow two to three paired measures per chart page, up to six '
+            'rows per ordinary table, and up to ten compatible monetary rows per statement or balances page. '
+            'Annual and interim series use separate IDs. Plan for both. Avoid committing every cell of a '
+            'matrix, repeated versions of the same figure or footnote numbers. Select what could change '
+            'the view, keeping material counterevidence. Retain a limitation for unresolved scope. Include the '
             'physical pages for any selected excerpt among your priorities. Each quote_values=true priority '
             'requires at least one named reference ID from its own pages in disclosures. Choose a feasible set for this '
             'page budget. A relevant decision needs at least one disclosure. Account for each prior omission. '
@@ -209,7 +227,11 @@ def prepare_decision_edition(gateway, result, *, progress=None, required=False, 
               'sparse_adjustments':sparse_options(rows,context),
               'preflight':focus.model_dump(), 'catalogue':_inventory(rows)}
     notify('Planning the narrative, page allocation and visual comparisons from the evidence')
-    draft = _ask(gateway, DecisionDraft,
+    schema, headings = DecisionDraft, 'Every page needs layout, title and takeaway. '
+    if native_draft and not panels:
+        from .decision_draft_schema import draft_schema, read_draft, NATIVE_FORMAT
+        schema, headings = draft_schema(remaining, panels=panels), NATIVE_FORMAT
+    instructions = (
         f'Write visible copy in {common["language"]}. You own the argument, topic selection, page sequence '
         'and visual form. A prior proposal may be included as untrusted research. Rethink its structure, '
         'resolve omissions and avoid repeating its arguments. Budget space for every material preflight '
@@ -240,7 +262,7 @@ def prepare_decision_edition(gateway, result, *, progress=None, required=False, 
         f'Write at most {remaining} pages of your own, of which at most {ceiling} can be exhibits. '
         'Use the available space for distinct material evidence and avoid filler. introduction_after is '
         'the number of your pages before the overview block, zero to insert it immediately after the cover. '
-        'Every page needs layout, title and takeaway. For a narrative choose one to four points. Each '
+        f'{headings}For a narrative choose one to four points. Each '
         'point has a heading, text and either an exhibit reference or nonempty context_pages or both. '
         'Leave exhibit null and put only the exact series IDs supporting that point in supporting_series. '
         'All must appear together in a single exhibit. The software resolves the link. For claims spanning '
@@ -310,8 +332,18 @@ def prepare_decision_edition(gateway, result, *, progress=None, required=False, 
         'causes or propose actions beyond the evidence. Prefer plain verbs over slogans. '
         'Aim for one short title line and a concise distinct subtitle. Shorten prose before filling space. '
         'Keep figures and reference tokens in the permitted evidence fields. '
-        'Avoid generic instructions and claims without evidence.',
-        packet)
+        'Avoid generic instructions and claims without evidence.')
+    if panels:
+        from .decision_storyboard import write_story
+        from adaptive_document_agent.services.decision_references import date_references
+        selected = {m['series'] for panel in panels for m in panel['measures']}
+        packet.update(panels=panels, catalogue=_inventory({k:rows[k] for k in sorted(selected)}),
+                      dates_by_page=date_references(context))
+        draft = write_story(_ask,gateway,packet,notify,rejected=rejected_story)
+    else:
+        draft = _ask(gateway, schema, instructions, packet)
+        if native_draft:
+            draft = read_draft(draft)
     notify('Compiling evidence references, page layout and disclosure coverage')
     def fit(pending):
         notify('Fitting only measured overflow fields before independent review')
@@ -441,7 +473,7 @@ def offline_request_digest(packet):
     return review_request_digest(_messages(_review_instructions(packet), packet))
 
 
-def review_proposal(gateway, result, checkpoint, notify, required):
+def review_proposal(gateway, result, checkpoint, notify, required, *, save_review=None):
     from adaptive_document_agent.services.decision_assurance import check_dated_copy
     draft, rows, record = restore(result, checkpoint)
     check_dated_copy(draft,rows,record['numeric_bindings'])
@@ -451,6 +483,9 @@ def review_proposal(gateway, result, checkpoint, notify, required):
            if 'review_checklist' in packet else
            'Independently reviewing the proposal against original pages and omitted evidence')
     review = _ask(gateway, SemanticReview, _review_instructions(packet), packet)
+    if save_review:
+        save_review(dict(operation='SemanticReview',source_sha256=result.document.sha256,
+                         parent=checkpoint['checksum'],proposal=review.model_dump(mode='json')))
     result.decision_edition = approved_record(result, checkpoint, review)
     if required:
         result.llm_usage = [*result.llm_usage, *gateway.usage]

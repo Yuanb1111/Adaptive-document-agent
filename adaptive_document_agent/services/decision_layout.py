@@ -14,7 +14,7 @@ def line_count(text, width, pt):
 
 def paired_row_style(page):
     """Font, vertical inset and total padding shared by fit and serialization."""
-    if page.layout in ('annual_and_balances','statement'):
+    if page.layout in ('annual_and_balances','statement','paired_table'):
         extra = len(page.reconciliation.additional) if page.reconciliation else 0
         count = len(page.measures) + extra + (2 if page.layout=='annual_and_balances' else 1)
         available = 6.25-content_top(page)-max(.62,.295*line_count(page.implication,11.28,16)+.07)-.13
@@ -180,7 +180,7 @@ def editorial_fields(draft, *, standard_only=False):
         key = f'pages.{i}.'
         # Two table headers consume extra height. Reserve both before asking
         # for a copy fit so the native writer can keep its normal row font.
-        paired = page.layout=='annual_and_balances'
+        paired = page.layout in ('annual_and_balances','paired_table')
         dense = paired and len(page.measures)>=11
         yield from measure(key, page, 'title', 8.91, 32, 1 if dense else 2)
         yield from measure(key, page, 'takeaway', 8.91, 18, 1 if dense else 3)
@@ -203,7 +203,7 @@ def editorial_fields(draft, *, standard_only=False):
                 for j, extra in enumerate(page.reconciliation.additional):
                     yield from measure(f'{key}reconciliation.additional.{j}.', extra, 'label', 3.74, 13, 1)
             for j, m in enumerate(page.measures):
-                if page.layout in ('statement','balances','annual_and_balances'):
+                if page.layout in ('statement','balances','annual_and_balances','paired_table'):
                     yield from measure(f'{key}measures.{j}.', m, 'label', 3.72, size,
                                        2 if page.layout=='statement' else 1)
                     continue

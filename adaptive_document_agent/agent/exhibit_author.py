@@ -2,10 +2,10 @@
 from dataclasses import dataclass
 import json
 
-from pydantic import ConfigDict, create_model
+from pydantic import ConfigDict, ValidationError, create_model
 
 from adaptive_document_agent.models import ValidationIssue
-from adaptive_document_agent.services.llm.exceptions import LLMResponseError
+from adaptive_document_agent.services.llm.exceptions import LLMResponseError, LLMStructuredOutputError
 
 from .chart_driver_periods import FACT_PERIOD_RULES
 from .exhibit_components import component_choices
@@ -33,7 +33,8 @@ PLAN_RULES = (
     "option from table_contrasts for this finding only. Cite both passages. Empty options mean no "
     "table relation is available. Never treat a cumulative, adjusted or differently dated amount as a "
     "same-column total. A prose group must literally include the item in its name and the item must "
-    "also be independently cited. Otherwise set contrast to null and name the limitation supported "
+    "also be independently cited. For every contrast, qualification.subject must contain the full "
+    "literal item name. Otherwise set contrast to null and name the limitation supported "
     "by its own passages. Do not drop material qualifications. "
     "Attribute the detail's movement to the item even if the display metric names a group. "
     "Preserve material offsets, contrary developments and changes in reporting basis. Separate distinct "
@@ -149,7 +150,11 @@ QUOTATION_RULES = (
     "prefer drivers={\"sentence_ids\":[...]} to print a material source explanation, definition "
     "or caveat unchanged. Read the entire original_passages paragraph. Each key in display_sentences "
     "identifies one complete sentence in that paragraph, e.g. p12.3/2. Copy only an issued key. "
-    "Use the passage key without the slash in judgment and qualification. Select one short, "
+    "Only sentence_ids accepts a key with a slash. In passages use the parent paragraph IDs "
+    "from original_passages. For changes within a list of offsets, preserve the entire relationship "
+    "to its parent. Do not borrow dates from another measure or describe a partial change as the "
+    "only cause. When the item has no separate supporting comparison, retain its context as a "
+    "qualification without asserting an independent causal movement. Select one short, "
     "self-contained sentence (two only if indispensable) about this finding. Preserve qualifications, "
     "counterevidence, affected measure and timing. A sentence requiring an unstated antecedent or a "
     "missing offset is unsuitable. Quote complex explanations in the source's own words, especially "
@@ -173,7 +178,11 @@ WORDING_RULES = (
     "If needed for space, set a secondary phrase to null. Always keep the selected node, all offsets, "
     "their ancestors, and at least one contributing sibling alongside each offset. "
     "The application preserves signs, parentage and offsets when joining phrases. Keep the complete "
-    "driver within 600 characters. If revisiting a legacy reason, use graph_reason when supplied, "
+    "driver within 600 characters. When copy_lengths is present, all full phrases together exceed "
+    "the reason_budget. Prefer the compact_option when it fits: set phrase to null for each of its "
+    "null_nodes while still returning each node once. Keep the main effects and counterweights. "
+    "If it still exceeds the budget, choose a smaller supported subset or shorter literal phrases. "
+    "If revisiting a legacy reason, use graph_reason when supplied, "
     "otherwise preserve the via phrases in order before the exact anchor and end with punctuation. "
     "Keep a table component's movement distinct from its total. "
     "Use a short, specific question about future feasibility or risk and a separate limitation "
@@ -266,7 +275,20 @@ def planned_exhibits(gateway, order, omissions, catalog, source, evidence, packe
             # Local and non-native routes get the same required, closed fields.
             schema = create_model(schema.__name__, __config__=ConfigDict(extra="forbid", strict=True),
                                   **{k: (v.annotation, ...) for k, v in schema.model_fields.items()})
-        return gateway.generate_structured(messages, schema, stage="presentation", allow_repair=False)
+        try:
+            return gateway.generate_structured(messages, schema, stage="presentation", allow_repair=False)
+        except LLMStructuredOutputError as exc:
+            # Preserve the failed receipt and prevent an invalid citation from
+            # being presented as an undifferentiated JSON formatting problem.
+            cause = exc.__cause__
+            if isinstance(cause, ValidationError) and any(
+                    error["type"] in {"literal_error", "string_pattern_mismatch"}
+                    and error["loc"][-2:-1] == ("passages",)
+                    for error in cause.errors(include_input=False, include_url=False)):
+                raise LLMStructuredOutputError(
+                    "A cited exhibit paragraph was not among the verified options for this request.",
+                    response=exc.response) from exc
+            raise
 
     menus, contrasts, quotes = {}, {}, {}
     quote_options = {}
@@ -285,7 +307,8 @@ def planned_exhibits(gateway, order, omissions, catalog, source, evidence, packe
                 packet["display_sentences"] = {k: " ".join(q.text.split()) for k, q in quote_options.items()}
         rules = PLAN_RULES + (QUOTATION_RULES if quote_options else "")
         response = request([dict(role="system", content=rules), *requirements, writing_message(packet),
-                            *feedback], plan_schema(order, fresh=fresh, quotations=quote_options))
+                            *feedback], plan_schema(order, fresh=fresh, quotations=quote_options,
+                                                    passages=packet.get("original_passages")))
         submitted = {ref: getattr(response, ref) for ref in order}
     else:
         submitted = {ref: retained[ref].plan for ref in order}

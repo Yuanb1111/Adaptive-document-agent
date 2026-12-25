@@ -11,6 +11,8 @@ from pptx.util import Inches
 from adaptive_document_agent.models.chart import ChartPlan
 from adaptive_document_agent.models.decision import Exhibit
 from .decision_layout import chart_width, columns, point_offsets
+from .decision_chart_labels import use_horizontal, style_horizontal, verify_orientation
+from .decision_assurance import common_qualifications
 from .chart_comparison_layout import align_comparison_axes
 from .decision_evidence import authored_copy, checked_edition
 from .decision_passages import passage_notes
@@ -41,6 +43,19 @@ def _point_sources(result, index, page, draft, rows):
 
 def _source(pages):
     return 'PDF  ' + ', '.join(str(p) for p in pages)
+
+
+def _exhibit_source(result,exhibit,rows):
+    refs = _source(_pages(exhibit,rows))
+    # A bare page citation is language-neutral, including in older chart
+    # checkpoints without a language profile. Resolve only visible wording.
+    labels = common_qualifications(exhibit,rows,False)
+    if labels and _chinese(result):
+        labels = common_qualifications(exhibit,rows,True)
+    footer = '     ·     '.join((refs,*labels))
+    if len(wrap_copy(footer,10.85,10)) > 1:
+        raise ValueError('The period qualifications exceed the visible source line.')
+    return footer
 
 
 def _caption(series):
@@ -93,7 +108,7 @@ def reviewed_display(result):
     draft, rows = checked_edition(result)
     yield from authored_copy(draft)
     for x in draft.exhibits:
-        yield _source(_pages(x, rows))
+        yield _exhibit_source(result,x,rows)
         for m in x.chart_measures:
             s = rows[m.series]
             yield _caption(s)
@@ -146,7 +161,8 @@ def _charts(slide, exhibit, rows, top, bottom):
              y+.36 if narrow else y, width if narrow else 1.60, .33,
              15, bold=True, color=PRIMARY, align='left' if narrow else 'right')
         values = list(series.observations)
-        chart = ChartPlan(id=f'decision_series_{m.series}', title=m.label, chart_type=m.mark,
+        mark = "horizontal_bar" if use_horizontal(m,series,width) else m.mark
+        chart = ChartPlan(id=f'decision_series_{m.series}', title=m.label, chart_type=mark,
                           question=exhibit.title, observation_ids=[o.id for o in values],
                           source_pages=series.pages)
         chart_y = y + (.71 if narrow else .40)
@@ -160,6 +176,9 @@ def _charts(slide, exhibit, rows, top, bottom):
             latest_column(shape.chart)
         panels.append((shape.chart, values, scale, unit, rect))
     align_comparison_axes(panels)
+    for m,(chart,_,_,_,rect) in zip(measures,panels,strict=True):
+        if use_horizontal(m,rows[m.series],width):
+            style_horizontal(chart,rect)
 
 
 def _table(slide, exhibit, rows, top, bottom, chinese):
@@ -177,7 +196,7 @@ def _table(slide, exhibit, rows, top, bottom, chinese):
         from .decision_balances import split_rows
         annual,_ = split_rows(exhibit,rows)
         header_rows.add(len(annual)+1)
-    if exhibit.layout in ('statement','balances','annual_and_balances'):
+    if exhibit.layout in ('statement','balances','annual_and_balances','paired_table'):
         first = [3.88,1.74]
     count = len(values[0]) - len(first)
     widths = first + [(width-sum(first))/count] * count
@@ -215,7 +234,7 @@ def _table(slide, exhibit, rows, top, bottom, chinese):
             _cell_style(cell, fill=fill, color=ink, size=pt,
                         bold=header or j == 0 or focus or (not is_unit and subtotal))
             table_edges(cell, header=header, subtotal=subtotal, final_row=i == len(values)-1)
-            if exhibit.layout in ('annual_and_balances','statement'):
+            if exhibit.layout in ('annual_and_balances','statement','paired_table'):
                 # Keep both insets inside the measured row allowance above.
                 # A viewer can grow a row past the stored shape bounds otherwise.
                 cell.margin_top = cell.margin_bottom = Inches(inset)
@@ -263,7 +282,8 @@ def _exhibit(deck, result, n, exhibit, rows):
         row_separator(slide, bottom, bottom+.11)
         _put(slide, 'implication', exhibit.implication, .47, bottom+.11, 11.6, copy_h, 16,
              color=DEEP_PURPLE)
-        _footer(slide, pages)
+        _put(slide,'source',_exhibit_source(result,exhibit,rows),
+             .47,6.30,10.85,.20,10,color=MUTED)
         slide.notes_slide.notes_text_frame.text = 'Sources\n' + '\n'.join(
             json.dumps(s.record(), ensure_ascii=False) for s in selected)
         if exhibit.layout=='statement':
@@ -356,6 +376,7 @@ def verified_charts(slide, exhibit, rows):
     for pos, (measure, shape) in enumerate(zip(exhibit.chart_measures, charts, strict=True)):
         series = rows[measure.series]
         chart = shape.chart
+        verify_orientation(chart,measure,series,shape.width.inches,shape.height.inches)
         if (shape.name != f'chart:decision_series_{measure.series}' or len(chart.series) != 1
                 or chart.series[0].name != measure.label
                 or tuple(c.label for c in chart.plots[0].categories) != series.periods
@@ -425,6 +446,8 @@ def verify_saved(payload, result):
             raise ValueError('The saved exhibit position differs from its evidence audit.')
         if slide.name != prefix+str(exhibit_id) or language_copy_key(page.implication) not in visible:
             raise ValueError('The approved exhibit sequence or interpretation changed.')
+        if language_copy_key(_exhibit_source(result,page,rows)) not in visible:
+            raise ValueError('The cited source or its period qualification changed.')
         verified_charts(slide, page, rows)
         tables = [sh.table for sh in slide.shapes if sh.has_table]
         if len(tables) != int(page.layout != 'charts'):

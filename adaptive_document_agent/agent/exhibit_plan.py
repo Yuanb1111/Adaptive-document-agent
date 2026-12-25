@@ -3,6 +3,7 @@ from typing import Annotated, Literal, get_args
 
 from pydantic import Field, create_model, field_validator
 from pydantic.json_schema import SkipJsonSchema
+from typing_extensions import TypeAliasType
 
 from adaptive_document_agent.services.claim_facts import Fact, Role, TableComponent
 from adaptive_document_agent.services.llm.structured import StrictStructuredOutput as Closed
@@ -17,6 +18,7 @@ from .exhibit_declarations import (
     ScopedDurationLimit, SubjectPredicate, WiderEffect,
 )
 from .exhibit_causality import ArchivedMovement, Movement, QuotedMovement
+from .exhibit_graph_copy import graph_length_options
 from .exhibit_basis import SeriesBasis, verify_basis, verify_basis_copy
 from .exhibit_components import bind_component, total_label
 from .exhibit_effects import EffectLink, MemberLink, SourcedEffect, verify_effect_link
@@ -208,6 +210,10 @@ class ExhibitPlan(Closed):
                 locked["forms"] = {
                     key: dict(opening=prefix + effect, links=links) for key, (prefix, effect, links)
                     in forms(locked["subject"], driver.movement.direction).items() if key in allowed}
+                if isinstance(driver.movement, Movement):
+                    sizes = graph_length_options(driver.movement.graph, locked["forms"])
+                    if sizes:
+                        locked["copy_lengths"] = sizes
             data["drivers"][f"driver_{i}"] = locked
         return data
 
@@ -464,12 +470,38 @@ class QuotedPlan(Closed):
         return plan, [menu[key] for key in self.drivers.sentence_ids]
 
 
-def plan_schema(order, *, fresh=False, quotations=None):
-    page = SubmittedPlan if fresh else ExhibitPlan
-    if fresh and quotations:
-        quoted = create_model("VerbatimPlan", __base__=QuotedPlan, drivers=(selection_schema(quotations), ...))
-        page = quoted | SubmittedPlan
-    return _schema("SelectedExhibitFacts", {ref: page for ref in order})
+def plan_schema(order, *, fresh=False, quotations=None, passages=None):
+    """Keep topic citations and verbatim sentence choices in disjoint namespaces."""
+    from adaptive_document_agent.services.llm.native_schema import inspect_schema
+
+    refs = tuple(order)
+    if not fresh:
+        return _schema("SelectedExhibitFacts", {ref: ExhibitPlan for ref in refs})
+
+    def build(key=None):
+        topics = {}
+        if key is not None:
+            for name, base in (("judgment", Question), ("qualification", Limit)):
+                topic = create_model("Cited" + base.__name__, __base__=base,
+                    passages=(list[key], Field(min_length=1, max_length=8,
+                        description="Paragraph IDs from original_passages only. No sentence suffix.")))
+                topics[name] = (topic, ...)
+        page = create_model("CitedPlan", __base__=SubmittedPlan, **topics) if topics else SubmittedPlan
+        if quotations:
+            quoted = create_model("VerbatimPlan", __base__=QuotedPlan,
+                                  drivers=(selection_schema(quotations), ...), **topics)
+            page = quoted | page
+        return _schema("SelectedExhibitFacts", {ref: page for ref in refs})
+
+    if not passages or not quotations:
+        return build()
+    # Never remove options to fit provider enum limits. The original span
+    # lookup below still verifies membership, uniqueness and actual evidence.
+    if len(passages) <= 1000:
+        schema = build(TypeAliasType("ExhibitParagraph", Literal[tuple(passages)]))
+        if not inspect_schema(schema.model_json_schema()).needs_compact_choices:
+            return schema
+    return build(Annotated[str, Field(pattern=r"^p[0-9]+\.[0-9]+$")])
 
 
 def wording_schema(plans, *, drivers_only=False):

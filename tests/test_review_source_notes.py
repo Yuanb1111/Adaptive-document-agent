@@ -32,6 +32,47 @@ def test_cited_table_note_preserves_measurement_and_original_period():
         render_source_note(note,result,{1})
 
 
+@pytest.mark.parametrize('fault', [None, 'label', 'other_parent', 'other_section', 'wrong_key',
+                                   'detached', 'column', 'date', 'duplicate', 'raw', 'line', 'sign'])
+def test_dated_category_with_an_explicit_section_keeps_the_printed_label(fault):
+    result, note = note_data()
+    obs, = result.observations
+    page, = result.document.pages
+    table, = page.tables
+    label = 'Provisions due within one year'
+    obs.metric_original = obs.parent_section = 'Provisions'
+    obs.dimensions = {'category': label}
+    obs.category_dimensions = dict(obs.dimensions)
+    obs.row_id = 1
+    obs.evidence[0].row_label = label
+    obs.evidence[0].column_label = 'Closing'
+    table.headers = ['Category', 'Closing']
+    table.rows = [NS(page=2, cells=['Provisions', None], alignment_status='resolved'),
+                  NS(page=2, cells=[label, '12'], alignment_status='resolved')]
+    table.raw_cells = [r.cells[:] for r in table.rows]
+    table.raw_body_lines = ['Provisions', label + ' 12']
+    page.text = note.sentence + '\n\nUSD in thousands\n' + '\n'.join(table.raw_body_lines)
+    note.cells[0].row_label = label
+    if fault == 'label': note.cells[0].row_label = 'Provisions'
+    if fault == 'other_parent': obs.parent_section = 'Payables'
+    if fault == 'other_section': table.rows.insert(1, NS(page=2, cells=['Other', None]))
+    if fault == 'other_section': obs.row_id = 2
+    if fault == 'wrong_key': obs.category_dimensions['category'] = 'Other'
+    if fault == 'detached': obs.evidence[0].row_label = 'Other'
+    if fault == 'column': obs.evidence[0].column_label = 'Opening'
+    if fault == 'date': table.column_periods[1] = '2025-09-30'
+    if fault == 'duplicate': page.text += '\n' + table.raw_body_lines[-1]
+    if fault == 'raw': table.raw_cells[-1][1] = '21'
+    if fault == 'line': table.raw_body_lines[-1] = 'Other 12'
+    if fault == 'sign': page.text = page.text.replace(' 12', ' (12)')
+    if fault:
+        with pytest.raises(ValueError):
+            render_source_note(note, result, {2})
+    else:
+        text, ids = render_source_note(note, result, {2})
+        assert ids == {'a'} and label + ' (2024-06-30): USD 12 thousand.' in text
+
+
 @pytest.mark.parametrize('fault', [None, 'category', 'header', 'column', 'period', 'unit', 'raw', 'value', 'year'])
 def test_percentage_cell_needs_its_row_column_units_and_own_year(fault):
     result, note = note_data()

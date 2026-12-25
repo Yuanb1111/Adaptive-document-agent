@@ -45,6 +45,28 @@ def test_issued_choices_are_shared_by_both_routes_and_do_not_contain_source_text
 
 
 @pytest.mark.parametrize('native', [True, False])
+@pytest.mark.parametrize('oversized', [True, False])
+def test_complete_multiblock_reads_have_only_one_boundary_per_part(native, oversized):
+    blocks, raw = partition()
+    if oversized:
+        blocks[-1].text += '\nmore' * 1100
+    schema = schema_for(route(native), blocks, starts_only=True)
+    inspect_schema(schema.model_json_schema()).require_capacity()
+    response = schema.model_validate(raw)
+    audit = {}
+    located = compile_ranges(response, blocks, whole_batch_audit=audit)
+    assert located.parts[2].end_line == 4
+    assert located.parts[-1].end_line == len(blocks[-1].text.splitlines())
+    assert len(audit['partition_ranges']) == len(raw['parts'])
+    raw['parts'][0]['last_ref'] = raw['parts'][1]['first_ref']
+    with pytest.raises(ValidationError):
+        schema.model_validate(raw)
+    # A conflicting original submission still fails when read from an archive.
+    with pytest.raises(ValueError, match='conflicts'):
+        compile_ranges(SummaryReadBatch.model_validate(raw), blocks, whole_batch_audit={})
+
+
+@pytest.mark.parametrize('native', [True, False])
 @pytest.mark.parametrize('key', ['first_ref', 'last_ref', 'block_id'])
 def test_near_matches_are_never_accepted(key, native):
     blocks, raw = partition()

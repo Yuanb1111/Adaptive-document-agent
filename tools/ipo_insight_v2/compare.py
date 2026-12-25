@@ -13,7 +13,7 @@ from .meter import account, write_report
 from .publication import export_checked, research_report
 from .research import research
 from .scope import baseline, describe
-from .source_audit import inspect_rows
+from .source_audit import inspect_rows, require_source_matches
 
 
 def ledger_check(ledger, folder):
@@ -24,7 +24,8 @@ def ledger_check(ledger, folder):
     if (len(rows) != 1 or rows[0]["state"] not in ("historical", "settled")
             or rows[0]["model"] != LUNA or rows[0]["requests"] != proof["transmissions"]
             or rows[0]["inputs"] != proof["totals"]["input_tokens"]
-            or rows[0]["outputs"] != proof["totals"]["output_tokens"]):
+            or rows[0]["outputs"] != proof["totals"]["output_tokens"]
+            or rows[0]["cached_input"] != proof["totals"]["cached_input_tokens"]):
         raise BudgetStop("The live baseline is missing from the shared account")
 
 
@@ -57,9 +58,8 @@ def run(args):
     print("Reopening the exported Luna presentation and financial evidence", flush=True)
     a = trace(original, args.baseline / "live")
     original_rows = inspect_rows(raw, original)
-    if original_rows["total"] != a["verified_series_cells"]:
-        raise ValueError("The independent source audit omitted a displayed observation")
     save(args.directory / (args.baseline.name + "-financial-rows.json"), original_rows)
+    require_source_matches(original_rows, a)
     output = args.directory / args.run
     session = Experiment(args.directory, output, original.document.sha256, args.env)
     summary = dict(complete=False, baseline=args.baseline.name, source=original.document.sha256,
@@ -77,7 +77,9 @@ def run(args):
         b = trace(revised, output)
         save(output / "B_evidence.json", b)
         verify_pair(a, b)
-        if inspect_rows(raw, revised) != original_rows:
+        revised_rows = inspect_rows(raw, revised)
+        require_source_matches(revised_rows, b)
+        if revised_rows != original_rows:
             raise ValueError("The two financial source audits disagree")
         ratings = compare(session, original, revised)
         gates = {arm:outcome(proof, ratings, arm) for arm,proof in (("A",a),("B",b))}

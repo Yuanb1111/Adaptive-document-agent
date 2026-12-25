@@ -7,6 +7,7 @@ from .decision_render import (
     _charts, _chinese, _exhibit_frame, _pages, _table, verified_charts, verified_table,
 )
 from .decision_statements import statement
+from .decision_assurance import common_qualifications
 
 
 def _read_table(slide, exhibit, rows, chinese):
@@ -78,11 +79,14 @@ def _statement_sources(exhibit, rows, matrix):
 def visible_exhibits(result,draft,rows):
     """Table-only sources carry metadata, never a second sparse grid of numeric cells."""
     exhibits = draft.exhibits
-    chinese = _chinese(result) if any(e.layout!='charts' for e in exhibits) else False
+    localized = any(e.layout!='charts' or common_qualifications(e,rows,False) for e in exhibits)
+    chinese = _chinese(result) if localized else False
     grids, panels = _native_views(exhibits, rows, chinese)
     visible = {}
     for n,e in enumerate(exhibits,1):
         view = dict(title=e.title,pdf=_pages(e,rows))
+        if qualifications := common_qualifications(e,rows,chinese):
+            view['visible_period_qualifications'] = qualifications
         if e.chart_measures:
             view['charts'] = [dict(rows[m.series].record(), label=panel['label'],
                                    caption=panel['unit'], displayed_change=panel['change'],

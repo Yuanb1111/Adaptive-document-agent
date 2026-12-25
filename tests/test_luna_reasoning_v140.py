@@ -27,6 +27,11 @@ def _policy(settings=None, *, model='gpt-6-luna', stage='presentation', operatio
     return request_reasoning_policy(settings or _settings(), model=model, stage=stage, operation=operation)
 
 
+def test_measured_paragraph_fit_is_editorial_only():
+    assert _policy(operation='SummaryParagraphFit')['options'] == {'reasoning_effort': 'low'}
+    assert _policy(operation='SemanticReview')['options'] == {}
+
+
 @pytest.mark.parametrize('operation', ['DecisionRevisions', 'CondensedDecisionFinding', 'CondensedDecisionHeading'])
 def test_scoped_decision_writing_keeps_independent_review_at_provider_default(operation):
     assert _policy(stage='report', operation=operation)['options'] == {'reasoning_effort':'low'}

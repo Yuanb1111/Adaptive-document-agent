@@ -146,8 +146,16 @@ class Reconciliation(ReaderCopy):
     additional: list[SparseAdjustment] = Field(default_factory=list,max_length=5)
 
 
+EXHIBIT_LIMITS = {
+    'charts': (1, 3), 'table': (2, 6), 'chart_table': (2, 4), 'matrix': (4, 9),
+    'statement': (2, 10), 'balances': (2, 10), 'annual_and_balances': (3, 16),
+    'paired_table': (7, 12),
+}
+
+
 class Exhibit(Headline):
-    layout: Literal['charts', 'table', 'chart_table', 'matrix', 'statement', 'balances', 'annual_and_balances']
+    layout: Literal['charts', 'table', 'chart_table', 'matrix', 'statement', 'balances',
+                    'annual_and_balances', 'paired_table']
     measures: list[Measure] = Field(min_length=1, max_length=16)
     implication: Copy
     context_pages: list[int] = Field(default_factory=list)
@@ -162,9 +170,7 @@ class Exhibit(Headline):
 
     @model_validator(mode='after')
     def validate_layout(self):
-        lower, upper = {'charts':(1, 3), 'table':(2, 6), 'chart_table':(2, 4),
-                        'matrix':(4,9),'statement':(2,10),'balances':(2,10),
-                        'annual_and_balances':(3,16)}[self.layout]
+        lower, upper = EXHIBIT_LIMITS[self.layout]
         if not lower <= len(self.measures) <= upper:
             raise ValueError(f'{self.layout} needs {lower} to {upper} measures.')
         if self.reconciliation is not None and (

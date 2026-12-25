@@ -36,7 +36,15 @@ def render_reviewed_summary(presentation, result, *, placement='body', decision=
                     paired_index = index + 1
                     continue
         source_visual = getattr(presentation, '_ada_source_visual', None)
-        if page.compact or plan.company.summary_review.max_intro_slides is not None:
+        group = None
+        if (decision and len(items)==1 and items[0].display and items[0].display.layout=='paragraphs'
+                and not items[0].display.break_after and len(items[0].text)>=600
+                and (not source_visual or index or page.compact or plan.company.summary_review.max_intro_slides is not None)):
+            from .summary_visual_layout import render_structured_profile
+            group = render_structured_profile(presentation,title,items[0],notes=notes,reading_columns=True)
+        if group is not None:
+            rendered = [group]
+        elif page.compact or plan.company.summary_review.max_intro_slides is not None:
             rendered = render_profile(presentation,title,items,notes=notes)
         elif index == 0 and source_visual:
             from .presentation_source_visual import render_profile_with_source

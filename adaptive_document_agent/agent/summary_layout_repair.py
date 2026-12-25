@@ -251,7 +251,18 @@ def paginate_draft(
                     if not allocations and not initial_coverage_errors:
                         from .summary_group_compression import overflow_groups
                         overflowing = overflow_groups(draft, record['layout_feedback'], review.max_intro_slides)
-            if choices:
+            fitted_copy = None
+            if (selected and over_budget and not attempt and not initial_coverage_errors
+                    and audit.get('reflowed_group_draft')
+                    and getattr(gateway, 'replays_responses', None) is False
+                    and gateway.supports_strict_schema('presentation')):
+                # Use the existing first repair slot, then remeasure the whole
+                # draft and submit it for the normal independent content review.
+                from .summary_fit_copy import fit_overflow
+                fitted_copy = fit_overflow(gateway, draft, catalog, review, record, cancelled=cancelled)
+            if fitted_copy is not None:
+                revised = fitted_copy
+            elif choices:
                 from .summary_layout_choices import choose_layout
                 revised = choose_layout(gateway, draft, catalog, review, record, choices, schema,
                                         cancelled=cancelled, instruction=instruction)

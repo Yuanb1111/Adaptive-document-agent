@@ -51,6 +51,7 @@ _SIMPLE_OPERATIONS = frozenset({("presentation", "IntroductionPages"), ("report"
                               # independent semantic, quantity and geometry gates.
                               ("presentation", "IntroductionAudienceReview"),
                               ("presentation", "SummaryLayoutPages"),
+                              ("presentation", "SummaryParagraphFit"),
                               ("presentation", "PhysicalBudgetSelection"),
                               ("presentation", "RetainedPhysicalBudgetSelection"),
                               ("presentation", "RetainedAnalysisSelection"),

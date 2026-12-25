@@ -188,8 +188,9 @@ _RULES = (_FRAGMENTS +
     'This assigns every fragment up to but excluding the next start in that block, or through the '
     'end of the block for its final part. Start at the first fragment of each block and choose '
     'strictly increasing starts in that block. Never skip, repeat or interleave blocks. '
-    'Use reference only for a bare_pointers pair in that block, denoting its first and last '
-    'nonblank fragment. If absent, no reference role is available there. Keep descriptions of '
+    'A bare_pointers pair marks the first and last nonblank fragments of a possible reference. '
+    'It is a reading aid, never an instruction to copy its endpoint to last_ref. Use reference '
+    'only for such a pointer in its own block. Keep descriptions of '
     'what the destination covers, instructions to the reader and warnings as content with facts=[]. '
     'Give printed page markers their own layout part. Keep them out of references and content. '
     + _EVIDENCE)

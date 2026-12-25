@@ -38,6 +38,36 @@ def _spans(page, text):
         yield f'p{page}q{a}', dict(page=page, start=a, end=b, raw=text[a:b], display=text[a:b])
 
 
+_BARE_VALUE = re.compile(r'[+\-−(]?\d+(?:,\d{3})*(?:\.\d+)?\)?')
+_ROW_GAP = re.compile(r'(?:\s|[–—-]|n/a|nil)+', re.I)
+
+
+def prose_spans(page, text):
+    """Keep raw text and offsets intact, but issue no prose IDs for unbound table runs or note marks."""
+    spans = list(_spans(page, text))
+    excluded, run = set(), []
+    for i, (_, cell) in enumerate(spans):
+        start, literal = cell['start'], cell['raw']
+        if re.fullmatch(r'\([0-9]{1,3}\)', literal):
+            adjacent = start and (text[start-1].isalnum() or text[start-1] in ')]')
+            boundary = text[:start].rstrip()[-1:]
+            if adjacent or not boundary or boundary in '.:。；：;':
+                excluded.add(i)
+        if run and not _ROW_GAP.fullmatch(text[spans[run[-1]][1]['end']:start]):
+            run = []
+        if not _BARE_VALUE.fullmatch(literal):
+            run = []
+            continue
+        run.append(i)
+        # In flattened tables a naked sequence loses both its heading and its
+        # column identity. Only a separately verified cell can supply either.
+        if len(run) == 3:
+            excluded.update(run)
+        elif len(run) > 3:
+            excluded.add(i)
+    yield from (pair for i, pair in enumerate(spans) if i not in excluded)
+
+
 def _date_parts(match):
     if match['iso']:
         value = date.fromisoformat(match['iso'])

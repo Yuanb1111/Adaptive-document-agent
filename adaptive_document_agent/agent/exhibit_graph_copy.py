@@ -72,6 +72,39 @@ def _signed(branch, name):
     return f"{article} {branch.direction} in {name}"
 
 
+def graph_length_options(graph, openings):
+    """Price the actual connectors and signed labels before the writer chooses detail."""
+    branches = graph.branches
+    phrases = {
+        b.node: _signed(b, _clean(b.measure)) if b.direction and b.measure else qualitative_text(b.reason)
+        for b in branches
+    }
+    full = len(_compose(branches, phrases))
+    # Reserve the reporting verb, subject, emphasis, link and separating spaces.
+    opening = max(len(o["opening"]) + len(" primarily ") + len(link) + 1
+                  for o in openings.values() for link in o["links"])
+    budget = min(580, 600 - opening)
+    if full <= budget:
+        return None
+    info = dict(reason_budget=budget, full_phrases_length=full)
+    # Keep every first-level item. Nested offsets need a positive sibling, and
+    # the entire path to each offset and to the writer's focus must survive.
+    parents = {b.node: b.parent for b in branches}
+    groups = {0, *(b.parent for b in branches if b.role == "offsets")}
+    keep = {graph.selected, *(b.node for b in branches if b.parent in groups)}
+    for node in tuple(keep):
+        while parents[node] and parents[node] not in keep:
+            node = parents[node]
+            keep.add(node)
+    if len(keep) < len(branches):
+        roots = [b for b in branches if b.node in keep]
+        info["compact_option"] = dict(
+            null_nodes=[b.node for b in branches if b.node not in keep],
+            reason_length=len("factors including " + _compose(roots, phrases)),
+        )
+    return info
+
+
 def project_phrases(declaration, phrases, anchor):
     """Author picks the qualitative spans and order. Edge signs and nesting are immutable."""
     by_id = {b.node: b for b in declaration.branches}

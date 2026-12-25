@@ -82,7 +82,11 @@ class Scope:
 
 def describe(result):
     draft, rows = checked_edition(result)
-    record = result.decision_edition
+    return _reader_view(result,draft,rows,result.decision_edition)
+
+
+def _reader_view(result,draft,rows,record):
+    """Project the visible story only. This cannot grant publication eligibility."""
     audit = record["audit"]
     citations = _links(audit)
     by_position = {row["authored"]: row for row in audit["exhibits"].values()}

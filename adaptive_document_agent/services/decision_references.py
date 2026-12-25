@@ -6,7 +6,7 @@ import re
 
 from .decision_units import FIGURE, unit_matches, _SCALE, cell_digits
 from .financial_formatter import currency_from_unit
-from .decision_literals import TOKEN, _spans, bind_literals, calendar_spans
+from .decision_literals import TOKEN, bind_literals, calendar_spans, prose_spans
 
 
 _SCALE_NAMES = {1:'', 1000:' thousand', 10**6:' million', 10**9:' billion'}
@@ -54,7 +54,7 @@ def reference_book(observations, pages, *, calendar_refs=False):
                 if key in book:
                     raise ValueError('Duplicate date evidence identifier.')
                 book[key] = span
-        for key, span in _spans(page, text):
+        for key, span in prose_spans(page, text):
             if key in book:
                 raise ValueError('Duplicate decision source reference.')
             book[key] = span
@@ -71,6 +71,17 @@ def writer_references(result, pages):
         else:
             spans[source['page']].append([key, source['display']])
     return dict(cells=cells, prose_by_page=dict(spans))
+
+
+def date_references(pages):
+    """Expose complete, page-specific dates from the verified writer context."""
+    result = {}
+    for page, text in pages.items():
+        dates = [[key, item['raw']] for key, item in calendar_spans(page, text)
+                 if 'calendar' in item]
+        if dates:
+            result[page] = dates
+    return result
 
 
 def expand(template, allowed, book, *, strict):

@@ -43,6 +43,22 @@ def date_headers(series, chinese):
     return headers
 
 
+def common_qualifications(exhibit, rows, chinese):
+    """List only explicit, unanimous column qualifications in the visible window."""
+    if exhibit.layout not in ('table','paired_table','charts','chart_table','matrix'):
+        return []
+    selected = [rows[m.series] for m in exhibit.measures]
+    if not selected or any(s.periods != selected[0].periods for s in selected[1:]):
+        return []
+    labels = []
+    for i,period in enumerate(selected[0].periods):
+        statuses = {column_status(s,i) for s in selected}
+        if len(statuses) == 1 and 'unknown' not in statuses:
+            label = _LABELS[statuses.pop()][int(chinese)]
+            labels.append(f'{period}（{label}）' if chinese else f'{period} ({label})')
+    return labels
+
+
 _UNAUDITED = re.compile(r'\bunaudited\b|未(?:经|經)?(?:审计|審計|審核|审核)', re.I)
 
 

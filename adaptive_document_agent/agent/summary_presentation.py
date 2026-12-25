@@ -48,7 +48,9 @@ def generate_summary_presentation(gateway, result, pages, response_model, *, sco
         if previous is not None and previous.audience_selection:
             from .summary_layout_resume import reflow_group_draft
             try:
-                layout_draft = reflow_group_draft(previous, result)
+                layout_draft = reflow_group_draft(previous, result, allow_pending_fit=(
+                    getattr(gateway, 'replays_responses', None) is False
+                    and gateway.supports_strict_schema('presentation')))
             except (ValueError, TypeError, AttributeError, KeyError, IndexError):
                 layout_draft = None
             if layout_draft is None:

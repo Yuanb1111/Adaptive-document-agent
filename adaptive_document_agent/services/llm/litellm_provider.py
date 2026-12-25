@@ -63,7 +63,7 @@ class LiteLLMProvider(LLMClient):
         return (self.settings.provider == ProviderName.OPENAI
                 and self.capabilities.json_mode
                 and provider_endpoint(self.settings.provider, self.settings.base_url) == DEFAULT_ENDPOINTS[ProviderName.OPENAI]
-                and openai_model_family(model) in {"gpt-6-luna", "gpt-6.2-sol", "gpt-6.2-astra",
+                and openai_model_family(model) in {"gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra",
                                                    "gpt-5", "gpt-5-mini", "gpt-4.1", "gpt-4.1-mini"})
 
     @contextmanager
@@ -126,13 +126,12 @@ class LiteLLMProvider(LLMClient):
         request_kwargs = {name: value for name, value in kwargs.items() if value is not None}
         if self.settings.openai_fast_mode and supports_openai_fast_mode(self.settings.provider, base_url, selected_model):
             request_kwargs["service_tier"] = "fast"
-        # These model families on the official OpenAI endpoint reject sampling
-        # temperature in Chat Completions. Keep custom endpoints on the normal
-        # compatibility-retry path because their parameter support can differ.
+        # Use the default sampling policy on direct GPT-6 routes, including
+        # structured Terra reviews. Preserve all custom endpoint settings.
         if (
             self.settings.provider == ProviderName.OPENAI
             and base_url == DEFAULT_ENDPOINTS[ProviderName.OPENAI]
-            and openai_model_family(selected_model) in {"gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-luna"}
+            and openai_model_family(selected_model) in {"gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-luna", "gpt-6.1-terra"}
         ):
             request_kwargs.pop("temperature", None)
         transient_retries = 0

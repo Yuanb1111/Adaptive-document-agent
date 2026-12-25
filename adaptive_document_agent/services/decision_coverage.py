@@ -5,7 +5,8 @@ from pathlib import Path
 
 from adaptive_document_agent.models.decision import Disclosure, QualitativeDisclosure, Exhibit
 from .decision_evidence import quantity_sources
-from .decision_references import _spans, points
+from .decision_literals import prose_spans
+from .decision_references import points
 
 
 def evidence_directory(pages, rows):
@@ -37,8 +38,8 @@ def evidence_directory(pages, rows):
             if not match or any(a<=match.start()<b for a,b in seen[n]):
                 continue
             a,b = max(0,match.start()-70),match.end()+230
-            spans = {key:cell['display'] for key,cell in _spans(n,text) if a<=cell['start'] and cell['end']<=b}
-            if spans:
+            spans = {key:cell['display'] for key,cell in prose_spans(n,text) if a<=cell['start'] and cell['end']<=b}
+            if spans or re.search(r'\d', text[a:b]):
                 excerpts.append([n,text[a:b],spans])
                 seen[n].append((a,b))
     index.update(series_columns=['id','measure','category','column','unit','periods','pages','original row label'],

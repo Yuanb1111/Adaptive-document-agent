@@ -84,7 +84,9 @@ def _edge_context(graph, event, statements, plan, proof):
             prefix = keys(context)
             pronoun = (len(prefix) == 2 and prefix[0] in {"this", "these", "it"}
                        and prefix[1] in {"is", "are", "was", "were"})
-            if not prefix:
+            if not prefix or (pronoun and prior and branch.role == "offsets"):
+                # A separately quoted offset predicate can follow a directed
+                # explanation. Validate both complete openings and all branches.
                 continuations.add(link)
             elif not pronoun:
                 _resumes(context, plan.source_subject, plan.direction, named=False)

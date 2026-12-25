@@ -45,7 +45,45 @@ def restore_checkpoint(directory, parent, ledger):
     return result
 
 
-def required_edition(gateway, result, progress, capture):
+def paid_agenda(directory, parent, prior, checksum):
+    """Rebind a pinned, completed Luna preflight before paying for another draft."""
+    from adaptive_document_agent.models.decision import DecisionAgenda
+    from adaptive_document_agent.services.decision_agenda import agenda_checkpoint
+    from adaptive_document_agent.services.decision_evidence import budget_for, catalogue
+
+    # restore_checkpoint has already verified the parent document and settlement.
+    if not parent or prior is None or not is_complete(prior) or prior.decision_edition:
+        raise BudgetStop("Agenda reuse requires a funded, complete research checkpoint")
+    folder = directory / parent / "live"
+    wire = load(folder / "calls.json")
+    usage = load(folder / "llm_usage.json")
+    indexes = [i for i, c in enumerate(wire) if c["operation"] in ("DecisionAgenda", "DecisionPanelPlan")]
+    if len(indexes) != 1 or indexes[0] >= len(usage):
+        raise BudgetStop("Expected one paid preflight")
+    index = indexes[0]
+    call, receipt = wire[index], usage[index]
+    if (call["state"] != "settled" or call["request"] != index + 1
+            or call["model"] != LUNA or receipt["resolved_model"] != LUNA
+            or receipt["operation"] != call["operation"] or receipt["status"] != "success"
+            or receipt["input_tokens"] != call["inputs"] or receipt["output_tokens"] != call["outputs"]
+            or not any(c["operation"] == "DecisionDraft" for c in wire[index+1:])):
+        raise BudgetStop("Unverified preflight or incomplete writer inputs")
+    data = (folder / f"{index+1:03}-{call['operation']}.json").read_bytes()
+    rows = catalogue(prior)
+    panels = None
+    if call["operation"] == "DecisionPanelPlan":
+        from adaptive_document_agent.agent.decision_panel_plan import panel_schema, project_plan
+        original = panel_schema(rows, budget_for(prior)).model_validate_json(data)
+        focus, panels = project_plan(original, rows)
+    else:
+        focus = DecisionAgenda.model_validate_json(data)
+    record = agenda_checkpoint(prior, rows, focus, sha256(data).hexdigest())
+    if record["checksum"] != checksum:
+        raise BudgetStop("Changed preflight, catalogue, evidence, source or page budget")
+    return record, panels
+
+
+def required_edition(gateway, result, progress, capture, *, agenda=None, panels=None, story=None):
     """Retain the full gate. Allow one bounded, explicitly rejected, noncritical amendment."""
     if not is_complete(result) or result.decision_edition:
         raise ValueError("A complete evidence checkpoint without approval is required")
@@ -60,7 +98,8 @@ def required_edition(gateway, result, progress, capture):
 
     try:
         decision_edition.prepare_decision_edition(gateway, result, required=True, progress=progress,
-                                                 save_checkpoint=compiled)
+                                                 save_checkpoint=compiled, agenda=agenda, native_draft=True,
+                                                 plan_panels=True, panels=panels, rejected_story=story)
     except ValueError:
         review = gateway.responses.get("SemanticReview")
         if (proposal is None or review is None or review.accepted or result.decision_edition
@@ -90,8 +129,26 @@ def run(args):
     if args.initialize and ledger.report()["entries"]:
         raise BudgetStop("Existing account. Omit initialization to preserve the earlier charges")
     cfg = settings_for(args.env, "openai", LUNA).model_copy(update=dict(
-        openai_fast_mode=False, discovery_workers=1, timeout_seconds=300, stop_on_first_error=False))
+        openai_fast_mode=False, discovery_workers=1, timeout_seconds=600, stop_on_first_error=False))
     prior = restore_checkpoint(args.directory, args.parent, ledger) if args.parent else None
+    pin = getattr(args, "agenda_checksum", None)
+    story_pin = getattr(args,"story_checksum",None)
+    story = None
+    if story_pin:
+        from .story_checkpoint import checked_story
+        if not pin or prior is None:
+            raise BudgetStop("A story correction needs the parent, agenda pin and story pin")
+        failed = args.directory / args.parent / "live"
+        planning_parent = load(failed / "run_summary.json")["parent"]
+        planning = restore_checkpoint(args.directory, planning_parent, ledger)
+        if (planning.model_dump_json()!=prior.model_dump_json()
+                or load(failed / "run_summary.json")["checkpoint_sha256"] !=
+                   load(args.directory / planning_parent / "live" / "run_summary.json")["checkpoint_sha256"]):
+            raise BudgetStop("Changed underlying research before the story correction")
+        agenda, panels = paid_agenda(args.directory,planning_parent,prior,pin)
+        story = checked_story(failed,story_pin,agenda,panels)
+    else:
+        agenda, panels = paid_agenda(args.directory, args.parent, prior, pin) if pin else (None, None)
     output = args.directory / args.run
     folder = output / "live"
     output.mkdir(exist_ok=False)
@@ -104,6 +161,13 @@ def run(args):
     if prior is not None:
         parent = load(args.directory / args.parent / "live" / "run_summary.json")
         summary["ancestors"] = [*parent.get("ancestors", ()), args.parent]
+    if agenda:
+        summary["agenda_checksum"] = agenda["checksum"]
+        if story is not None:
+            summary["story_checksum"] = story_pin
+        save(folder / "preflight.json", agenda)
+        if panels:
+            save(folder / "planned_panels.json", panels)
     started = monotonic()
 
     def progress(stage):
@@ -118,7 +182,7 @@ def run(args):
         save(folder / "run_summary.json", summary)
 
     def require(gateway, result, *, progress):
-        required_edition(gateway, result, progress, capture)
+        required_edition(gateway, result, progress, capture, agenda=agenda, panels=panels, story=story)
 
     progress("Starting a funded Luna analysis")
     try:
@@ -164,6 +228,8 @@ def main():
     parser.add_argument("--directory", type=Path, required=True)
     parser.add_argument("--run", required=True)
     parser.add_argument("--parent")
+    parser.add_argument("--agenda-checksum", help="Pin the billed parent's source-verified preflight for fresh writing")
+    parser.add_argument("--story-checksum",help="Pin the billed, rejected storyboard for a new targeted correction")
     parser.add_argument("--env", type=Path, required=True)
     parser.add_argument("--initialize",action="store_true")
     run(parser.parse_args())
