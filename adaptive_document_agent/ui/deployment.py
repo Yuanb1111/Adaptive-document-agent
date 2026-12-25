@@ -2,14 +2,34 @@
 
 import os
 import tempfile
-from collections.abc import MutableMapping
+from collections.abc import Mapping, MutableMapping
 from pathlib import Path
 from typing import Any
 
 from adaptive_document_agent.utils.caching import DiskCache
+from adaptive_document_agent.services.llm.config import LLMSettings, PrivacyMode
 
 _SESSION_CACHE_KEY = "_adaptive_document_cache_tempdir"
 _TRUE_VALUES = {"1", "true", "yes", "on"}
+
+
+def sponsored_connection(st, defaults: LLMSettings) -> LLMSettings | None:
+    """Only a dedicated, nested Streamlit secret authorizes shared spending.
+
+    Ordinary provider keys and settings remain private to their existing modes.
+    A nested secret is not automatically copied to subprocess environments.
+    """
+    if defaults.privacy_mode == PrivacyMode.LOCAL_ONLY:
+        return None
+    try:
+        secrets = getattr(st, "secrets", None)
+        section = secrets.get("ipo_insight") if isinstance(secrets, Mapping) else None
+    except FileNotFoundError:
+        return None
+    if not isinstance(section, Mapping) or section.get("sponsored") is not True:
+        return None
+    from adaptive_document_agent.services.llm.sponsored import sponsored_settings
+    return sponsored_settings(section.get("openai_api_key"))
 
 
 def is_public_deployment() -> bool:

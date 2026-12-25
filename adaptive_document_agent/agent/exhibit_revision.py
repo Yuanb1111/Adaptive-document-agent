@@ -10,7 +10,29 @@ from .exhibit_restatements import exhibit_assurance
 from .report_requirements import instruction_messages
 
 
-def revise_planned(gateway, result, context, selection, record, linked, issues, drivers_only):
+def _reviewed_proofs(previous, proofs, notes, result=None):
+    """A rewrite may change prose, but may not erase a review note's original page."""
+    updated = list(proofs)
+    required = {n["page"] for n in notes}
+    if result is not None:
+        from .review_list_evidence import list_quote
+        from .review_source_notes import ReviewSourceNote
+        for raw in notes:
+            note = ReviewSourceNote.model_validate(raw)
+            if list_quote(note, result, required | {q.page for q in previous.all_context_evidence}):
+                required.update(q.page for q in previous.all_context_evidence
+                                if q.page == note.page + 1 and ' '.join(q.text.split()) in note.sentence)
+    missing = required - {q.page for q in updated}
+    if missing:
+        # Only carry already-bound quotations from this finding. No page
+        # suggested by a writer or reviewer can extend the evidence boundary.
+        # Source-note rendering still verifies the sentence and each cell.
+        updated.extend(q for q in previous.all_context_evidence if q.page in missing)
+    return updated
+
+
+def revise_planned(gateway, result, context, selection, record, linked, issues, drivers_only, *,
+                   wording_errors=None):
     from .chart_interpretation import _raw_rows
 
     displays = {iid: (result, fields[1]) for iid, fields in linked.items()}
@@ -35,13 +57,18 @@ def revise_planned(gateway, result, context, selection, record, linked, issues, 
                             driver_periods=driver_periods(result, primary, display.companion_ids,
                                                          evidence=endpoints[ref]))
         prior[ref] = Authorship.model_validate(record["fact_bindings"][iid]["authorship"])
-    packet = dict(owners={ref: dict(finding=catalog[ref], issue=issues[iid], previous=prior[ref].model_dump())
+    packet = dict(owners={ref: dict(finding=catalog[ref], issue=issues[iid], previous=prior[ref].model_dump(),
+                                    retained_disclosures=record.get("review_source_notes", {}).get(iid, []))
                           for ref, iid in refs.items()}, original_passages={k: q.text for k, q in source.items()})
     requirements = instruction_messages(result.profile, purpose="correcting source-reviewed exhibit interpretations")
     evidence = ExhibitEvidence(endpoints, {o.id: o for o in result.observations}, result.document.pages,
                                result, entries)
-    authored = planned_exhibits(gateway, list(refs), {}, catalog, source, evidence, packet, requirements, (),
-                                retained=prior if drivers_only else None)
+    if wording_errors is not None:
+        from .exhibit_decision_repair import repair_decision_copy
+        authored = repair_decision_copy(gateway, refs, prior, source, requirements, issues, wording_errors)
+    else:
+        authored = planned_exhibits(gateway, list(refs), {}, catalog, source, evidence, packet, requirements, (),
+                                    retained=prior if drivers_only else None)
     revised = {}
     for page in authored.pages:
         ref = page.finding
@@ -54,8 +81,9 @@ def revise_planned(gateway, result, context, selection, record, linked, issues, 
         if bound.problems:
             raise ValueError(" ".join(bound.problems))
         old = decisions[iid].page
-        revised[iid] = old.model_copy(update=dict(message=bound.message(facts.narrative),
-                                      source_context=list(facts.drivers), context_evidence=list(facts.proofs)))
+        proofs = _reviewed_proofs(old, facts.proofs, record.get("review_source_notes", {}).get(iid, ()), result)
+        revised[iid] = type(old).model_validate(dict(title=old.title, companion_ids=old.companion_ids,
+            message=bound.message(facts.narrative), source_context=list(facts.drivers), context_evidence=proofs))
         decisions[iid].reason = facts.decision.text
         record["fact_bindings"][iid] = facts.record()
         record["driver_periods"][iid] = options

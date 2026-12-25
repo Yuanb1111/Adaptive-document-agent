@@ -30,8 +30,28 @@ def _contextual_label(label: str) -> bool:
     ))
 
 
+def _qualified_caption(table: ExtractedTable) -> str | None:
+    """A date or a generic introduction cannot distinguish otherwise identical rows."""
+    if table.table_title and table.table_title in table.raw_context_lines:
+        subject = re.fullmatch(
+            r"(?i)(?:the\s+)?(?:following\s+table|table\s+below)\s+"
+            r"(?:sets?\s+(?:out|forth)|shows?|presents?|provides?)\s+(?:the\s+)?"
+            r"(?:details\s+of\s+)?(?:our\s+)?(.+?)"
+            r"(?:\s+during\s+[^:：]+)?[:：]", table.table_title)
+        if subject:
+            topic = re.split(
+                r"(?i)\s+(?:for|from|by)\s+(?:the\s+)?(?:(?:reporting|fiscal|financial|track record)\s+)?"
+                r"(?:years?|periods?|quarters?|months?|(?:FY)?(?:19|20)\d\d|\d+\s+months?)\b", subject[1])[0]
+            if (not re.match(r"(?i)(?:a\s+)?summary\s+of\b", topic)
+                    and re.search(r"(?i)\b(?:for|from|by|of our)\s+\w", topic)):
+                return _clean(topic)
+    return None
+
+
 def _caption_subject(table: ExtractedTable) -> str | None:
     """Copy an explicit caption subject, never use table/page IDs as meaning."""
+    if qualified := _qualified_caption(table):
+        return qualified
     caption = " ".join([*table.raw_context_lines, *table.raw_header_lines])
     movement = movement_subject(caption)
     if movement:
@@ -138,7 +158,7 @@ def table_comparison_contexts(table: ExtractedTable) -> dict[int, tuple[str | No
     # A printed breakdown makes each component relative to its total. A
     # generic "summary of ..." does not qualify an otherwise complete measure.
     caption = " ".join([*table.raw_context_lines, *table.raw_header_lines])
-    components = bool(movement_subject(caption) or re.search(
+    components = bool(_qualified_caption(table) or movement_subject(caption) or re.search(
         r"(?i)\btable\s+(?:sets?\s+forth|shows?|presents?|provides?)\s+(?:a\s+)?breakdown of\b",
         caption))
     return {

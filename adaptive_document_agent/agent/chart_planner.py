@@ -642,19 +642,33 @@ class ChartPlanner:
             return chart
         rows = [by_id[k] for k in ids]
         old = display_metric_name(rows[0])
-        if (chart.title != f"{old} — Reported Values" or chart.y_axis_title != cls._metric_title(old, rows)
-                or any(display_metric_name(row) != old for row in rows)):
+        if any(display_metric_name(row) != old for row in rows):
             return chart
         label = _period_label(rows)
-        if label == old:
+        # Only exact generated names may be upgraded. A checkpoint may already
+        # show the category but still omit the common per-unit denominator.
+        if not any(chart.title == f"{name} — Reported Values" and chart.y_axis_title in {
+                cls._metric_title(name, rows), cls._metric_title(name, rows, legacy=True)}
+                for name in (old, label)):
             return chart
-        return chart.model_copy(update=dict(title=f"{label} — Reported Values",
-                                            y_axis_title=cls._metric_title(label, rows)))
+        updated = chart.model_copy(update=dict(title=f"{label} — Reported Values",
+                                              y_axis_title=cls._metric_title(label, rows)))
+        return chart if updated == chart else updated
 
     @staticmethod
-    def _metric_title(metric: str | None, observations: list[Observation]) -> str:
+    def _metric_title(metric: str | None, observations: list[Observation], *, legacy=False) -> str:
         name = (metric or "Value").replace("_", " ").title()
         currencies = sorted({item.currency for item in observations if item.currency})
         units = sorted({item.unit for item in observations if item.unit and item.unit != "currency"})
         suffix = " / ".join([*currencies, *units])
+        if not legacy and len(currencies) == 1 and not units:
+            from adaptive_document_agent.services.financial_formatter import (
+                currency_from_unit, normalize_currency_symbol, split_unit_basis,
+            )
+            units_by_row = [split_unit_basis(o.raw_unit) for o in observations]
+            bases = {basis for _, basis in units_by_row}
+            if (len(bases) == 1 and "" not in bases
+                    and all(o.currency and currency_from_unit(numerator) == normalize_currency_symbol(o.currency)
+                            for o, (numerator, _) in zip(observations, units_by_row, strict=True))):
+                suffix += "/" + next(iter(bases))
         return f"{name} ({suffix})" if suffix else name

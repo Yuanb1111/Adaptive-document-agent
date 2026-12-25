@@ -55,6 +55,10 @@ class IntroductionMeaningResolution(BaseModel):
     finding_dispositions: list[FindingDisposition] = Field(min_length=1)
 
 
+class TargetedMeaningResolution(IntroductionMeaningResolution):
+    """Reconsider bound findings using only their owning passages."""
+
+
 def finding_inventory(verdict):
     return [dict(finding_id=f'finding-{index}', **finding.model_dump(mode='json'))
             for index, finding in enumerate(verdict.findings)]
@@ -367,9 +371,14 @@ def resolve_meaning_findings(gateway, source, selection, values, verdict, review
         'qualification, correcting unsupported stronger wording to its own source scope. '
         'For a finding about a single missing or incorrect qualifier, make the smallest source-supported '
         'change to the affected wording and retain the rest of its already supported comparison. '
-          'Check who or what the percentage measures. Revenue from a customer group cannot be '
-          'restated as revenue from a product category. When a rank is paired with a share, '
-          'state each basis only as supported and make any unresolved denominator explicit. '
+        'Check who or what the percentage measures. Revenue from a customer group cannot be '
+        'restated as revenue from a product category. When a rank is paired with a share, '
+        'give each its own entry with attribution, subject, period and basis to the extent established '
+        'for that assertion. A nearby qualifier need not apply to both. '
+        'Write only reader-facing source claims in required_meanings. Put comments on the editing '
+        'process or what a passage fails to say in the finding disposition reason. If a qualifier '
+        'is genuinely ambiguous, avoid assigning it. Preserve material uncertainty in the claim '
+        'by using the original attributed wording or an equally precise narrower formulation. '
         + MERGE_INSTRUCTIONS +
         'Return edits ONLY for exact current meaning IDs named by meaning findings; every other '
         'existing meaning is mechanically protected. The editable_meaning_ids list names these '
@@ -418,8 +427,15 @@ def resolve_meaning_findings(gateway, source, selection, values, verdict, review
             'identifying the change it explains, the periods and all stated drivers. Preserve bounds, '
             'approximations and partial-period versus annual comparisons. Do not split a measure from '
             'its own conditions. When a reported rank and share have different certainty, keep the rank '
-            'with its explicit criterion in one entry. Give the quoted share and attribution separately '
-            'with its basis uncertainty in that same entry. Never infer a denominator or connect them '
+            'with its explicit criterion in one entry. For each share, anchor the figure to the '
+            'specific dated comparison and category in which it appears, even when the precise '
+            'denominator is uncertain. A company name, attribution and a bare percentage alone lose '
+            'the comparison context. Distinguish the setting of the comparison from the denominator. '
+            'For example, when supported, an attribution can report that a study gives a particular '
+            'percentage in its discussion of a named category for a stated year. Include the actual '
+            'source-owned time and category in EACH replacement where available. Preserve the scope of the '
+            'original wording without adding a claim about the completeness of the source. '
+            'Never infer a denominator or connect them '
             'with wording that assigns the rank criterion to the share. Use only before-edit IDs in '
             'referenced_meaning_ids. These edits must still pass full independent review.')
     located_clause = _quoted_trailing_clause(findings)
@@ -478,7 +494,9 @@ def resolve_meaning_findings(gateway, source, selection, values, verdict, review
         else:
             response, draft = resolution_with_feedback(gateway, [{'role': 'system', 'content': rules},
                 untrusted_document_message(json.dumps(packet, ensure_ascii=False))],
-                IntroductionMeaningResolution, validate, record, cancelled=cancelled)
+                TargetedMeaningResolution if targeted_retry and getattr(gateway, 'routes_targeted_reviews', False)
+                else IntroductionMeaningResolution,
+                validate, record, cancelled=cancelled)
     except Exception as exc:
         record.update(status='cancelled' if isinstance(exc, CancelledError) else 'failed',
                       error_type=type(exc).__name__, error=str(exc))

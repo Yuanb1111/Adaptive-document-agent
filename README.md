@@ -13,7 +13,7 @@ python -m pip install -r requirements.txt
 python -m streamlit run app.py
 ```
 
-1. Choose a model provider and model in the sidebar. Cloud providers require an API key.
+1. If the sidebar shows **Research team**, the site covers the model calls. Otherwise choose a provider and model in the sidebar and supply a key for cloud providers.
 2. Upload a PDF to start analysis. To request a focus, output language or slide limit, fill in **Analysis and PPT requirements (optional)** before uploading. You can also review the proposed page ranges.
 3. Inspect findings and their source pages, then download the editable PowerPoint, Markdown or PDF report, observation CSV, or full analysis JSON. Verified PowerPoint export requires a local slide renderer such as LibreOffice Impress. **Application status** shows renderer availability.
 
@@ -31,7 +31,7 @@ Use the sidebar for a single session, or copy [.env.example](.env.example) to `.
 
 Click the lightning bolt beside **Model** to turn Fast on for supported OpenAI models. Click it again to use your project's default speed. Set `OPENAI_FAST_MODE=true` to start with Fast enabled. Fast pricing varies by model. [OpenAI Fast pricing](https://openai.com/api-fast-mode/)
 
-Set `LOCAL_ONLY=true` for either local configuration. Model requests are restricted to loopback endpoints, and a local failure stops the run. Keep API keys out of Git. For a public Streamlit deployment, set `PUBLIC_DEPLOYMENT=true` so each visitor supplies their own key. [Deployment details](docs/FOURIER_STREAMLIT_UI.md#deployment)
+Set `LOCAL_ONLY=true` for either local configuration. Model requests are restricted to loopback endpoints, and a local failure stops the run. Keep API keys out of Git. Public deployments use visitor keys by default with `PUBLIC_DEPLOYMENT=true`. Operators can [enable sponsored uploads](docs/FOURIER_STREAMLIT_UI.md#deployment) with a private Streamlit secret. This fixes the OpenAI routes and shares a US$5 ceiling across requests for the same PDF.
 
 ## How analysis works
 

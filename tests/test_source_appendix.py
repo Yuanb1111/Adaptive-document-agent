@@ -102,7 +102,8 @@ def test_final_appendix_correction_requires_new_objection_and_progress_in_its_ow
     assert _new_section_objection([*previous,current], feedback, 2) is eligible
 
 
-def test_remaining_appendix_slots_and_objections_survive_invalid_scoped_patch():
+@pytest.mark.parametrize("targeted", [False, True])
+def test_remaining_appendix_slots_and_objections_survive_invalid_scoped_patch(targeted):
     result, condition = fixture()
     result.validation_warnings.append(ValidationIssue(code=SELECTION_CODE, severity='info', stage='report',
         message=json.dumps({'chart_interpretation': True})))
@@ -111,9 +112,12 @@ def test_remaining_appendix_slots_and_objections_survive_invalid_scoped_patch():
     writes, reviews = [], []
 
     class Client:
+        routes_targeted_reviews = targeted
+
         def generate_structured(self, messages, schema, **kwargs):
             packet = json.loads(messages[-1]['content'].split('\n', 1)[1].rsplit('\n', 1)[0])
-            if schema.__name__ == 'AppendixDispositions':
+            if schema.__name__ in ('AppendixDispositions', 'DisputedAppendixFindings'):
+                assert (schema.__name__ == "DisputedAppendixFindings") == (targeted and bool(writes))
                 writes.append(packet)
                 if len(writes) == 1:
                     return schema(sections=[dict(section_id=sid, disposition='include', references=['P12.1'],
@@ -122,6 +126,8 @@ def test_remaining_appendix_slots_and_objections_survive_invalid_scoped_patch():
                         text='Customers may cancel purchases.', references=['P12.1'])]) for sid in packet['requested']])
                 assert packet['requested'] == ['additional'] and packet['context']['available_new_items'] == 3
                 assert packet['feedback'] == {'additional': 'Assess the effect on demand.'}
+                assert set(packet['previous']) == {"additional"}
+                assert [r['section_id'] for r in packet['context']['checks']] == ["additional"]
                 row = packet['previous']['additional']
                 if len(writes) == 2:
                     row['conclusions'] *= 4
@@ -130,6 +136,7 @@ def test_remaining_appendix_slots_and_objections_survive_invalid_scoped_patch():
                     row['conclusions'][0]['text'] = 'Cancellation rights limit the certainty of future demand.'
                 return schema(sections=[row])
             reviews.append(packet)
+            assert {r['section_id'] for r in packet['context']['checks']} == {"contracts", "additional"}
             assert packet['visible_appendix_passages'] == list(packet['context']['source_pages'])
             return schema(verdicts=[dict(section_id=row['section_id'],
                 accepted=row['section_id']=='contracts' or len(reviews)>1, reason='Assess the effect on demand.')
@@ -240,6 +247,32 @@ def test_rejected_aggregate_is_rewritten_only_against_its_own_evidence():
                                      {'plan': section}, passages, {})
     assert section.conclusions[0].text == proof
     assert section.conclusions[0].references == ['p']
+
+
+@pytest.mark.parametrize("supported", [False, True])
+def test_source_bound_edit_can_fit_two_sentences_only_if_both_validate(supported):
+    from types import SimpleNamespace
+    from adaptive_document_agent.agent.source_appendix_review import AppendixDisposition
+    from adaptive_document_agent.agent.appendix_conclusion_numbers import repair_conclusion_numbers
+    result, _ = fixture()
+    proof = "The plan allocates 30% to equipment and 10% to buildings."
+    result.document.pages[0].text = proof
+    bad = "Equipment represents 40% of the plan."
+    opening = "Equipment accounts for 30% " + "under the agreed plan " * 13 + "for construction."
+    ending = ("Buildings account for " + ("10%" if supported else "70%")
+              + " under " + "the staged implementation of " * 10 + "the project.")
+    section = AppendixDisposition(section_id="plan", disposition="include", reason="Assess the uses.",
+        references=["p"], conclusions=[dict(label="Allocation", text=bad, references=["p"])])
+    def generate(messages, schema, **kwargs):
+        return schema(conclusion_1=[opening + " " + ending])
+    audit = {}
+    ok = repair_conclusion_numbers(SimpleNamespace(generate_structured=generate), result,
+        {"plan": section}, {"p": {"page": 1, "text": proof}}, audit)
+    assert ok is supported
+    claim = section.conclusions[0]
+    assert (claim.text, claim.source_detail) == ((opening, ending) if supported else (bad, ""))
+    assert audit["source_bound_number_edit"]["accepted"] == (
+        {"conclusion_1": opening + "\n" + ending} if supported else {})
 
 
 @pytest.mark.parametrize('ambiguous', [False, True])

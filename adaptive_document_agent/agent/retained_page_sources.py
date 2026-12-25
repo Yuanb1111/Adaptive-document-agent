@@ -534,6 +534,12 @@ def bound_authored_slides(result, slides, *, caption_mismatches=None):
                 bound[decision.insight_id].append((title, previous, ids, parts))
             if notes:
                 bound[decision.insight_id] = [(title, published, published_ids, published_parts)]
+                if published != current and ' negative from ' not in message:
+                    # Older compact headers printed only the signed pair. Require
+                    # its exact cells, notes and proof IDs before reopening the page.
+                    from .chart_series_context import reader_cash_use
+                    if reader_cash_use(current, rows, context['source_rows'], result) == published:
+                        bound[decision.insight_id].append((title, current, published_ids, published_parts))
             # Earlier checkpoints printed a repeated annual heading. Match
             # only the exact same rendered disclosures and underlying rows.
             if prior_parts:

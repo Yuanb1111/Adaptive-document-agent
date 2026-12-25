@@ -90,6 +90,17 @@ def _available_models(
 def render_sidebar(st, *, public_deployment: bool | None = None) -> LLMSettings:
     public_deployment = is_public_deployment() if public_deployment is None else public_deployment
     defaults = LLMSettings.from_env()
+    from .deployment import sponsored_connection
+    sponsored = sponsored_connection(st, defaults)
+    if sponsored is not None:
+        with st.sidebar:
+            sidebar_brand(st)
+            st.header("Research team")
+            st.markdown("**Luna** extracts source evidence.\n\n"
+                        "**Terra** checks definitions and disputed claims.\n\n"
+                        "**Sol** shapes the report and reviews key conclusions.")
+            st.caption("The site covers up to US$5 per PDF, including retries and edits.")
+        return sponsored
     provider_by_label = {
         "DeepSeek": ProviderName.DEEPSEEK,
         "OpenAI": ProviderName.OPENAI,

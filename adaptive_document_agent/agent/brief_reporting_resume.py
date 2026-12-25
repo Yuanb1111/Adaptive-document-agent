@@ -157,12 +157,13 @@ def retained_brief_reporting(previous, current, gateway, requested_focus=None, s
                 return None
             # Native preparation may have changed the review environment.
             # Reuse the validated plan only and generate a fresh briefing.
-        if source_copy_retry:
+        if source_copy_retry or final_retry:
             # The saved objection belongs to the original review. Rebuild the
             # labels on the candidate only, before measuring and reviewing it.
             from .chart_planner import ChartPlanner
             by_id = {o.id: o for o in candidate.observations}
             candidate.charts = [ChartPlanner.refresh_period_labels(c, by_id) for c in candidate.charts]
+        if source_copy_retry:
             from .retained_source_retry import repair_retained_source_copy, restore_reviewed_copy
             from adaptive_document_agent.services.llm.exceptions import LLMResponseError
             try:

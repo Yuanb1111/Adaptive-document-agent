@@ -70,6 +70,9 @@ class ObservationExtractor:
         column_metric_mode = len(set(meaningful_header_list)) >= 2
         comparison_contexts = table_comparison_contexts(table)
         from .source_axes import row_axes
+        from .source_measures import record_labels, summary_fields
+        wrapped = record_labels(table)
+        summaries = summary_fields(table)
         axes = row_axes(table)
         current_section: str | None = None
         for row_index, row in enumerate(table.rows):
@@ -84,6 +87,7 @@ class ObservationExtractor:
                 table.headers[column]: str(raw).strip()
                 for column, raw in enumerate(row.cells[1:], 1)
                 if raw and column in dimension_columns
+                and not (table.source_record_grid and raw in row.column_periods)
                 and column < len(table.headers)
             }
             numeric_columns = [column for column, raw in enumerate(row.cells[1:], start=1)
@@ -91,7 +95,9 @@ class ObservationExtractor:
             # Generic words can be explicit scope headings (e.g. "Current" or
             # "Other"). They are insufficient standalone metrics, but must not
             # disappear from the identity of the following source rows.
-            label = self._row_label(row.cells[0], allow_generic=not numeric_columns)
+            row_date = bool(table.source_record_grid and row.cells[0] and row.cells[0] in row.column_periods)
+            label = (row.cells[0] if row_date else
+                     self._row_label(wrapped.get(row_index, row.cells[0]), allow_generic=not numeric_columns))
             if label and not numeric_columns:
                 # Missing-data tokens occupy data cells. They must not become
                 # a parent category merely because parse_number rejects them.
@@ -139,7 +145,8 @@ class ObservationExtractor:
                 row_period = row.column_periods[column] if column < len(row.column_periods) else None
                 table_period = table.column_periods[column] if column < len(table.column_periods) else None
                 period = row_period or table_period
-                if (any(table.column_periods) or any(row.column_periods)) and not period and not self._meaningful_header(header):
+                if ((any(table.column_periods) or any(row.column_periods)) and not period
+                        and column not in summaries and not self._meaningful_header(header)):
                     continue
 
                 is_pct_col = explicit_percentage(header) or explicit_percentage(row.cells[column])
@@ -148,11 +155,16 @@ class ObservationExtractor:
                 dimensions.update(axes.get(row_index, {}))
                 cat_dims.update(axes.get(row_index, {}))
 
-                if column_metric_mode and self._meaningful_header(header):
-                    metric = f"{current_section}: {header}" if current_section else header
+                if column in summaries:
+                    metric = f"{clean_label}: {summaries[column]}"
+                    dimensions["column_role"] = table.column_types[column]
+                elif column_metric_mode and self._meaningful_header(header):
+                    dated_section = current_section and re.sub(r"(?i)^for\s+", "", current_section) == period
+                    metric = f"{current_section}: {header}" if current_section and not dated_section else header
                     dim_key = table.headers[0].casefold() if self._meaningful_header(table.headers[0]) else "category"
-                    dimensions[dim_key] = clean_label
-                    cat_dims[dim_key] = clean_label
+                    if not row_date:
+                        dimensions[dim_key] = clean_label
+                        cat_dims[dim_key] = clean_label
                 elif is_category_under_metric:
                     # e.g. Section = "Gross profit", Row = "Mainland"
                     metric = current_section or clean_label
@@ -240,7 +252,7 @@ class ObservationExtractor:
         scale = number.scale
         value = number.value
         col_type = table.column_types[column] if (column is not None and column < len(table.column_types)) else "unknown"
-        source_units = cell_unit_defaults(table, row_index, column_label)
+        source_units = cell_unit_defaults(table, row_index, column_label, column)
         row_units = infer_unit_defaults(table.rows[row_index].cells[0] or "")
         column_units = infer_unit_defaults(column_label or "")
         local_currency = number.currency or row_units.currency or column_units.currency
@@ -307,6 +319,11 @@ class ObservationExtractor:
             semantic_type = "days"
             unit_family = "days"
             display_unit = "days"
+        elif source_units.unit == "count" and not local_currency and not number.unit:
+            scale = number.scale if number.scale != 1.0 else source_units.scale or 1.0
+            unit, currency, value = "count", None, number.value * scale if number.scale == 1.0 else number.value
+            semantic_type, unit_family, display_unit = "count", "count", "units"
+            dimensions = {**(dimensions or {}), "column_role": "count"}
         elif is_count and not local_currency:
             unit, currency, scale = "count", None, number.scale
             value = number.value
@@ -412,6 +429,8 @@ class ObservationExtractor:
         disp_val = ""
         if unit_family == "percentage":
             effective_raw_unit = number.raw_unit or "%"
+        elif unit_family == "count" and source_units.unit == "count":
+            effective_raw_unit = number.raw_unit or source_units.raw_unit
         elif unit_family in {"count", "days", "multiple"}:
             effective_raw_unit = number.raw_unit
         else:

@@ -16,7 +16,7 @@ from adaptive_document_agent.extraction.vision_adapter import VisionAdapter
 from adaptive_document_agent.models import AnalysisResult, AnalysisScopePreview, AnalysisTask, DocumentProfile, Observation, ParsedDocument, PipelineResult, ValidationIssue
 from adaptive_document_agent.services.llm import LLMGateway
 from adaptive_document_agent.models.customization import PresentationBudget
-from adaptive_document_agent.services.llm.exceptions import LLMResponseError, PrivacyViolationError
+from adaptive_document_agent.services.llm.exceptions import DocumentBudgetExceeded, LLMResponseError, PrivacyViolationError
 from adaptive_document_agent.utils.caching import DiskCache
 from adaptive_document_agent.utils.hashing import sha256_bytes
 from adaptive_document_agent.utils.timing import record_timing
@@ -68,7 +68,7 @@ class DocumentOrchestrator:
         from adaptive_document_agent.services.presentation_requirements import fixed_presentation_budget
         presentation_budget = fixed_presentation_budget(presentation_budget)
         from adaptive_document_agent.services.analysis_deadline import AnalysisDeadline, AnalysisTimeLimitExceeded
-        from .analysis_time_limit import retain_timed_out_result
+        from .analysis_time_limit import retain_budget_stop, retain_timed_out_result
         from adaptive_document_agent.services.validation_cache import validation_cache_scope
         previous = getattr(self.gateway, 'run_deadline', None)
         deadline = previous if isinstance(previous, AnalysisDeadline) else AnalysisDeadline()
@@ -100,7 +100,13 @@ class DocumentOrchestrator:
                     from .decision_edition import prepare_available_edition
                     prepare_available_edition(self.gateway, result, progress=timed_progress)
             deadline.check()
+            if isinstance(self.gateway, LLMGateway) and self.gateway.settings.sponsored:
+                blocked = getattr(self.gateway.client, 'budget_stop_message', None)
+                if blocked and result.pipeline_state != 'complete':
+                    raise DocumentBudgetExceeded(blocked)
             return result
+        except DocumentBudgetExceeded as exc:
+            return retain_budget_stop(state, self.gateway, deadline, exc)
         except AnalysisTimeLimitExceeded:
             return retain_timed_out_result(state, self.gateway, deadline)
         finally:

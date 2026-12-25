@@ -138,6 +138,15 @@ def same_chart_inputs(previous, current):
     for before, after in zip(previous.charts, current.charts, strict=True):
         if before == after:
             continue
+        if before == after.model_copy(update={'y_axis_title': before.y_axis_title}):
+            # The brief does not consume a web axis. An exact, reproducible
+            # unit-only upgrade still invalidates the independent chart review.
+            from .chart_planner import ChartPlanner
+            rows = _series(before, current.observations)
+            if (rows and rows == _series(before, previous.observations)
+                    and ChartPlanner.refresh_period_labels(before, {o.id:o for o in rows}) == after):
+                continue
+            return False
         if (before.bound_closing_dates or before.closing_change_id or not after.bound_closing_dates
                 or not after.closing_change_id or before != after.model_copy(
                     update={'bound_closing_dates': {}, 'closing_change_id': ''})):

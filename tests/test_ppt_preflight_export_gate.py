@@ -207,6 +207,35 @@ def test_percentage_magnitude_alone_never_proves_an_invalid_claim(monkeypatch, i
     assert verified.payload.startswith(b"PK")
 
 
+@pytest.mark.parametrize("marker, connector", [("•", "; and"), ("▪", ", or"), ("●", "; AND")])
+def test_preflight_preserves_conjunctions_in_a_quoted_list(marker, connector):
+    from adaptive_document_agent.services.ppt_preflight import PresentationPreflight
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    shape = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(8), Inches(3))
+    text = f'“The terms include\n{marker} scheduled deliveries{connector}\n{marker} a documented acceptance date.”'
+    shape.text = text
+    check = PresentationPreflight(deck)
+    check._check_truncated_fields(0, slide)
+    assert shape.text == text
+    assert not check.issues
+
+
+@pytest.mark.parametrize("tail", ["", "\nA separate paragraph.", "\n▪ A different list.", "\n• "])
+def test_unsupported_connector_still_warns_without_mutating_bound_copy(tail):
+    from adaptive_document_agent.services.ppt_preflight import PresentationPreflight
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    shape = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(8), Inches(3))
+    shape.name = 'composed:text:42'
+    shape.text = '• The order included equipment; and' + tail
+    original = shape.text
+    check = PresentationPreflight(deck)
+    check._check_truncated_fields(0, slide)
+    assert shape.text == original
+    assert [item.code for item in check.issues] == ['truncated_text_fragment']
+
+
 @pytest.mark.parametrize("text", ["a company serving customers worldwide", "x axis represents output", "ing broken fragment"])
 def test_lexical_fragment_heuristics_warn_without_rejecting_valid_articles_or_variables(monkeypatch, text):
     original = pptx_export._add_thank_you_slide

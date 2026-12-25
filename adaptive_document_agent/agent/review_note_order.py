@@ -45,3 +45,40 @@ def covered_replacement(note, existing, authored):
     if len(replacements) != 1 or ' '.join(target['sentence'].split()) == ' '.join(note.sentence.split()):
         return None
     return matches[0]
+
+
+def reviewed_replacement(note, existing, authored, paragraphs):
+    """Only a new, exact reviewer instruction may supersede a previous literal.
+
+    Never remove cells, an authored quotation, an earlier correction or part
+    of a sentence. The caller must still revalidate the proposed replacement.
+    """
+    if not note.replaces or note.cells or sum(p.count(note.replaces) for p in paragraphs) != 1:
+        return None
+    targets = [i for i, raw in enumerate(existing)
+               if i >= authored and not raw.get('cells') and not raw.get('replaces')
+               and 'The source states, “' + ' '.join(raw['sentence'].split()) + '”' == note.replaces]
+    if len(targets) != 1:
+        return None
+    target, = targets
+    if ' '.join(existing[target]['sentence'].split()) == ' '.join(note.sentence.split()):
+        return None
+    revised = existing.copy()
+    revised.pop(target)
+    replacement = note.model_dump(exclude_none=True, exclude={'replaces'})
+    if replacement not in revised:
+        revised.insert(target, replacement)
+    return revised
+
+
+def requested_note_visible(note, notes, paragraphs):
+    """Match only the requested full note or its fully expanded list."""
+    from .review_list_evidence import contains_request
+    requested = note.model_dump(exclude_none=True)
+    if requested in notes:
+        return True
+    if note.replaces:
+        return (not any(note.replaces in p for p in paragraphs)
+                and note.model_dump(exclude_none=True, exclude={'replaces'}) in notes)
+    return not note.cells and any(n['page'] == note.page and not n.get('cells')
+        and not n.get('replaces') and contains_request(n['sentence'], note.sentence) for n in notes)

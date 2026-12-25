@@ -306,6 +306,17 @@ def planned_exhibits(gateway, order, omissions, catalog, source, evidence, packe
             if quote_options:
                 packet["display_sentences"] = {k: " ".join(q.text.split()) for k, q in quote_options.items()}
         rules = PLAN_RULES + (QUOTATION_RULES if quote_options else "")
+        if "owners" in packet:
+            rules += (
+                " Each owner's retained_disclosures will already appear on that page. "
+                "Keep their scope and do not select the same sentence again. "
+                " For a discrepancy between a table and prose, name the unresolved measurement "
+                "or classification in qualification.subject and cite both accounts. Never infer "
+                "a denominator or reconcile a mismatch without explicit support. Set contrast "
+                "to null for uncertainty and source_condition. A differing description, share "
+                "or threshold alone is not a joint disclosure. Do not replace the source's "
+                "reported terms with your own calculation."
+            )
         response = request([dict(role="system", content=rules), *requirements, writing_message(packet),
                             *feedback], plan_schema(order, fresh=fresh, quotations=quote_options,
                                                     passages=packet.get("original_passages")))
@@ -353,8 +364,20 @@ def planned_exhibits(gateway, order, omissions, catalog, source, evidence, packe
     rules = WORDING_RULES + COPY_RULES
     if any(isinstance(d.relation, SeriesBasis) for plan in plans.values() for d in plan.drivers):
         rules += BASIS_RULES
+    schema = wording_schema(plans, drivers_only=retained is not None)
+    if "owners" in packet:
+        rules += (
+            " Address the original page review while preserving all fixed evidence and roles. "
+            "For each wording.body, copy wording.mention exactly once from that same sentence, "
+            "including its capitalization and internal punctuation. If the opening word is capitalized, "
+            "copy it that way. Do not put movement words in a scope limitation, even in a negative "
+            "statement. Explain the specific uncertainty or the unreconciled difference in scope. "
+            "Keep a name or paraphrase distinct from an attributed quotation."
+        )
+        if getattr(gateway, "routes_targeted_reviews", False) is True:
+            schema = create_model("ReviewedExhibitWording", __base__=schema)
     wording = request([dict(role="system", content=rules), *requirements,
-                       writing_message(locked)], wording_schema(plans, drivers_only=retained is not None)).model_dump()
+                       writing_message(locked)], schema).model_dump()
     if retained is not None:
         wording = {ref: {**retained[ref].wording, **copy} for ref, copy in wording.items()}
     pages = []

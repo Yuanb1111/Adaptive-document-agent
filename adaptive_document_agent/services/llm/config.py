@@ -41,6 +41,10 @@ class LLMSettings(BaseModel):
     discovery_thinking: Literal["disabled", "enabled", "provider_default"] = "disabled"
     simple_task_reasoning: Literal["reduced", "provider_default"] = "reduced"
     openai_fast_mode: bool = False
+    # Server-only capability. No form, upload or ordinary provider configuration
+    # may opt into shared billing or choose the document charged for a request.
+    sponsored: bool = False
+    billing_document: str | None = Field(default=None, exclude=True, repr=False)
     presentation_strategy: Literal["retained_analysis", "full_catalog"] = "retained_analysis"
     # A range avoids guessing the provider's holiday / peak-time billing band.
     deepseek_price_band: Literal["range", "peak", "off_peak"] = "range"
@@ -99,3 +103,9 @@ class LLMSettings(BaseModel):
 
     def model_for(self, stage: str) -> str:
         return self.stage_models.get(stage, self.model)
+
+    def operation_model(self, stage: str, operation: str) -> str:
+        if self.sponsored:
+            from .sponsored import route
+            return route(stage, operation)
+        return self.model_for(stage)

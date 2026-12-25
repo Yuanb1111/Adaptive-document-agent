@@ -233,6 +233,27 @@ def _header_dates(table, source, locate=_located_header, *, duration_bindings=No
     return valid
 
 
+def _mixed_column_unit(table, column, source, locate):
+    """A mixed-unit header can support a column only in its literal source order."""
+    from adaptive_document_agent.extraction.source_measures import aligned_column_unit
+    unit = aligned_column_unit(table, column)
+    if not unit or not unit.currency or len(table.raw_header_lines) != len(table.raw_header_cells):
+        return None
+    siblings = [aligned_column_unit(table, c) for c in range(1, len(table.headers)) if c != column]
+    if not any(s and s != unit for s in siblings):
+        return None
+    # Check the actual tier(s) in the supplied source window, including a
+    # wrapped denominator. A row-only excerpt cannot authorize a header.
+    for row, original in zip(table.raw_header_cells, table.raw_header_lines):
+        if column >= len(row) or not row[column]:
+            continue
+        literal = normalize_quote(" ".join(v for v in row if v))
+        actual = locate(original, source)
+        if not actual or "".join(literal.split()) != "".join(normalize_quote(actual).split()):
+            return None
+    return unit
+
+
 def _column_basis(table, column, source, locate=_located_header):
     from .financial_formatter import split_unit_basis
     currency = canonical_quantity(table.column_currencies[column], "", "")[0]
@@ -269,6 +290,9 @@ def _column_basis(table, column, source, locate=_located_header):
     column_basis = source_basis(table.headers[column]) if column < len(table.headers) else ""
     if column_basis is None or column_basis:
         return column_basis
+    aligned = _mixed_column_unit(table, column, source, locate)
+    if aligned:
+        return _basis_key(aligned.raw_unit.split("/", 1)[1]) if "/" in aligned.raw_unit else ""
     for fields in ([table.unit_header, table.default_raw_unit], table.raw_header_lines):
         found = set()
         for value in fields:
@@ -287,6 +311,9 @@ def _unit_supported(table, column, currency, scale, source, parsed, locate=_loca
     """A column annotation cannot supply a unit absent from the cited context."""
     if parsed.currency and parsed.raw_unit:
         return True  # Already matched the explicit cell declaration above.
+    aligned = _mixed_column_unit(table, column, source, locate)
+    if aligned:
+        return canonical_quantity(aligned.currency, "", "")[0] == currency and aligned.scale == scale
     fields = [table.unit_header, table.default_raw_unit, *table.raw_header_lines]
     if row_index is not None:
         heading = next((row.cells[0] for row in reversed(table.rows[:row_index])
@@ -569,7 +596,7 @@ def quoted_table_context(item, result, *, excerpts=None, retain_cells=False):
                         retain(column, quantity)
                         continue
                 defaults = cell_unit_defaults(table, row_index,
-                    table.headers[column] if column < len(table.headers) else None)
+                    table.headers[column] if column < len(table.headers) else None, column)
                 currency = (table.column_currencies[column]
                     if defaults.allow_column_defaults and column < len(table.column_currencies) else None) or defaults.currency
                 scale = (table.column_scales[column]

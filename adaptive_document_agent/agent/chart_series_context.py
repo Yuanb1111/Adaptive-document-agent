@@ -208,9 +208,54 @@ def interim_comparison(result, primary, source_rows):
     return [o.id for o in pair], f'{label} — ' + '; '.join(amounts) + '.'
 
 
+def _compact_interim_direction(pair, observations, source_rows, result):
+    """Bind a comparison to the two literal interim columns without inventing closing dates."""
+    from adaptive_document_agent.services.source_amount_literal import source_amount_literal
+    from adaptive_document_agent.services.financial_formatter import normalize_currency_symbol
+    items = {o.id: o for o in observations}
+    if not set(pair) <= items.keys() or not getattr(result, 'document', None):
+        return ''
+    first, last = (items[k] for k in pair)
+    amounts = {r['id']: r.get('amount_literal') for r in source_rows}
+    for o in (first, last):
+        if (o.value is None or o.value >= 0 or o.validation_status != 'valid'
+                or not re.fullmatch(r'(?:[1-9]|1[0-2])M\d{4}', o.period or '')
+                or o.period_type != 'interim_flow' or o.period_basis != o.period[:-4]
+                or o.period_end or o.as_of_date or o.period_start or not o.column_id
+                or not amounts.get(o.id) or source_amount_literal(o) != amounts[o.id]):
+            return ''
+    if first.value == last.value or first.column_id + 1 != last.column_id:
+        return ''
+    matches = [(p, t) for p in result.document.pages for t in p.tables
+               if t.table_id == first.table_id and t.page == p.page_number]
+    if len(matches) != 1:
+        return ''
+    page, table = matches[0]
+    periods = table.column_periods[1:]
+    if (not 0 <= first.row_id < len(table.rows) or not all(periods)
+            or len(set(periods)) != len(periods)
+            or ' '.join(periods) not in table.raw_header_lines
+            or ' '.join(periods) not in [' '.join(line.split()) for line in page.text.splitlines()]):
+        return ''
+    row = table.rows[first.row_id]
+    for o in (first, last):
+        j = o.column_id
+        if (row.page != page.page_number or row.alignment_status != 'resolved'
+                or not 0 < j < min(map(len, (row.cells, table.headers, table.column_periods,
+                                            table.column_currencies, table.column_scales)))
+                or row.cells[j] != o.raw_value or table.column_periods[j] != o.period
+                or table.column_scales[j] != o.unit_scale
+                or normalize_currency_symbol(table.column_currencies[j]) != normalize_currency_symbol(o.currency)
+                or not any(e.page == row.page and e.table_id == table.table_id and e.row_label == row.cells[0]
+                           and e.column_label == table.headers[j] and e.text == o.raw_value for e in o.evidence)):
+            return ''
+    move = 'more' if last.value < first.value else 'less'
+    return f' became {move} negative from {first.period} to {last.period}'
+
+
 def reader_cash_use(message, observations, source_rows, result):
     """Show the magnitude of an explicitly named cash use while keeping both signed source cells."""
-    if not result or not re.search(r'\bbecame (?:more|less) negative from ', message):
+    if not result or not re.search(r'\bbecame (?:more|less) negative from | — (?:[1-9]|1[0-2])M\d{4}', message):
         return message
     groups = defaultdict(set)
     for row in observations:
@@ -232,10 +277,16 @@ def reader_cash_use(message, observations, source_rows, result):
                     or not all(label + ' — ' + cell + '.' in message for cell in cells)):
                 continue
             caption = lead + '.'
+        original = caption
+        if ' became ' not in caption:
+            direction = _compact_interim_direction(pair, observations, source_rows, result)
+            if not direction:
+                continue
+            caption = caption.replace(' — ', direction + ' — ', 1)
         signed = re.match(r'(?P<metric>.+?) became (?P<direction>more|less) negative from ', caption)
         if signed:
             metric = re.sub(r' (?:generated )?from/\(used in\) ', ' used in ', signed['metric'], flags=re.I)
             direction = 'increased' if signed['direction'] == 'more' else 'decreased'
             start = 'The amount of ' + metric[:1].lower() + metric[1:] + ' ' + direction + ' from '
-            message = message.replace(caption, start + caption[signed.end():])
+            message = message.replace(original, start + caption[signed.end():])
     return message

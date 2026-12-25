@@ -52,6 +52,11 @@ def pack_commentary_pages(presentation, rendered, charts, index):
         candidates = sorted((page for page in retained if page != donor),
                             key=lambda page: abs(retained.index(page) - retained.index(donor)))
         for target, chart_column in [(page, narrow) for page in candidates for narrow in (False, True)]:
+            left_index, right_index = sorted((retained.index(target), retained.index(donor)))
+            if any(page.name == 'composed_continuation' for page in retained[left_index+1:right_index]):
+                # Moving a final sentence ahead of the preceding explanation
+                # can separate or even reverse an ordered pair of source cells.
+                continue
             native = [s for s in target.shapes if s.has_chart]
             if not native or any(s.name not in by_id for s in native) or citations(target) != donor_citations:
                 continue

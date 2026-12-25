@@ -6,6 +6,7 @@ from pydantic import ConfigDict, Field, create_model
 from adaptive_document_agent.models.executive_brief import BRIEF_EVIDENCE_LIMIT, BriefQuote, ExecutiveBrief, ExecutiveBriefItem
 from adaptive_document_agent.services.executive_brief import validate_executive_brief
 from adaptive_document_agent.services.quantity_notation import literal_quantity_numbers
+from .appendix_paragraphs import split_reviewed_body
 from .prompting import untrusted_document_message
 
 
@@ -83,16 +84,18 @@ def repair_conclusion_numbers(gateway, result, sections, passages, audit):
     record = audit['source_bound_number_edit'] = dict(issues=packet, alternatives=reply.model_dump(), accepted={})
     for key, (_, item) in targets.items():
         for text in getattr(reply, key):
-            if not 1 <= len(text.strip()) <= 550:
+            text = text.strip()
+            paragraphs = (text, "") if 0 < len(text) <= 550 else split_reviewed_body(text)
+            if not paragraphs:
                 continue
-            candidate = item.model_copy(update={'text': text.strip(), 'source_detail': ''})
+            candidate = item.model_copy(update={'text': paragraphs[0], 'source_detail': paragraphs[1]})
             if not validate_executive_brief(ExecutiveBrief(items=[candidate]), result):
-                replacements[key] = candidate.text
+                replacements[key] = candidate
                 break
     if replacements.keys() != targets.keys():
         return False
-    for key, text in replacements.items():
-        targets[key][0].text = text
-        targets[key][0].source_detail = ''
-    record['accepted'] = replacements
+    for key, candidate in replacements.items():
+        targets[key][0].text = candidate.text
+        targets[key][0].source_detail = candidate.source_detail
+    record['accepted'] = {key: candidate.display_text for key, candidate in replacements.items()}
     return True

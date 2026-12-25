@@ -11,17 +11,26 @@ def is_reporting_timeout(result):
 
 
 def retain_timed_out_result(state, gateway, deadline):
-    result = state.get('result')
     error = AnalysisTimeLimitExceeded(deadline.limit_seconds)
+    return _retain_partial(state, gateway, deadline, error, 'analysis_time_limit',
+                           dict(component='AnalysisTimeLimit', limit_seconds=deadline.limit_seconds))
+
+
+def retain_budget_stop(state, gateway, deadline, error):
+    return _retain_partial(state, gateway, deadline, error, 'document_budget',
+                           dict(component='DocumentBudget'))
+
+
+def _retain_partial(state, gateway, deadline, error, stage, details):
+    result = state.get('result')
     if result is None:
         raise error
     result.pipeline_version = PIPELINE_VERSION
     result.pipeline_state = 'partial'
-    result.retry_from = 'reporting' if state.get('reporting_ready') else None
-    result.failed_stage = 'analysis_time_limit'
-    result.failure_details = dict(component='AnalysisTimeLimit', error_type='AnalysisTimeLimitExceeded',
-        message=str(error), limit_seconds=deadline.limit_seconds,
-        stopped_stage=state.get('stage', ''))
+    result.retry_from = 'reporting' if stage == 'analysis_time_limit' and state.get('reporting_ready') else None
+    result.failed_stage = stage
+    result.failure_details = dict(**details, error_type=type(error).__name__,
+                                  message=str(error), stopped_stage=state.get('stage', ''))
     result.llm_usage = list(getattr(gateway, 'usage', []))
     result.pipeline_total_ms = round((deadline.clock() - deadline.started_at) * 1000)
     result.timings_ms.update(state.get('timings', {}))
@@ -31,6 +40,6 @@ def retain_timed_out_result(state, gateway, deadline):
         if issue.model_dump_json() not in recorded:
             result.validation_warnings.append(issue)
             recorded.add(issue.model_dump_json())
-    result.validation_warnings.append(ValidationIssue(code='analysis_time_limit', stage='report',
+    result.validation_warnings.append(ValidationIssue(code=stage, stage='report',
         severity='warning', message=str(error)))
     return result

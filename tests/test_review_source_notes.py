@@ -23,6 +23,22 @@ def note_data():
     return NS(document=NS(pages=[page]), observations=[obs]), note
 
 
+def test_review_can_quote_an_issuer_list_lead_only_at_an_actual_list_boundary():
+    result, _ = note_data()
+    page = result.document.pages[0]
+    line = 'We expect to meet our needs for the following reasons:'
+    note = ReviewSourceNote(page=2, sentence=line)
+    raw = 'Resources fell. ' + line.replace('our needs', 'our\nneeds')
+    page.text = raw + '\n\n•    Customer commitments increased.'
+    text, ids = render_source_note(note, result, {2})
+    assert text == f'The source states, “{line}”' and not ids
+    for wrong in (raw, raw + ' total cash.', raw + '\n\n2021 2022', page.text + '\n\n' + page.text,
+                  page.text.replace('Resources fell. ', 'Subject to financing, ')):
+        page.text = wrong
+        with pytest.raises(ValueError):
+            render_source_note(note, result, {2})
+
+
 def test_cited_table_note_preserves_measurement_and_original_period():
     result, note = note_data()
     text, ids = render_source_note(note,result,{2})

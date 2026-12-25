@@ -6,10 +6,52 @@ from adaptive_document_agent.agent.audit_source_layout import audit_source_page
 
 
 _SPACED_INTEGER = re.compile(r'(?<![\w.,(+-])\d{1,3}(?:[ \t]+\d{3})+(?![\w.,)%])')
+_GROUPED = re.compile(r'(?<!\S)\d{1,3}(?:,\d{3})+(?!\S)')
+
+
+def _grouped_cells(text, page):
+    """Separate comma-grouped neighbours only on a complete checked source line.
+
+    Otherwise a general thousands parser can join '1,234 567,890' into a
+    single quantity. Never split the digits of a cell or assemble excerpts.
+    """
+    if not page or not _GROUPED.search(text):
+        return text
+    quoted = {" ".join(line.split()) for line in text.splitlines() if _GROUPED.search(line)}
+    lines = defaultdict(set)
+    for table in getattr(page, "tables", ()):
+        if table.source_layout_status != "checked":
+            continue
+        matches = quoted.intersection(" ".join(line.split()) for line in table.raw_body_lines)
+        if not matches:
+            continue
+        for row in table.rows:
+            if row.alignment_status != "resolved":
+                continue
+            cells = [" ".join(str(v).split()) for v in row.cells if v and str(v).strip()]
+            # A wrapped row label can begin on a previous physical line.
+            # Both amounts must belong to this row, not another row of the table.
+            record = " ".join(cells)
+            for line in matches:
+                if record == line or record.endswith(" " + line):
+                    lines[line].update(zip(cells[1:], cells[2:]))
+    if not lines:
+        return text
+    result = []
+    for line in text.splitlines(keepends=True):
+        pairs = lines.get(" ".join(line.split()))
+        if pairs:
+            words = list(_GROUPED.finditer(line))
+            for left, right in reversed(list(zip(words, words[1:]))):
+                if ((left[0], right[0]) in pairs and line[left.end():right.start()].isspace()):
+                    line = line[:left.end()] + " | " + line[right.start():]
+        result.append(line)
+    return "".join(result)
 
 
 def separated_cells(text, page, layouts):
     """Return a numeric-validation view. Keep the cited text and page unchanged."""
+    text = _grouped_cells(text, page)
     if not page or not page.text_blocks or not _SPACED_INTEGER.search(text):
         return text
     if page.page_number not in layouts:

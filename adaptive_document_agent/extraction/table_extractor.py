@@ -210,6 +210,8 @@ class TableExtractor:
             'default_unit':unit,'default_raw_unit':raw_unit,'default_unit_scale':scale,'default_currency':currency})
         if ambiguous:
             return quarantine_header_rows(analytical, ambiguous)
+        from .source_measures import apply_source_measures
+        apply_source_measures(analytical)
         mark_split_rows(analytical)
         return analytical
 

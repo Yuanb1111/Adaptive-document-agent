@@ -267,6 +267,29 @@ def test_source_authored_chart_retains_dated_middle_values_and_qualifications():
     assert not review_complete(result)
 
 
+def test_recalculated_caption_must_match_the_exact_bound_chart(monkeypatch):
+    from types import SimpleNamespace
+    from adaptive_document_agent.agent import retained_page_sources as sources
+    from adaptive_document_agent.services.retained_display_copy import is_source_authored_message
+    original = 'How has cash use changed? See the two amounts.'
+    compiled = 'How has cash use changed? The amount used rose between the two periods.'
+    record = dict(source_authoring=True, chart_interpretation=True, selection=dict(decisions=[
+        dict(insight_id='flow', decision='include', page=dict(message=original))]))
+    monkeypatch.setattr(retained, 'selected_record', lambda result: record)
+    bound = {'panel': sources.BoundAuthoredContext(compiled, [], [])}
+    monkeypatch.setattr(sources, 'bound_authored_slides', lambda result, slides: bound)
+    slide = SimpleNamespace(id='panel', insight_ids=['flow'], message=compiled)
+    assert is_source_authored_message(None, slide)
+    slide.message = compiled.replace('rose', 'fell')
+    assert not is_source_authored_message(None, slide)
+    slide.message = compiled
+    slide.id = 'another-panel'
+    assert not is_source_authored_message(None, slide)
+    slide.id = 'panel'
+    record['selection']['decisions'][0]['decision'] = 'omit'
+    assert not is_source_authored_message(None, slide)
+
+
 def test_explicit_large_analysis_budget_renders_full_qualitative_copy_and_keeps_footer():
     from pptx import Presentation
     from adaptive_document_agent.agent.retained_page_sources import (

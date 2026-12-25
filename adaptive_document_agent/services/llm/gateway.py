@@ -57,6 +57,10 @@ class LLMGateway:
                 self.validation_failure = deepcopy(record)
 
     @property
+    def routes_targeted_reviews(self) -> bool:
+        return self.settings.sponsored
+
+    @property
     def replays_responses(self) -> bool:
         """Only an offline queue can decode earlier response contracts."""
         from .mock import MockLLMClient
@@ -189,14 +193,15 @@ class LLMGateway:
                 raise ValueError("Native schema requires a supported route and its stage token policy")
             # Never issue a text-only repair for a failed native schema.
             allow_repair = False
-        model_name = self.settings.model_for(stage)
+        model_name = self.settings.operation_model(stage, response_model.__name__)
         if max_tokens is not None and (type(max_tokens) is not int or max_tokens < 1):
             raise ValueError("max_tokens must be a positive integer")
         metadata = _request_metadata(request_metadata)
         # Capture once before hashing. SDK metadata may change while queued or
         # during an initial request; both physical calls must use this identity.
         generation_policy = deepcopy(self.client.request_policy(stage=stage, operation=response_model.__name__, model=model_name))
-        repair_policy = deepcopy(self.client.request_policy(stage=stage, operation="format_repair", model=model_name)) if allow_repair else None
+        repair_model = self.settings.operation_model(stage, "format_repair")
+        repair_policy = deepcopy(self.client.request_policy(stage=stage, operation="format_repair", model=repair_model)) if allow_repair else None
         # A validated complete answer stays reusable as the session learns.
         # Freeze the declared policy and caller contract before adding statistics.
         cache_policy = {k: v for k, v in generation_policy.items() if k != "model_limits"}
@@ -318,7 +323,8 @@ class LLMGateway:
                           repair_policy: dict[str, Any] | None = None, model_name: str | None = None,
                           diagnostics: dict | None = None, preserve_content: bool = False,
                           max_tokens: int | None = None) -> T:
-        model_name = model_name or self.settings.model_for(stage)
+        model_name = self.settings.operation_model(stage, "format_repair") if self.settings.sponsored else (
+            model_name or self.settings.model_for(stage))
         if repair_policy is None:
             repair_policy = deepcopy(self.client.request_policy(stage=stage, operation="format_repair", model=model_name))
         schema = json.dumps(response_model.model_json_schema(), separators=(",", ":"))
@@ -397,7 +403,7 @@ class LLMGateway:
                                "operation": operation, "input_tokens": None, "output_tokens": None,
                                "estimated_cost": None,
                                "requested_service_tier": last_attempt.get("requested_service_tier"),
-                               "model": self.settings.model_for(stage), "status": "request_failed",
+                               "model": self.settings.operation_model(stage, operation), "status": "request_failed",
                                "attempts": attempt_metadata(exc.attempts)})
 
     def _located_failure(self, exc: LLMTransportError, stage: str, operation: str) -> LLMTransportError:
@@ -413,7 +419,7 @@ class LLMGateway:
                          request_metadata: dict[str, str | int] | None = None) -> None:
         with self._usage_lock:
             self.usage.append({**_request_metadata(request_metadata), "stage": stage, "operation": operation,
-                               "model": self.settings.model_for(stage), "provider": self.settings.provider.value,
+                               "model": self.settings.operation_model(stage, operation), "provider": self.settings.provider.value,
                                "cache_hit": True, "status": "app_cache_hit", "input_tokens": 0,
                                "output_tokens": 0, "latency_ms": 0, "estimated_cost": 0,
                                "cost_details": {"status": "no_request", "estimated_cost_min": 0, "estimated_cost_max": 0}})
@@ -421,7 +427,7 @@ class LLMGateway:
     def _record(self, response: LLMResponse, *, stage: str, status: str = "success", operation: str = "text",
                 request_metadata: dict[str, str | int] | None = None) -> None:
         metadata = response.usage.model_dump() if response.usage else {
-            "provider": self.settings.provider.value, "model": self.settings.model_for(stage),
+            "provider": self.settings.provider.value, "model": self.settings.operation_model(stage, operation),
             "input_tokens": None, "output_tokens": None, "estimated_cost": None,
         }
         with self._usage_lock:

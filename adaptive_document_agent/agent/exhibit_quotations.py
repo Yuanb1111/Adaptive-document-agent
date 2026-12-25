@@ -100,12 +100,21 @@ def checked_quotations(choices, plan, source, pages):
     source.citations([*plan.citations(), *offered])
 
 
-def publication_notes(record, owner):
-    """Supply original quotations to the same literal renderer as later review notes."""
+def authored_notes(record, owner):
+    """Retain physical span indices when a rewrite repeats an independent disclosure."""
     saved = (record.get("fact_bindings") or {}).get(owner, {})
     auth = saved.get("authorship") or {}
-    notes = [Quotation.model_validate(q).note() for q in auth.get("quotations", ())]
-    return [*notes, *record.get("review_source_notes", {}).get(owner, ())]
+    reviewed = {(n["page"], " ".join(n["sentence"].split()))
+                for n in record.get("review_source_notes", {}).get(owner, ())
+                if not n.get("cells") and not n.get("replaces")}
+    quotes = [Quotation.model_validate(q) for q in auth.get("quotations", ())]
+    return {i: q.note() for i, q in enumerate(quotes)
+            if (q.page, " ".join(q.text.split())) not in reviewed}
+
+
+def publication_notes(record, owner):
+    """Print a shared literal once, retaining the independently reviewed disclosure."""
+    return [*authored_notes(record, owner).values(), *record.get("review_source_notes", {}).get(owner, ())]
 
 
 def revision_notes(previous, proposed, owner):

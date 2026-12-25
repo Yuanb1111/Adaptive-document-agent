@@ -19,6 +19,7 @@ def restore_reviewed_copy(result, verdict):
     from .chart_section_repair import repair_chart_section
     from .retained_page_sources import bound_authored_context
     from .review_source_notes import apply_review_notes
+    from .review_note_order import requested_note_visible
     from adaptive_document_agent.services.presentation_editorial import stamp_editorial_review
 
     rejected = {v.slide_id: v for v in verdict.verdicts if not v.accepted}
@@ -59,7 +60,8 @@ def restore_reviewed_copy(result, verdict):
                 slide.bullets[1:1+len(original)] = completed
                 repaired = True
         if slide.id in requested:
-            if any(n.model_dump(exclude_none=True) not in notes.get(owner, []) for n in requested[slide.id]):
+            if any(not requested_note_visible(n, notes.get(owner, []), slide.bullets)
+                   for n in requested[slide.id]):
                 return False
             if not repaired and slide.id not in missing:
                 return False
@@ -197,25 +199,38 @@ def repair_retained_source_copy(gateway, result, previous=None, *, driver_wordin
         validate_authored_pages(selection, context, result, judgments=judgments)
     except AuthoredPageErrors as failure:
         if planned:
-            raise
-        rejected = failure.source_context_errors
-        if (not driver_wording_only or not rejected or rejected.keys() != failure.by_insight.keys()
-                or not rejected.keys() <= revised.keys() or any(
-                    not p.get('unbound_quantity_in_description') or p.get('invalid_scope')
-                    for problems in rejected.values() for p in problems)):
-            raise
-        from .chart_driver_wording import repair_wording_quantities
-        for decision in selection.decisions:
-            iid = decision.insight_id
-            if iid not in rejected:
-                continue
-            ids = linked[iid][1] | set(decision.page.companion_ids)
-            decision.page = repair_wording_quantities(gateway, decision.page, rejected[iid],
-                [o for o in result.observations if o.id in ids], context['source_pages'],
-                result.profile.report_requirements, issues[iid])
-            revised[iid] = decision.page
+            if (driver_wording_only or not failure.message_directions
+                    or failure.message_directions.keys() != failure.by_insight.keys()
+                    or not failure.by_insight.keys() <= revised.keys()
+                    or getattr(getattr(gateway, "settings", None), "stop_on_first_error", False)):
+                raise
+            corrections = revise_planned(gateway, result, context, selection, record, linked,
+                {iid: issues[iid] for iid in failure.by_insight}, False, wording_errors=failure)
+            for decision in selection.decisions:
+                if decision.insight_id in corrections:
+                    decision.page = corrections[decision.insight_id]
+            revised.update(corrections)
+            judgments = restored_decisions(selection, record, context,
+                displays={iid: (result, fields[1]) for iid, fields in linked.items()})
+        else:
+            rejected = failure.source_context_errors
+            if (not driver_wording_only or not rejected or rejected.keys() != failure.by_insight.keys()
+                    or not rejected.keys() <= revised.keys() or any(
+                        not p.get('unbound_quantity_in_description') or p.get('invalid_scope')
+                        for problems in rejected.values() for p in problems)):
+                raise
+            from .chart_driver_wording import repair_wording_quantities
+            for decision in selection.decisions:
+                iid = decision.insight_id
+                if iid not in rejected:
+                    continue
+                ids = linked[iid][1] | set(decision.page.companion_ids)
+                decision.page = repair_wording_quantities(gateway, decision.page, rejected[iid],
+                    [o for o in result.observations if o.id in ids], context['source_pages'],
+                    result.profile.report_requirements, issues[iid])
+                revised[iid] = decision.page
         _validate_selection(selection, context)
-        validate_authored_pages(selection, context, result)
+        validate_authored_pages(selection, context, result, judgments=judgments)
     updated = {**record, 'input_fingerprint': fingerprint(context),
                'selection': selection.model_dump(mode='json', exclude_none=True)}
     # Publish a selection and its matching slide text together. In particular,
@@ -292,7 +307,12 @@ def _publish_revised_copy(result, issue, record, updated, context, selection, re
                         continue
                     owned_count = 1 + len(noted)
                     acceptable = [[published, *noted]]
-                    if slide.bullets[:owned_count] == acceptable[0]:
+                    if published != current_main and ' negative from ' not in old[0]:
+                        from .chart_series_context import reader_cash_use
+                        if reader_cash_use(current_main, original_observations,
+                                           context['source_rows'], result) == published:
+                            acceptable.append([current_main, *noted])
+                    if slide.bullets[:owned_count] in acceptable:
                         break
                 else:
                     raise ValueError('Local copy correction requires the original reviewed disclosures.')

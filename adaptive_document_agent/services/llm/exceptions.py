@@ -9,6 +9,10 @@ class LLMConfigurationError(LLMError):
     pass
 
 
+class DocumentBudgetExceeded(LLMConfigurationError):
+    """A server-side cost reservation was refused before transmission."""
+
+
 class LLMResponseError(LLMError):
     pass
 

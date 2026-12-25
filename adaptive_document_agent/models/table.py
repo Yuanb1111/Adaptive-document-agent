@@ -46,6 +46,8 @@ class ExtractedTable(BaseModel):
     reading_bbox: tuple[float, float, float, float] | None = None
     source_rotation: int = 0
     source_layout_status: str = 'unchecked'
+    # True only for a proved strip for every field and a separate printed unit tier.
+    source_record_grid: bool = False
     bbox: tuple[float, float, float, float] | None = None
     confidence: float = Field(default=0.5, ge=0.0, le=1.0)
     default_unit: str | None = None

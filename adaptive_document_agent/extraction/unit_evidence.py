@@ -32,7 +32,8 @@ def standalone_unit_declaration(row) -> UnitDefaults | None:
     return defaults if defaults.currency else None
 
 
-def cell_unit_defaults(table: ExtractedTable, row_index: int, column_label: str | None) -> CellUnitDefaults:
+def cell_unit_defaults(table: ExtractedTable, row_index: int, column_label: str | None,
+                       column: int | None = None) -> CellUnitDefaults:
     """Prefer a row/column declaration, then an applicable source header.
 
     Retained source headers also recover qualifiers omitted by older cached
@@ -52,6 +53,11 @@ def cell_unit_defaults(table: ExtractedTable, row_index: int, column_label: str 
         scoped = standalone_unit_declaration(previous)
         if scoped:
             return CellUnitDefaults(**vars(scoped), allow_column_defaults=False)
+
+    from .source_measures import aligned_column_unit
+    aligned = aligned_column_unit(table, column)
+    if aligned:
+        return CellUnitDefaults(**vars(aligned), allow_column_defaults=False)
 
     scoped_elsewhere = False
     lines = [*table.raw_header_lines, table.unit_header or '']

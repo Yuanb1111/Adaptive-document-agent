@@ -76,7 +76,8 @@ def execute(attempt, *, gateway_factory, orchestrator_factory, raw_pdf, scope_ke
                     message += f' {detail.rstrip(".")}.'
                 attempt['failure'] = {
                     'scope_key': scope_key, 'scope': scope,
-                    'message': (str(AnalysisTimeLimitExceeded(attempt['deadline'].limit_seconds)) if result.failed_stage == 'analysis_time_limit' else
+                    'message': (detail if result.failed_stage == 'document_budget' else
+                        str(AnalysisTimeLimitExceeded(attempt['deadline'].limit_seconds)) if result.failed_stage == 'analysis_time_limit' else
                         f'{message} Retry to continue from retained evidence.'),
                     'usage': list(gateway.usage)}
                 message = stage if stage.startswith('Analysis incomplete') else 'Analysis incomplete: ' + stage

@@ -79,6 +79,42 @@ def test_period_chart_keeps_the_bound_category_in_plan_and_resume():
     assert ChartPlanner.refresh_period_labels(old, {**by_id, other.id: other}) is old
 
 
+@pytest.mark.parametrize('other,expected', [
+    ('USD per kg', 'USD/kg'), ('USD/kg', 'USD/kg'), ('USD', 'USD'), (None, 'USD'),
+    ('USD/kWh', 'USD'), ('EUR/kg', 'USD'),
+])
+def test_period_price_axis_and_reopened_checkpoint_require_a_common_explicit_basis(other, expected):
+    from adaptive_document_agent.agent.chart_planner import ChartPlanner
+    from adaptive_document_agent.document_model import DocumentIndex
+    rows = [observation(str(i), 'Wholesale price', 3 + i, f'FY{2020+i}', category='Copper')
+            for i in range(3)]
+    for row in rows:
+        row.raw_unit = 'USD/kg'
+    rows[-1].raw_unit = other
+    label = 'Wholesale price (Copper)'
+    axis = f'Wholesale Price (Copper) ({expected})'
+    assert ChartPlanner._metric_title(label, rows) == axis
+    if expected == 'USD':
+        return
+    by_id = {o.id:o for o in rows}
+    chart, = ChartPlanner().plan([], [], DocumentIndex(rows), requested_series=[rows], only_requested=True)
+    assert chart.y_axis_title == axis
+    old = chart.model_copy(update={'y_axis_title':'Wholesale Price (Copper) (USD)'})
+    assert ChartPlanner.refresh_period_labels(old, by_id) == chart
+    assert ChartPlanner.refresh_period_labels(chart, by_id) is chart
+    custom = old.model_copy(update={'y_axis_title':'Published unit cost'})
+    assert ChartPlanner.refresh_period_labels(custom, by_id) is custom
+    from types import SimpleNamespace
+    from adaptive_document_agent.agent.closing_comparison import same_chart_inputs
+    previous = SimpleNamespace(charts=[old], observations=rows)
+    current = SimpleNamespace(charts=[chart], observations=rows)
+    assert same_chart_inputs(previous, current)
+    assert not same_chart_inputs(current, previous)
+    assert not same_chart_inputs(previous, SimpleNamespace(charts=[custom], observations=rows))
+    current.observations = [rows[0].model_copy(update={'value':100}), *rows[1:]]
+    assert not same_chart_inputs(previous, current)
+
+
 @pytest.mark.parametrize('scale,unit,raw,base,expected', [
     (1000, 'USD thousands', '120,000', 120000000, 120000),
     (1, 'USD', '120,000', 120000, 120),

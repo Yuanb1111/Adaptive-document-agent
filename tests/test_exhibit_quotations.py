@@ -87,6 +87,30 @@ def test_verbatim_authoring_retains_original_span_and_independent_notes(ids, nat
     assert "review_source_notes" not in compiled.record()
 
 
+def test_rewriter_repeats_a_review_disclosure_but_keeps_both_original_spans():
+    from adaptive_document_agent.agent.exhibit_quotations import authored_notes
+    record = dict(fact_bindings={"grants": compile_case(*build(["p9.1/1", "p9.1/2"])).record()})
+    note = dict(page=9, sentence=" ".join(TEXT.split()), cells=[])
+    record["review_source_notes"] = {"grants": [note]}
+    original = deepcopy(record)
+    assert list(authored_notes(record, "grants")) == [1]
+    assert publication_notes(record, "grants") == [dict(page=9, sentence=OTHER), note]
+    assert record == original
+    for change in (dict(page=8), dict(sentence=TEXT.lower()), dict(cells=[{}]), dict(replaces=OTHER)):
+        record["review_source_notes"]["grants"] = [{**note, **change}]
+        assert len(publication_notes(record, "grants")) == 3
+
+
+def test_rewriting_an_exhibit_preserves_only_its_own_missing_review_page_proofs():
+    from adaptive_document_agent.agent.exhibit_revision import _reviewed_proofs
+    a, b, c, d = (SimpleNamespace(page=i, text=str(i)) for i in (1, 2, 3, 4))
+    old = SimpleNamespace(all_context_evidence=[a, b, c])
+    notes = [dict(page=2), dict(page=3), dict(page=9)]
+    assert _reviewed_proofs(old, [c, d], notes) == [c, d, b]
+    assert _reviewed_proofs(old, [d], []) == [d]
+    assert old.all_context_evidence == [a, b, c]
+
+
 def test_author_change_validates_each_version_with_its_own_quotes_and_the_same_review():
     old = dict(fact_bindings={"grants": compile_case(*build()).record()})
     reviewed = dict(page=9, sentence=OTHER, cells=[])

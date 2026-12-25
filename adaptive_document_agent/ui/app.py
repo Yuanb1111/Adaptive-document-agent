@@ -45,6 +45,7 @@ def _analysis_scope_key(raw_pdf: bytes, analysis_focus: str, settings, *, extrac
                 str(settings.discovery_chunk_tokens),
                 str(settings.semantic_batch_size),
                 str(settings.deepseek_price_band),
+                *(('sponsored-v2',) if settings.sponsored else ()),
                 # Keep existing default checkpoints addressable on upgrade.
                 *(('full_catalog',) if settings.presentation_strategy == 'full_catalog' else ()),
             )
@@ -118,7 +119,10 @@ def _restore_reporting_retry(st, raw_pdf, instructions, settings, scope_key):
 def _retry_analysis_button(st, scope_key):
     from adaptive_document_agent.agent.retained_analysis_review import needs_catalog_retry
     active=st.session_state.get('analysis_attempts',{}).get(scope_key,{})
-    full_catalog = needs_catalog_retry(_retry_checkpoint(st, scope_key))
+    checkpoint = _retry_checkpoint(st, scope_key)
+    if checkpoint is not None and checkpoint.failed_stage == 'document_budget':
+        return False
+    full_catalog = needs_catalog_retry(checkpoint)
     label = 'Retry with full metric catalog (additional model requests)' if full_catalog else 'Retry analysis (reuse successful cache)'
     return st.button(label, key=f"retry_analysis_{scope_key}",
                      disabled=active.get('state')=='running')
@@ -214,6 +218,11 @@ def _analyse_upload(st, raw_pdf, *, scope_key, analysis_focus, settings, cache, 
     pending_scope = st.session_state.get("analysis_scope_usage_pending")
     scope_usage = (list(pending_scope["records"]) if scope is not None and pending_scope
                    and pending_scope["key"] == scope_key else [])
+    consume_preview = bool(scope_usage)
+    if retry and not force and settings.sponsored and failure:
+        # The server ledger looks after admission across sessions. The download
+        # may show this session's earlier paid work only, never another visitor's.
+        scope_usage = [*failure.get("usage", []), *scope_usage]
     resume = _retry_checkpoint(st, scope_key) if retry and not force else None
     worker_settings = settings.model_copy(deep=True)
     from adaptive_document_agent.agent.retained_analysis_review import needs_catalog_retry
@@ -268,7 +277,7 @@ def _analyse_upload(st, raw_pdf, *, scope_key, analysis_focus, settings, cache, 
                                   'usage': scope_usage}
             attempt['progress'].fail('Analysis could not start')
             attempt['state'] = 'failed'
-    if scope_usage:
+    if consume_preview:
         st.session_state.pop('analysis_scope_usage_pending', None)
     if attempt_snapshot(attempt)['state'] != 'running':
         return _publish_attempt(st, attempt, scope_key, cache, progress)
@@ -290,7 +299,13 @@ def run_app() -> None:
     render_notification_settings(st)
     branding.header(st)
     public_deployment = is_public_deployment()
-    settings = render_sidebar(st, public_deployment=public_deployment)
+    from adaptive_document_agent.services.llm.exceptions import LLMConfigurationError
+    try:
+        settings = render_sidebar(st, public_deployment=public_deployment)
+    except LLMConfigurationError:
+        st.error("The shared analysis connection is unavailable. Please contact the site operator.")
+        return
+    public_deployment = public_deployment or settings.sponsored
     from adaptive_document_agent.services.export_readiness import check_export_readiness
     readiness = check_export_readiness(st.session_state.setdefault("ppt_readiness_cache", {}))
     with st.sidebar:
@@ -327,6 +342,9 @@ def run_app() -> None:
             )
         source_only = st.radio("PowerPoint output", ["Analyse document", "Local source slides only"],
                                horizontal=True, help="The local reading copy makes no model requests.") == "Local source slides only"
+        if settings.sponsored and not source_only:
+            st.info("Upload a PDF to start. Analysis sends document content to OpenAI. "
+                    "Only upload documents you are authorized to share.")
         uploaded = st.file_uploader("Upload one PDF", type=["pdf"], accept_multiple_files=False)
         if not source_only:
             st.caption("Analysis starts automatically after upload unless page-scope review is enabled.")
@@ -345,6 +363,9 @@ def run_app() -> None:
     if source_only:
         render_source_copy(st, raw_pdf, filename, select_pages=True)
         return
+    if settings.sponsored:
+        from adaptive_document_agent.services.llm.sponsored import bind_upload
+        settings = bind_upload(settings, raw_pdf)
     scope_key = _analysis_scope_key(raw_pdf, scope_instructions, settings)
     scope_key = _restore_reporting_retry(st, raw_pdf, scope_instructions, settings, scope_key) or scope_key
     result = st.session_state.get("analysis_result") if st.session_state.get("analysis_result_key") == scope_key else None

@@ -441,11 +441,13 @@ class PresentationPreflight:
     def _check_truncated_fields(self, idx: int, slide: Any) -> None:
         dangling_pattern = re.compile(r"(?i)\b(?:to|of|and|with|from|in|for|by|as|at|or|including|such\s+as)\s*$")
         broken_prefix_pattern = re.compile(r"^(?:[a-z]|ing|ed|tion|ment|ly|al|ic)\s+[a-z]{3,}")
+        list_marker = re.compile(r"^([•●▪])\s+\S")
         for shape in self._shapes(slide):
             if self._immutable_copy(shape):
                 continue
             if shape.has_text_frame:
-                for p in shape.text_frame.paragraphs:
+                paragraphs = shape.text_frame.paragraphs
+                for position, p in enumerate(paragraphs):
                     t = p.text.strip().rstrip(".,;:-–—")
                     if broken_prefix_pattern.search(t):
                         self.issues.append(
@@ -459,8 +461,14 @@ class PresentationPreflight:
                             )
                         )
                     if dangling_pattern.search(t):
+                        # A conjunction joining adjacent list items belongs to
+                        # the quotation, even when each item has its own line.
+                        marker = list_marker.match(t)
+                        if marker and re.search(r"[,;]\s+(?:and|or)$", t, re.I) and position + 1 < len(paragraphs):
+                            following = list_marker.match(paragraphs[position + 1].text.strip())
+                            if following and following[1] == marker[1]:
+                                continue
                         orig = p.text
-                        clean = dangling_pattern.sub("", t).strip(" .,;:-–—")
                         self.issues.append(
                             PreflightIssue(
                                 idx,
@@ -469,7 +477,10 @@ class PresentationPreflight:
                                 severity="warning",
                             )
                         )
-                        p.text = clean
+                        # A page boundary can split a reviewed sentence.
+                        # Keep the warning without editing the bound text.
+                        if not shape.name.startswith("composed:text:"):
+                            p.text = dangling_pattern.sub("", t).strip(" .,;:-–—")
 
     def _check_empty_slide(self, idx: int, slide: Any) -> None:
         text_content: list[str] = []

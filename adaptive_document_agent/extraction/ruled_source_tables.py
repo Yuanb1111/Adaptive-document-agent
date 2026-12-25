@@ -184,7 +184,7 @@ def _year_header(values):
     return all(re.fullmatch(r'(?:19|20)\d{2}',v.text) for v in values)
 
 
-def _header(line,anchors,guides,left,right):
+def _header(line,anchors,guides,left,right,period_bands=()):
     groups=[]
     for word in line.words:
         if not groups or word.left-groups[-1][-1].right>7:
@@ -210,6 +210,15 @@ def _header(line,anchors,guides,left,right):
             spans.append((column,covered[-1]))
             row[column]+=(' ' if row[column] else '')+text
         else:
+            # A short flush-right phrase (e.g. "% of ...") fits wholly
+            # between two proved right edges. Its leading symbol must not
+            # drift left just because that column's numbers are narrow.
+            flush = [i for i, (_, edge, align) in enumerate(anchors)
+                     if i and align == anchors[i-1][2] == 'right'
+                     and anchors[i-1][1] + 2 < start and abs(end-edge) <= 2]
+            if len(group) > 1 and len(flush) == 1 and not row[flush[0]+1]:
+                row[flush[0]+1] = text
+                continue
             # A complete date phrase can be wider than its one value column.
             # Keep its words together only with unique center alignment. Word
             # assignment would otherwise split 'As' into the adjacent year.
@@ -223,7 +232,14 @@ def _header(line,anchors,guides,left,right):
             # Narrow adjacent headings may be separated by less than a word
             # gap. Use their body-column alignment, not the phrase's center.
             for word in group:
-                column=0 if word.right<label_boundary else 1+min(range(len(anchors)),
+                options = range(len(anchors))
+                # A word under a proved date strip cannot drift into the
+                # previous period just because its first word is short.
+                strips = [(a,b) for a,b in period_bands if a-1 <= word.left and word.right <= b+1]
+                if len(strips) == 1:
+                    a,b = strips[0]
+                    options = [i for i,x in enumerate(centers) if a-2 <= x <= b+2] or options
+                column=0 if word.right<label_boundary else 1+min(options,
                     key=lambda c:abs((word.right if anchors[c][2]=='right' else (word.left+word.right)/2)-
                                      (anchors[c][1] if anchors[c][2]=='right' else centers[c])))
                 row[column]+=(' ' if row[column] else '')+word.text
@@ -326,11 +342,17 @@ def _grid(lines,left,right,guides):
     columns = (_ruled_columns(lines[:body_start], lines[body_start].top, anchors, guides, left, right)
                if body_start < len(lines) else ())
     headers,body,spans=[],[],[]
+    period_bands = ()
     for index,line in enumerate(lines):
         if index<body_start:
-            row,merges=_header(line,anchors,guides,left,right)
+            row,merges=_header(line,anchors,guides,left,right,period_bands)
             headers.append(row)
             spans.extend((index,a,b) for a,b in merges)
+            if len(merges) >= 2:
+                from .source_header_scope import _PERIOD_CELL
+                if all(_PERIOD_CELL.fullmatch(row[a]) for a,b in merges):
+                    period_bands = tuple({(a,b) for a,y,b in guides if -1 <= y-line.bottom <= line.size+3
+                                          and b-a < (right-left)*.9})
             continue
         cells=[[] for _ in range(width)]
         positions = _within_columns(line, columns) if columns else None
@@ -413,8 +435,11 @@ def extract_ruled_source_tables(textpage,page,page_number):
     regions=[part for region in table_regions(lines,rules,height)
              for part in _split_repeated_headers(region)]
     tables=[]
-    for left,top,right,bottom,content in regions:
-        headers,rows,spans=_grid(content,left,right,guides)
+    from .ruled_header_bands import recover_band, scoped_caption
+    for region in regions:
+        recovered, record_grid = recover_band(region, lines, rules, guides)
+        left,top,right,bottom,content = recovered
+        headers,rows,spans=record_grid or _grid(content,left,right,guides)
         if not rows:
             continue
         reading_bbox=(left,top,right,bottom)
@@ -422,13 +447,18 @@ def extract_ruled_source_tables(textpage,page,page_number):
         bbox=rotate_box(reading_bbox,reading_width,height,(-rotation)%360)
         table=ExtractedTable(table_id=stable_id('ruled_source',page_number,reading_bbox),page=page_number,
             raw_cells=rows,raw_header_cells=headers,raw_header_lines=[l.text for l in content[:len(headers)]],
-            raw_header_spans=spans,
+            raw_header_spans=spans,source_record_grid=record_grid is not None,
             raw_body_lines=[l.text for l in content[len(headers):]],bbox=bbox,confidence=.9,
             reading_bbox=reading_bbox,source_rotation=rotation,source_layout_status='checked')
         table.raw_context_lines=[l.text for i,l in enumerate(lines) if 0<top-l.bottom<25
             and l.words[0].left<left+15 and len(l.text)<100 and not _prose(l,left)
             and not (i and 0<l.top-lines[i-1].bottom<8 and abs(l.size-lines[i-1].size)<.7
                      and _prose(lines[i-1],left))]
+        caption = scoped_caption(lines, top)
+        if caption:
+            table.table_title = caption
+            table.raw_context_lines = [caption, *(line for line in table.raw_context_lines
+                                                  if line not in caption)]
         tables.append(table)
     _notes(lines,tables)
     # A ruled grid is not permission to discard a separate unruled grid on

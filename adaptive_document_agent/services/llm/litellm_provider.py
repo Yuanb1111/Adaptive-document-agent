@@ -16,7 +16,7 @@ from .base import LLMClient, LLMResponse
 from .capabilities import ModelCapabilities
 from .config import LLMSettings, ProviderName
 from .credentials import DEFAULT_ENDPOINTS, provider_endpoint
-from .exceptions import LLMConfigurationError, LLMTransportError, LLMStructuredOutputError
+from .exceptions import DocumentBudgetExceeded, LLMConfigurationError, LLMTransportError, LLMStructuredOutputError
 from .model_catalog import openai_model_family, supports_openai_fast_mode
 from .structured import StrictStructuredOutput, validate_structured_text
 from .usage import LLMUsage
@@ -51,6 +51,7 @@ class LiteLLMProvider(LLMClient):
         self.settings = settings
         self._capabilities = capabilities or ModelCapabilities(json_mode=True)
         self._isolate_prompt_cache = isolate_prompt_cache
+        self.budget_stop_message: str | None = None
 
     @property
     def capabilities(self) -> ModelCapabilities:
@@ -101,7 +102,14 @@ class LiteLLMProvider(LLMClient):
             from litellm import completion
         except ImportError as exc:
             raise LLMConfigurationError("LiteLLM is not installed. Install requirements.txt.") from exc
-        key = self.settings.api_key.get_secret_value() if self.settings.api_key else None
+        funded = self.settings.sponsored
+        if funded:
+            if self.budget_stop_message:
+                raise DocumentBudgetExceeded(self.budget_stop_message)
+            from .sponsored_transport import PLACEHOLDER, funded_client
+            key = PLACEHOLDER
+        else:
+            key = self.settings.api_key.get_secret_value() if self.settings.api_key else None
         if not key:
             if self.settings.provider not in {ProviderName.OLLAMA, ProviderName.OPENAI_COMPATIBLE}:
                 raise LLMConfigurationError("An API key is required for the selected provider.")
@@ -124,6 +132,9 @@ class LiteLLMProvider(LLMClient):
             version = "v1alpha" if "gemini-3" in selected_model else "v1beta"
             base_url = f"{base_url}/{version}"
         request_kwargs = {name: value for name, value in kwargs.items() if value is not None}
+        if funded:
+            request_kwargs["service_tier"] = "default"
+            request_kwargs.setdefault("max_tokens", 32768)
         if self.settings.openai_fast_mode and supports_openai_fast_mode(self.settings.provider, base_url, selected_model):
             request_kwargs["service_tier"] = "fast"
         # Use the default sampling policy on direct GPT-6 routes, including
@@ -151,7 +162,11 @@ class LiteLLMProvider(LLMClient):
             if "service_tier" in request_kwargs:
                 event["requested_service_tier"] = request_kwargs["service_tier"]
             try:
-                with self._request_client() as client_options:
+                connection = (funded_client(self.settings, _stage.get(), _operation.get(), timeout,
+                                            retry=event["attempt"] > 1)
+                              if funded else self._request_client())
+                with connection as options:
+                    client_options, guard = options if funded else (options, None)
                     result = completion(
                         model=model,
                         messages=messages,
@@ -163,19 +178,24 @@ class LiteLLMProvider(LLMClient):
                         **client_options,
                         **request_kwargs,
                     )
+                if guard is not None:
+                    event["_receipt"] = guard.usage
                 event["status"] = "success"
                 if isinstance(service_tier := get_field(result, "service_tier"), str):
                     event["service_tier"] = service_tier
                 return result
             except Exception as exc:
                 event.update(status="failed", error_type=type(exc).__name__)
+                if isinstance(exc, DocumentBudgetExceeded):
+                    self.budget_stop_message = str(exc)
+                    raise
                 if (status:=self._failure_status(exc)) is not None:
                     event['http_status']=status
                     if status == 400:
                         from .usage import request_error_category
                         if category := request_error_category(exc):
                             event['request_error_category'] = category
-                if getattr(self.settings, 'stop_on_first_error', False):
+                if isinstance(exc, LLMConfigurationError) or getattr(self.settings, 'stop_on_first_error', False):
                     raise
                 rejected_params = self._rejected_optional_params(exc, request_kwargs)
                 if rejected_params and not compatibility_retry_used:
@@ -360,6 +380,9 @@ class LiteLLMProvider(LLMClient):
                 estimated_cost=None,
             )
             estimate_cost(usage, self.settings)
+            if self.settings.sponsored:
+                from .sponsored_transport import apply_receipt
+                apply_receipt(usage, last_attempt.pop("_receipt"))
             return LLMResponse(text=text, usage=usage, raw=raw, attempts=attempt_log)
         except LLMConfigurationError:
             raise

@@ -168,6 +168,51 @@ def case():
     return result, observations, PresentationTopicSelection(topics=[topic])
 
 
+@pytest.mark.parametrize('change', [None, 'smaller', 'unbound', 'wrong_amount', 'wrong_header', 'date', 'currency'])
+def test_cash_use_can_compare_original_compact_columns_without_assigning_calendar_dates(change):
+    from adaptive_document_agent.agent.chart_series_context import interim_comparison, reader_cash_use
+    from adaptive_document_agent.services.source_amount_literal import source_amount_literal
+    result, rows, _ = case()
+    page = result.document.pages[0]
+    table = page.tables[0]
+    table.raw_header_lines = ['FY2023 9M2023 9M2024']
+    table.column_currencies = [None, 'USD', 'USD', 'USD']
+    table.column_scales = [None, 1, 1, 1]
+    table.rows[0].cells[0] = 'Cash used in financing activities'
+    for row, amount in zip(rows, (16, 8 if change == 'smaller' else 42)):
+        row.metric_original = row.evidence[0].row_label = table.rows[0].cells[0]
+        row.unit, row.currency, row.value = 'currency', 'USD', -amount
+        row.unit_scale, row.raw_unit = 1, 'USD'
+        row.period_type, row.period_basis = 'interim_flow', '9M'
+        row.validation_status = 'valid'
+        row.evidence[0].column_label = table.headers[row.column_id]
+        row.raw_value = row.evidence[0].text = table.rows[0].cells[row.column_id] = f'({amount})'
+    page.text = table.raw_header_lines[0] + '\n' + ' '.join(table.rows[0].cells)
+    page.text_blocks = []
+    annual = rows[0].model_copy(update={'id':'annual','period':'FY2023','column_id':1})
+    result.observations = [annual,*rows]
+    source = [dict(id=o.id, amount_literal=source_amount_literal(o)) for o in rows]
+    if change == 'unbound':
+        rows[1].evidence[0].table_id = 'other'
+    elif change == 'wrong_amount':
+        source[0]['amount_literal'] = '(USD 23)'
+    elif change == 'wrong_header':
+        page.text = page.text.replace('9M2024', '3M2024')
+    elif change == 'date':
+        rows[1].period_end = '2024-03-31'
+    elif change == 'currency':
+        table.column_currencies[3] = 'EUR'
+    _, caption = interim_comparison(result, {annual.id}, source)
+    assert '9M2023' in caption and '9M2024' in caption
+    shown = reader_cash_use(caption, result.observations, source, result)
+    if change in (None, 'smaller'):
+        direction = 'decreased' if change == 'smaller' else 'increased'
+        assert f'{direction} from 9M2023 to 9M2024' in shown
+        assert shown.split(' — ')[1] == caption.split(' — ')[1]
+    else:
+        assert shown == caption
+
+
 def test_source_bound_nonstandard_closing_date_accepts_coordinated_years_without_rewriting_copy():
     result, rows, selection = case()
     before = selection.model_dump_json()

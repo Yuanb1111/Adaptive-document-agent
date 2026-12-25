@@ -62,7 +62,8 @@ def _context(result):
 def prepare_available_edition(gateway, result, *, progress=None):
     """Keep the independently reviewed presentation usable if optional rewriting fails."""
     from adaptive_document_agent.models.validation import ValidationIssue
-    from adaptive_document_agent.services.llm.exceptions import LLMResponseError
+    from adaptive_document_agent.services.llm.request_priority import optional_requests
+    from adaptive_document_agent.services.llm.exceptions import DocumentBudgetExceeded, LLMResponseError
     from adaptive_document_agent.services.decision_evidence import checked_edition
     if result.decision_edition:
         checked_edition(result)
@@ -73,12 +74,15 @@ def prepare_available_edition(gateway, result, *, progress=None):
     # bindings. Never copy an incomplete draft or its display text back.
     candidate = result.model_copy(deep=True)
     try:
-        prepare_decision_edition(gateway, candidate, progress=progress)
-    except (ValueError, LLMResponseError) as exc:
+        with optional_requests():
+            prepare_decision_edition(gateway, candidate, progress=progress)
+    except (ValueError, LLMResponseError, DocumentBudgetExceeded) as exc:
         result.llm_usage = list(gateway.usage)
+        detail = ('The PDF budget does not allow another optional revision.'
+                  if isinstance(exc, DocumentBudgetExceeded) else 'The optional revision did not pass.')
         result.validation_warnings.append(ValidationIssue(
             code='standard_presentation_retained', stage='decision_edition',
-            message='The optional revision did not pass. Using the previously reviewed presentation.',
+            message=detail + ' Using the previously reviewed presentation.',
             related_ids=[type(exc).__name__]))
         if progress:
             progress('Keeping the reviewed presentation for normal export checks')

@@ -40,6 +40,14 @@ def is_source_authored_message(result, slide):
         # Preserve that actual current copy, without restoring removed detail.
         return bool(message and isinstance(original, str) and (original == message
                     or message.endswith(('.', '!', '?', '。', '！', '？')) and original.startswith(message + ' ')))
-    return any(d.get('insight_id') == slide.insight_ids[0] and d.get('decision') == 'include'
-               and retained_prefix(d.get('page', {}).get('message'))
-               for d in decisions if isinstance(d, dict) and isinstance(d.get('page'), dict))
+    selected = [d['page'] for d in decisions if isinstance(d, dict) and isinstance(d.get('page'), dict)
+                and d.get('insight_id') == slide.insight_ids[0] and d.get('decision') == 'include']
+    if any(retained_prefix(p.get('message')) for p in selected):
+        return True
+    if not selected or not record.get('chart_interpretation'):
+        return False
+    # Calculated direction, assurance and bound date formatting can change
+    # the reader caption. Rebuild it from source before accepting a difference.
+    from adaptive_document_agent.agent.retained_page_sources import bound_authored_slides
+    bound = bound_authored_slides(result, [slide]).get(slide.id)
+    return bound is not None and bound.message == slide.message

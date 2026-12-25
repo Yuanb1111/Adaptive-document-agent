@@ -204,11 +204,18 @@ def _put_text(slide, text: str, rect: Rect, *, size=12, bold=False, color=DARK):
 
 
 def _put_commentary(slide, text: str, rect: Rect, *, size=COMMENTARY_PT, leading=COMMENTARY_LINE_PT) -> str:
-    capacity = max(1, int((rect.h - .10) * 72 / leading))
     # Partition the original string, preserving paragraphs and even long IDs.
     # Inserted line breaks would split phrases; joining wrapped words would
     # erase paragraph boundaries and could corrupt identifiers at a page break.
     lines = _lines(text, rect.w - .18, size)
+    # On a full continuation, a half point of line spacing can keep the last
+    # qualification with its source. Never shrink the type or compact a page
+    # that would still overflow.
+    if (slide.name == 'composed_continuation' and leading - .5 >= size * 1.17
+            and len(lines) * leading > (rect.h - .10) * 72
+            and len(lines) * (leading - .5) <= (rect.h - .12) * 72):
+        leading -= .5
+    capacity = max(1, int((rect.h - .10) * 72 / leading))
     from .pptx_export import _rule
     cut = sum(len(line) for line in lines[:capacity])
     if cut < len(text):
@@ -424,6 +431,10 @@ def _render_composed_slide(presentation, slide_plan: PresentationSlide, charts: 
     from .retained_display_copy import commentary_positions
     commentary = [*slide_plan.bullets, *(insight_map[i].narrative for i in visible_insights if i in insight_map)]
     text = "\n".join(commentary[i] for i in commentary_positions(slide_plan.message, commentary))
+    if 'The source states, “' in text:
+        # Use the source's own list markers and quotation boundaries. Keep
+        # every printed word and amount in the same reading order.
+        text = re.sub(r' (?=[•●▪] |The source states, “)', '\n', text)
     pages = sorted(set(slide_plan.source_pages) | {e.page for o in support for e in o.evidence}
                    | {e.page for c in charts for oid in [*c.observation_ids, *c.total_observation_ids] if index.get(oid) for e in index.get(oid).evidence}
                    | {e.page for iid in insight_ids if iid in insight_map for e in insight_map[iid].evidence})

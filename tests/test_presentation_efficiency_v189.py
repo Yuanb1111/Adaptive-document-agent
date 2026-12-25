@@ -112,6 +112,20 @@ def test_short_continuation_packs_without_losing_copy_evidence_or_chart_values()
     validate_composed_geometry(deck)
 
 
+def test_final_note_cannot_move_ahead_of_its_preceding_qualification():
+    deck, target, earlier, charts, index, _ = packing_case(
+        copy='Output in FY2023 was 32 units.', subtitle='The first period uses a revised reporting basis.')
+    donor, top = _base(deck, 'Reported performance (continued)', '')
+    donor.name = 'composed_continuation'
+    assert not _put_commentary(donor, 'Output in FY2024 was 28 units.',
+                               Rect(.55, top, deck.slide_width.inches - 1.1, 4.5))
+    citation = next(s.text for s in target.shapes if s.has_text_frame and s.text.startswith('Source:'))
+    _put_text(donor, citation, Rect(.55, deck.slide_height.inches - .82, deck.slide_width.inches - 1.1, .2))
+    pages = [target, earlier, donor]
+    assert pack_commentary_pages(deck, pages, charts, index) == pages
+    assert list(deck.slides) == pages
+
+
 def test_continuation_uses_chart_column_without_overlapping_a_fixed_sidebar():
     copy = ('Reported measurements retain their original source qualifications and comparison periods. ' * 2).strip()
     deck, target, donor, charts, index, result = packing_case(copy)
@@ -126,6 +140,20 @@ def test_continuation_uses_chart_column_without_overlapping_a_fixed_sidebar():
     assert (sidebar.element.xml, result.model_dump(), list(chart.chart.series[0].values)) == before
     assert chart.height.inches >= 1.8
     validate_composed_geometry(deck)
+
+
+@pytest.mark.parametrize('line_count, expected_leading, overflows', [
+    (15, 20, False), (16, 19.5, False), (17, 20, True)])
+def test_continuation_only_adjusts_spacing_to_save_a_complete_page(line_count, expected_leading, overflows):
+    deck = _deck()
+    slide, top = _base(deck, 'Measures (continued)', '')
+    slide.name = 'composed_continuation'
+    text = '\n'.join(f'Source statement {n}.' for n in range(line_count))
+    remaining = _put_commentary(slide, text, Rect(.55, top, 10, 4.54))
+    body, = (s for s in slide.shapes if s.name.startswith('composed:text:'))
+    assert bool(remaining) is overflows and body.text.replace('\v', '\n') + remaining == text
+    assert all(p.line_spacing.pt == expected_leading for p in body.text_frame.paragraphs)
+    assert all((r.font.size or p.font.size).pt == 16 for p in body.text_frame.paragraphs for r in p.runs)
 
 
 def test_commentary_box_exposes_unused_height_without_changing_copy_or_font():

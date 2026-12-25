@@ -13,7 +13,9 @@ def chart_copy_geometry(geometry, top, chart_minimum, bottom):
     # Allow a panel title, unit, annotation and the independent minimum plot height.
     panel_height = min_height + 1.04
     side_width = footer.w - chart_width - GUTTER
-    lower_top = top + panel_height + GUTTER
+    # The chart already includes its own bottom padding. Keep a separate
+    # clear band above the full-width note without charging a column gutter.
+    lower_top = top + panel_height + .18
     if side_width < 3 or bottom - top < panel_height:
         raise _ChartCapacityError('Insufficient space beside the chart.')
     band = None

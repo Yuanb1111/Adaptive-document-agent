@@ -302,6 +302,9 @@ class TableReconstructor:
             if (previous is not None and self._compatible(previous, table)
                     and (previous is combined[-1] or self._same_scope(combined[-1], table))):
                 parent = combined[-1]
+                if parent.source_record_grid:
+                    from .source_measures import continue_record_period
+                    continue_record_period(parent, table)
                 parent.rows.extend(table.rows)
                 parent.context_label = parent.context_label or table.context_label
                 parent.continues_as = table.table_id
@@ -329,6 +332,10 @@ class TableReconstructor:
     def _same_scope(left: ExtractedTable, right: ExtractedTable) -> bool:
         if len(left.headers) != len(right.headers):
             return False
+        if left.source_record_grid or right.source_record_grid:
+            if (not left.source_record_grid or not right.source_record_grid
+                    or left.raw_header_cells != right.raw_header_cells):
+                return False
         # An unproved header cannot authorize borrowing another page's scope.
         if any(table.rows and all(row.alignment_status == 'ambiguous' for row in table.rows)
                for table in (left,right)):
