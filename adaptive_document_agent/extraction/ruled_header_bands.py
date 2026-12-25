@@ -123,8 +123,16 @@ def scoped_caption(lines, top):
         block.insert(0, line)
     text = "\n".join(line.text for line in block)
     caption = re.search(
-        r"(?im)(?:^|[.!?]\s+)((?:the\s+)?(?:following\s+table|table\s+below)\s+"
+        r"(?im)(?:^|[.!?]\s+)((?:the\s+)?(?:following\s+table|table\s+below|"
+        r"following(?=\s+sets?\s+(?:out|forth)\s+(?:a\s+)?breakdown\s+of\b))\s+"
         r"(?:sets?\s+(?:out|forth)|shows?|presents?|provides?)\s+[^:;.!?]{5,270})[:：]$", text)
+    if not caption:
+        # A movement schedule may be introduced by a complete sentence
+        # ending above the rule. Keep that sentence, not the entire paragraph.
+        caption = re.search(
+            r"(?im)(?:^|[.!?]\s+)((?:the\s+)?(?:following\s+tables?|tables?\s+below)\s+"
+            r"(?:sets?\s+(?:out|forth)|shows?|presents?|provides?)\s+(?:the\s+)?"
+            r"(?:movements?|changes?)\s+(?:of|in)\s+[^:;.!?]{2,240})[.:：]$", text)
     if not caption:
         return None
     return " ".join(caption[1].split()) + text[-1]

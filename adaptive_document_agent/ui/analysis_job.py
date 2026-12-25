@@ -91,7 +91,7 @@ def execute(attempt, *, gateway_factory, orchestrator_factory, raw_pdf, scope_ke
                 'scope_key': scope_key, 'scope': scope,
                 'message': ('Analysis was interrupted. Retry to reuse successful cached work.' if interrupted
                             else f'Analysis could not be completed: {exc}'),
-                'usage': list(getattr(gateway, 'usage', []))}
+                'usage': list(getattr(gateway, 'usage', None) or scope_usage)}
             diagnostics = getattr(exc, 'diagnostics', None)
             if isinstance(diagnostics, dict):
                 attempt['failure']['diagnostics'] = diagnostics

@@ -41,6 +41,9 @@ MILESTONES = {
 
 
 class ProcessingProgress:
+    public_view = False
+    failure_hint = None
+
     def __init__(self, placeholder, timer=None, *, clock=monotonic):
         self.placeholder = placeholder
         self.timer = timer
@@ -50,6 +53,7 @@ class ProcessingProgress:
         self.reset()
 
     def reset(self) -> None:
+        self.failure_hint = None
         self.percent = 0
         self.label = "Waiting to start"
         self.state = "running"
@@ -133,6 +137,28 @@ class ProcessingProgress:
                 "Estimated workflow progress, not a remaining-time estimate.")
         running = ('<span class="fourier-running" aria-hidden="true"></span> Running'
                    if self.state == 'running' else 'Completed' if self.state == 'complete' else 'Stopped')
+        if self.public_view:
+            from .sponsored_page import progress_html
+            self.placeholder.markdown(progress_html(self), unsafe_allow_html=True)
+        else:
+            self._render_ring(color, running, note)
+        if self.timer is not None:
+            from .progress_timer import render
+            now = self.stopped_at if self.stopped_at is not None else self.clock()
+            self.timer_sequence += 1
+            render(self.timer, {
+                'elapsed': max(0, now - self.started_at),
+                'stage_elapsed': max(0, now - self.stage_started_at),
+                'running': self.state == 'running',
+                'label': self.label,
+                'run_id': self.run_id,
+                'run_started_at': self.started_at,
+                'stage_id': self.stage_id,
+                'stage_sequence': self.stage_sequence,
+                **({'language': 'zh'} if self.public_view else {}),
+            }, key=self.live_timer_key or f'analysis_elapsed_timer_{self.timer_sequence}')
+
+    def _render_ring(self, color, running, note):
         self.placeholder.markdown(
             '<style>@keyframes fourier-spin{to{transform:rotate(360deg)}}'
             '.fourier-running{display:inline-block;width:12px;height:12px;margin-right:5px;'
@@ -155,17 +181,3 @@ class ProcessingProgress:
             f'<div style="font-size:13px;opacity:.7;margin-top:5px;">{note}</div></div></div>',
             unsafe_allow_html=True,
         )
-        if self.timer is not None:
-            from .progress_timer import render
-            now = self.stopped_at if self.stopped_at is not None else self.clock()
-            self.timer_sequence += 1
-            render(self.timer, {
-                'elapsed': max(0, now - self.started_at),
-                'stage_elapsed': max(0, now - self.stage_started_at),
-                'running': self.state == 'running',
-                'label': self.label,
-                'run_id': self.run_id,
-                'run_started_at': self.started_at,
-                'stage_id': self.stage_id,
-                'stage_sequence': self.stage_sequence,
-            }, key=self.live_timer_key or f'analysis_elapsed_timer_{self.timer_sequence}')

@@ -13,11 +13,11 @@ python -m pip install -r requirements.txt
 python -m streamlit run app.py
 ```
 
-1. If the sidebar shows **Research team**, the site covers the model calls. Otherwise choose a provider and model in the sidebar and supply a key for cloud providers.
-2. Upload a PDF to start analysis. To request a focus, output language or slide limit, fill in **Analysis and PPT requirements (optional)** before uploading. You can also review the proposed page ranges.
-3. Inspect findings and their source pages, then download the editable PowerPoint, Markdown or PDF report, observation CSV, or full analysis JSON. Verified PowerPoint export requires a local slide renderer such as LibreOffice Impress. **Application status** shows renderer availability.
+1. On [IPO Insight](https://ipo-insight.streamlit.app/), click **Upload** or drop one PDF to start. No login or API key is required for sponsored uploads. Document content goes to OpenAI. Upload only material you may share. On a self-managed installation, configure the provider in the sidebar.
+2. To set a focus, output language or page review, open **分析设置** before uploading. Otherwise analysis starts automatically.
+3. Download the editable deck and generate the PDF report. Open **分析数据与其他格式** for Markdown, CSV and JSON. The **模型用量** table shows per-model input and output tokens and estimated costs, including when analysis stops. Verified PowerPoint export requires a local slide renderer such as LibreOffice Impress.
 
-[Beginner guide (中文 PDF)](static/Adaptive_Document_Agent_Beginner_Guide_Public_2026-09-30.pdf) · [Report customization](docs/REPORT_CUSTOMIZATION.md)
+[零基础上手手册 (中文 PDF)](static/IPO_Insight_Quick_Start_CN.pdf) · [Report customization](docs/REPORT_CUSTOMIZATION.md)
 
 ## Models and privacy
 

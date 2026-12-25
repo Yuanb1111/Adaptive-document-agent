@@ -71,6 +71,19 @@ def _render_analysis_failure(st, failure, progress=None):
             progress.restore(attempt_snapshot(attempt)['progress'])
         else:
             progress.fail("Analysis could not be completed")
+    from . import sponsored_page
+    if sponsored_page.enabled(st):
+        result = attempt.get("result") or _retry_checkpoint(st, failure["scope_key"])
+        hint = sponsored_page.failure_message(result, failure["message"])
+        if progress:
+            progress.failure_hint = hint
+            progress.render()
+        else:
+            st.error(hint)
+        from .llm_costs import render as render_costs
+        records = failure.get("usage") or getattr(result, "llm_usage", [])
+        render_costs(st, sponsored_page.receipts(st, failure["scope_key"], records))
+        return
     st.error(failure["message"])
     if failure.get('diagnostics'):
         import json
@@ -124,6 +137,10 @@ def _retry_analysis_button(st, scope_key):
         return False
     full_catalog = needs_catalog_retry(checkpoint)
     label = 'Retry with full metric catalog (additional model requests)' if full_catalog else 'Retry analysis (reuse successful cache)'
+    if st.session_state.get("fourier_sponsored") is True:
+        return st.button("使用完整指标重试" if full_catalog else "重试分析", type="primary",
+                         key=f"retry_analysis_{scope_key}", disabled=active.get("state") == "running",
+                         help="重用已有结果，新的模型调用计入本份 PDF 的费用上限。")
     return st.button(label, key=f"retry_analysis_{scope_key}",
                      disabled=active.get('state')=='running')
 
@@ -216,13 +233,16 @@ def _analyse_upload(st, raw_pdf, *, scope_key, analysis_focus, settings, cache, 
         st.error("Configure a model before analysis.")
         return None
     pending_scope = st.session_state.get("analysis_scope_usage_pending")
-    scope_usage = (list(pending_scope["records"]) if scope is not None and pending_scope
+    scope_usage = (list(pending_scope["records"]) if (scope is not None or settings.sponsored) and pending_scope
                    and pending_scope["key"] == scope_key else [])
     consume_preview = bool(scope_usage)
-    if retry and not force and settings.sponsored and failure:
+    if settings.sponsored and (retry or force) and failure:
         # The server ledger looks after admission across sessions. The download
         # may show this session's earlier paid work only, never another visitor's.
         scope_usage = [*failure.get("usage", []), *scope_usage]
+    elif settings.sponsored and force and st.session_state.get("analysis_result_key") == scope_key:
+        previous_result = st.session_state.get("analysis_result")
+        scope_usage = [*getattr(previous_result, "llm_usage", []), *scope_usage]
     resume = _retry_checkpoint(st, scope_key) if retry and not force else None
     worker_settings = settings.model_copy(deep=True)
     from adaptive_document_agent.agent.retained_analysis_review import needs_catalog_retry
@@ -285,47 +305,7 @@ def _analyse_upload(st, raw_pdf, *, scope_key, analysis_focus, settings, cache, 
     return None
 
 
-def run_app() -> None:
-    from adaptive_document_agent.utils.timing import configure_timing_logging
-    configure_timing_logging()
-    try:
-        import streamlit as st
-    except ImportError as exc:
-        raise RuntimeError("Streamlit is not installed. Install requirements.txt.") from exc
-
-    st.set_page_config(page_title="FOURIER | Document Intelligence", page_icon="📄", layout="wide")
-    branding.apply_theme(st)
-    from .completion_notification import render_settings as render_notification_settings
-    render_notification_settings(st)
-    branding.header(st)
-    public_deployment = is_public_deployment()
-    from adaptive_document_agent.services.llm.exceptions import LLMConfigurationError
-    try:
-        settings = render_sidebar(st, public_deployment=public_deployment)
-    except LLMConfigurationError:
-        st.error("The shared analysis connection is unavailable. Please contact the site operator.")
-        return
-    public_deployment = public_deployment or settings.sponsored
-    from adaptive_document_agent.services.export_readiness import check_export_readiness
-    readiness = check_export_readiness(st.session_state.setdefault("ppt_readiness_cache", {}))
-    with st.sidebar:
-        with st.expander("Application status", expanded=False):
-            st.caption(f"Running pipeline: {PIPELINE_VERSION}")
-            if public_deployment:
-                if st.get_option("server.fileWatcherType") == "none":
-                    st.caption("Source reload: disabled (restart required for code updates)")
-                else:
-                    st.warning(
-                        "Source reload is enabled. For stable production imports, set "
-                        "server.fileWatcherType to 'none' and reboot the app."
-                    )
-            if readiness["ready"]:
-                st.caption(f"PowerPoint export environment ready: {readiness['backend']}")
-            else:
-                st.caption(readiness["message"])
-    if not readiness["ready"]:
-        st.warning("PowerPoint export is currently unavailable. Analysis and other download formats remain available.")
-    cache = cache_for_session(st.session_state, public_deployment=public_deployment)
+def _custom_upload(st):
     with st.container(border=True):
         branding.section_label(st, "01", "Upload your document")
         with st.expander("Analysis options (optional)", expanded=False):
@@ -342,18 +322,66 @@ def run_app() -> None:
             )
         source_only = st.radio("PowerPoint output", ["Analyse document", "Local source slides only"],
                                horizontal=True, help="The local reading copy makes no model requests.") == "Local source slides only"
-        if settings.sponsored and not source_only:
-            st.info("Upload a PDF to start. Analysis sends document content to OpenAI. "
-                    "Only upload documents you are authorized to share.")
         uploaded = st.file_uploader("Upload one PDF", type=["pdf"], accept_multiple_files=False)
         if not source_only:
             st.caption("Analysis starts automatically after upload unless page-scope review is enabled.")
         st.caption(f'Each analysis has a {analysis_limit_label()} limit. After that, no new model requests or retries '
                    'start. Completed evidence is retained. In-flight requests may still be billed.')
-    from adaptive_document_agent.services.presentation_requirements import budget_request, fixed_presentation_budget
-    presentation_budget = fixed_presentation_budget()
     st.caption("PowerPoint includes up to 20 slides in total. Related measures appear together when comparable. "
                "Original passages stay in the notes and analysis data.")
+    return uploaded, analysis_focus, review_scope, source_only
+
+
+def run_app() -> None:
+    from adaptive_document_agent.utils.timing import configure_timing_logging
+    configure_timing_logging()
+    try:
+        import streamlit as st
+    except ImportError as exc:
+        raise RuntimeError("Streamlit is not installed. Install requirements.txt.") from exc
+
+    st.set_page_config(page_title="FOURIER | Document Intelligence", page_icon="📄", layout="wide")
+    branding.apply_theme(st)
+    from .completion_notification import render_settings as render_notification_settings
+    public_deployment = is_public_deployment()
+    from adaptive_document_agent.services.llm.exceptions import LLMConfigurationError
+    try:
+        settings = render_sidebar(st, public_deployment=public_deployment)
+    except LLMConfigurationError:
+        st.error("The shared analysis connection is unavailable. Please contact the site operator.")
+        return
+    from . import sponsored_page
+    st.session_state["fourier_sponsored"] = settings.sponsored is True
+    if not settings.sponsored:
+        render_notification_settings(st)
+        branding.header(st)
+    public_deployment = public_deployment or settings.sponsored
+    from adaptive_document_agent.services.export_readiness import check_export_readiness
+    readiness = check_export_readiness(st.session_state.setdefault("ppt_readiness_cache", {}))
+    if not settings.sponsored:
+        with st.sidebar, st.expander("Application status", expanded=False):
+            st.caption(f"Running pipeline: {PIPELINE_VERSION}")
+            if public_deployment:
+                if st.get_option("server.fileWatcherType") == "none":
+                    st.caption("Source reload: disabled (restart required for code updates)")
+                else:
+                    st.warning(
+                        "Source reload is enabled. For stable production imports, set "
+                        "server.fileWatcherType to 'none' and reboot the app."
+                    )
+            if readiness["ready"]:
+                st.caption(f"PowerPoint export environment ready: {readiness['backend']}")
+            else:
+                st.caption(readiness["message"])
+    if not readiness["ready"]:
+        st.warning("PowerPoint export is currently unavailable. Analysis and other download formats remain available.")
+    cache = cache_for_session(st.session_state, public_deployment=public_deployment)
+    if settings.sponsored:
+        uploaded, analysis_focus, review_scope, source_only = sponsored_page.upload(st, readiness)
+    else:
+        uploaded, analysis_focus, review_scope, source_only = _custom_upload(st)
+    from adaptive_document_agent.services.presentation_requirements import budget_request, fixed_presentation_budget
+    presentation_budget = fixed_presentation_budget()
     scope_instructions = budget_request(analysis_focus, presentation_budget)
     if not uploaded:
         return
@@ -371,6 +399,7 @@ def run_app() -> None:
     result = st.session_state.get("analysis_result") if st.session_state.get("analysis_result_key") == scope_key else None
     from .processing_progress import ProcessingProgress
     progress = ProcessingProgress(st.empty(), timer=st.empty())
+    progress.public_view = settings.sponsored is True
     if result is not None:
         progress.update("Complete")
     failure = _analysis_failure(st, scope_key)
@@ -396,13 +425,14 @@ def run_app() -> None:
             progress=progress, presentation_budget=presentation_budget,
         )
     elif review_scope:
-        if st.button("Review analysis scope"):
+        public = settings.sponsored is True
+        if st.button("查看分析页码" if public else "Review analysis scope"):
             if not settings.model:
                 st.error("Configure a model before analysis.")
                 return
             try:
                 gateway = LLMGateway(create_llm_client(settings), settings)
-                status = st.status("Preparing analysis scope…", expanded=True)
+                status = st.status("正在选取分析页码…" if public else "Preparing analysis scope…", expanded=not public)
 
                 def update(stage: str) -> None:
                     status.write(stage)
@@ -420,11 +450,24 @@ def run_app() -> None:
                 st.session_state["analysis_scope_usage_pending"] = {
                     "key": scope_key, "records": [*previous, *gateway.usage],
                 }
-                status.update(label="Analysis scope ready", state="complete", expanded=False)
+                status.update(label="分析范围已准备好" if public else "Analysis scope ready", state="complete", expanded=False)
             except Exception as exc:
-                progress.fail("Analysis scope could not be prepared")
-                st.error(f"Analysis scope could not be prepared: {exc}")
                 usage = list(gateway.usage) if "gateway" in locals() else []
+                if public:
+                    progress.failure_hint = "暂时无法选取分析页码，请检查 PDF 后重试。"
+                progress.fail("Analysis scope could not be prepared")
+                if public:
+                    from .llm_costs import render as render_costs
+                    pending = sponsored_page.receipts(st, scope_key)
+                    st.session_state["analysis_scope_usage_pending"] = {
+                        "key": scope_key, "records": [*pending, *usage],
+                    }
+                    previous = failure.get("usage", []) if failure else getattr(result, "llm_usage", [])
+                    render_costs(st, sponsored_page.receipts(st, scope_key, previous))
+                    with st.expander("诊断信息"):
+                        st.text(str(exc))
+                    return
+                st.error(f"Analysis scope could not be prepared: {exc}")
                 if usage:
                     st.session_state["failed_llm_usage"] = usage
                     from .llm_costs import render as render_costs
@@ -432,7 +475,7 @@ def run_app() -> None:
                 return
         preview = st.session_state.get("analysis_scope") if st.session_state.get("analysis_scope_key") == scope_key else None
         if preview:
-            st.subheader("Confirm analysis scope")
+            st.subheader("确认分析页码" if public else "Confirm analysis scope")
             st.dataframe(
                 [
                     {
@@ -447,17 +490,25 @@ def run_app() -> None:
                 use_container_width=True,
                 hide_index=True,
             )
-            st.caption(f"Selected {preview.selected_page_count} of {preview.page_count} pages. Confirm to replace the automatic analysis with these ranges.")
-            confirmed = st.checkbox("I confirm these page ranges for deep analysis", key=f"confirm_{scope_key}")
-            if st.button("Analyse selected pages", type="primary", disabled=not confirmed):
+            st.caption(f"本次选取 {preview.selected_page_count} 页，文件共 {preview.page_count} 页。" if public else
+                       f"Selected {preview.selected_page_count} of {preview.page_count} pages. Confirm to replace the automatic analysis with these ranges.")
+            confirmed = st.checkbox("已确认分析页码" if public else "I confirm these page ranges for deep analysis",
+                                    key=f"confirm_{scope_key}")
+            if st.button("开始分析所选页面" if public else "Analyse selected pages", type="primary", disabled=not confirmed):
                 analysis_attempted = True
                 result = _analyse_upload(
                     st, raw_pdf, scope_key=scope_key, analysis_focus=analysis_focus,
                     settings=settings, cache=cache, scope=preview, force=True,
                     progress=progress, presentation_budget=presentation_budget,
                 )
-        elif result is None:
-            st.info("Review and confirm the page scope before starting deep analysis, or turn off this optional review to run automatically.")
+        elif result is None and not failure:
+            st.info("请先查看并确认分析页码，或关闭「先确认分析页码」自动开始。" if public else
+                    "Review and confirm the page scope before starting deep analysis, or turn off this optional review to run automatically.")
+        if public and not analysis_attempted and not failure and result is None:
+            pending = sponsored_page.receipts(st, scope_key)
+            if pending or preview:
+                from .llm_costs import render as render_costs
+                render_costs(st, pending)
     else:
         analysis_attempted = True
         result = _analyse_upload(
@@ -473,43 +524,74 @@ def run_app() -> None:
         if _analysis_failure(st, scope_key) and not retry_button_shown:
             _retry_analysis_button(st, scope_key)
         if _analysis_failure(st, scope_key):
-            render_source_copy(st, raw_pdf, filename)
+            if settings.sponsored:
+                sponsored_page.diagnostics(st, _analysis_failure(st, scope_key), raw_pdf, filename)
+            else:
+                render_source_copy(st, raw_pdf, filename)
         return
-    branding.result_heading(st, result)
+    if not settings.sponsored:
+        branding.result_heading(st, result)
     if not is_complete(result):
         # Diagnostics are useful even when mandatory editorial work failed.
         # Never route this download through finalization, PPT QA or rendering.
         from .analysis_download import render_incomplete
-        render_incomplete(st, result, scope_key=scope_key)
-        render_source_copy(st, raw_pdf, filename)
+        if settings.sponsored:
+            sponsored_page.incomplete(st, result, scope_key, raw_pdf, filename, _analysis_failure(st, scope_key))
+        else:
+            render_incomplete(st, result, scope_key=scope_key)
+            render_source_copy(st, raw_pdf, filename)
         return
-    with st.expander("Rerun analysis or rebuild presentation", expanded=False):
-        st.caption("Reanalysis makes new model requests. Rebuilding PowerPoint reuses the existing analysis.")
-        if st.button("Reanalyse PDF (ignore model cache)"):
-            result = _analyse_upload(
-                st, raw_pdf, scope_key=scope_key, analysis_focus=analysis_focus,
-                settings=settings, cache=cache, force=True, progress=progress,
-                scope=(st.session_state.get("analysis_scope") if review_scope
-                       and st.session_state.get("analysis_scope_key") == scope_key else None),
-                presentation_budget=presentation_budget,
-            )
-            if result is None:
-                if not retry_button_shown:
-                    _retry_analysis_button(st, scope_key)
-                return
-        if st.button("Regenerate PowerPoint only"):
-            st.session_state["ppt_build_cache"] = {}
-            st.session_state["ppt_visual_cache"] = {}
-            from .completion_notification import begin_export_run
-            begin_export_run(st, scope_key)
-            st.caption("Reusing the existing analysis; rebuilding PowerPoint and rerunning export checks.")
+    if settings.sponsored:
+        sponsored_page.result_title(st, result, filename)
+        delivery = st.container()
+        costs = st.container()
+    else:
+        delivery = None
+    from contextlib import nullcontext
+    with st.expander("编辑与导出设置", expanded=False) if settings.sponsored else nullcontext():
+        with st.expander("重新分析或导出" if settings.sponsored else "Rerun analysis or rebuild presentation", expanded=False):
+            st.caption("重新分析会产生模型费用。仅重新生成 PPT 会复用已有的研究结果。" if settings.sponsored else
+                       "Reanalysis makes new model requests. Rebuilding PowerPoint reuses the existing analysis.")
+            if st.button("重新分析 PDF（将产生费用）" if settings.sponsored else "Reanalyse PDF (ignore model cache)"):
+                result = _analyse_upload(
+                    st, raw_pdf, scope_key=scope_key, analysis_focus=analysis_focus,
+                    settings=settings, cache=cache, force=True, progress=progress,
+                    scope=(st.session_state.get("analysis_scope") if review_scope
+                           and st.session_state.get("analysis_scope_key") == scope_key else None),
+                    presentation_budget=presentation_budget,
+                )
+                if result is None:
+                    if not retry_button_shown:
+                        _retry_analysis_button(st, scope_key)
+                    return
+            if st.button("仅重新生成 PPT" if settings.sponsored else "Regenerate PowerPoint only"):
+                st.session_state["ppt_build_cache"] = {}
+                st.session_state["ppt_visual_cache"] = {}
+                from .completion_notification import begin_export_run
+                begin_export_run(st, scope_key)
+                st.caption("正在使用已有的研究结果重新生成和检查 PPT。" if settings.sponsored else
+                           "Reusing the existing analysis; rebuilding PowerPoint and rerunning export checks.")
 
-    from adaptive_document_agent.utils.timing import record_timing
-    from . import result_explorer
-    from .finalization import render as render_finalization
-    result = render_finalization(st, result, settings, scope_key)
-    with record_timing({}, "result_downloads"):
-        deliverables.render(st, result, raw_pdf, progress)
+        from adaptive_document_agent.utils.timing import record_timing
+        from . import result_explorer
+        from .finalization import render as render_finalization
+        from .llm_costs import render as render_costs
+        result = render_finalization(st, result, settings, scope_key)
+        if settings.sponsored:
+            # Publish receipts before rendering. A failed or interrupted PPT
+            # export cannot hide completed model work.
+            with costs:
+                render_costs(st, sponsored_page.receipts(st, scope_key, result.llm_usage))
+        with record_timing({}, "result_downloads"):
+            if settings.sponsored:
+                deliverables.render(st, result, raw_pdf, progress, delivery=delivery)
+            else:
+                deliverables.render(st, result, raw_pdf, progress)
+    if settings.sponsored:
+        with st.expander("查看研究结论与原文证据", expanded=False):
+            result_explorer.render(st, result, scope_key)
+        return
+    render_costs(st, result.llm_usage)
     st.divider()
     branding.section_label(st, "03", "Explore the evidence")
     st.caption("Read the findings, inspect the exact chart data, and trace each conclusion back to its source.")

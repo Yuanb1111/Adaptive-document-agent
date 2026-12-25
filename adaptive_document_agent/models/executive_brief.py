@@ -4,6 +4,9 @@ from pydantic.json_schema import SkipJsonSchema
 from typing import Literal
 
 BRIEF_EVIDENCE_LIMIT = 6
+# Chart-linked findings may also need original passages for the plotted
+# values and their definitions. These are citations, never extra claims.
+LINKED_EVIDENCE_LIMIT = BRIEF_EVIDENCE_LIMIT + 2
 BRIEF_LABEL_LIMIT = 60
 BRIEF_TABLE_CELL_LIMIT = 180
 
@@ -42,10 +45,16 @@ class ExecutiveBriefItem(BaseModel):
     label: str = Field(min_length=1, max_length=BRIEF_LABEL_LIMIT)
     text: str = Field(min_length=1, max_length=550)
     source_detail: SkipJsonSchema[str] = Field(default='', max_length=550, exclude_if=lambda text: not text)
-    evidence: list[BriefQuote] = Field(min_length=1, max_length=BRIEF_EVIDENCE_LIMIT)
+    evidence: list[BriefQuote] = Field(min_length=1, max_length=LINKED_EVIDENCE_LIMIT)
     quantity_representations: list[BriefQuantityRepresentation] = Field(default_factory=list, max_length=20)
     comparison_table: BriefComparisonTable | None = None
     analysis_slide_ids: list[str] = Field(default_factory=list, max_length=2, exclude_if=lambda ids: not ids)
+
+    @model_validator(mode="after")
+    def evidence_limit(self):
+        if not self.analysis_slide_ids and len(self.evidence) > BRIEF_EVIDENCE_LIMIT:
+            raise ValueError("Extra source passages require a linked analysis exhibit.")
+        return self
 
     @property
     def display_text(self) -> str:

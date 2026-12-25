@@ -23,11 +23,17 @@ def _clean(value: str) -> str:
 def _contextual_label(label: str) -> bool:
     # A percentage suffix describes the column, not the missing parent of Others.
     base = label.split(":", 1)[0]
-    return is_generic_metric_label(base) or bool(re.match(
+    return is_generic_metric_label(base) or _duration_bucket(base) or bool(re.match(
         r"(?i)^(?:within|over|under|between|up to|less than|more than)\s+"
         r"(?:\d|one\b|two\b|three\b|four\b|five\b|six\b|seven\b|eight\b|nine\b|ten\b)",
         base,
     ))
+
+
+def _duration_bucket(value):
+    return bool(re.fullmatch(
+        r"(?i)(?:\d+\s*(?:to|[–—-])\s*\d+|(?:over|under|within|up to)\s+\d+)"
+        r"\s*(?:days?|weeks?|months?|quarters?|years?)", value))
 
 
 def _qualified_caption(table: ExtractedTable) -> str | None:
@@ -57,10 +63,12 @@ def _caption_subject(table: ExtractedTable) -> str | None:
     if movement:
         return movement
     match = re.search(
-        r"(?i)\b(?:following\s+)?table\s+(?:sets?\s+forth|shows?|presents?|provides?)\s+"
-        r"(?:an?\s+)?(?:aging\s+analysis|breakdown|distribution|summary|details|analysis)\s+of\s+"
+        r"(?i)\b(?:following(?:\s+table)?|table(?:\s+below)?)\s+"
+        r"(?:sets?\s+(?:out|forth)|shows?|presents?|provides?)\s+"
+        r"(?:an?\s+)?(?:summary\s+of\s+(?:the\s+)?(?=age?ing\s+analysis))?"
+        r"(?:age?ing\s+analysis|breakdown|distribution|summary|details|analysis)\s+of\s+"
         r"(?:our\s+|the\s+)?(?P<subject>.+?)"
-        r"(?=\s+(?:based\s+on|as\s+of|for\s+the|during)\b|[.;]|$)",
+        r"(?=\s+(?:based\s+on|as\s+(?:of|at)|for\s+the|during)\b|[.;:：]|$)",
         caption,
     )
     if not match:
@@ -74,10 +82,52 @@ def _caption_subject(table: ExtractedTable) -> str | None:
 
 def movement_subject(text):
     """An explicit schedule title, not a guess from matching amounts."""
+    statement = re.search(
+        r"(?i)\b(?:following\s+tables?|tables?\s+below)\s+"
+        r"(?:sets?\s+(?:out|forth)|shows?|presents?|provides?)\s+(?:the\s+)?"
+        r"(?:movements?|changes?)\s+(?:of|in)\s+([^:;.!?]{2,120}?)"
+        r"(?:\s+(?:as\s+(?:of|at)|during|for\s+the)\b[^:;.!?]{1,95})?[.:：]", text)
+    if statement:
+        return _clean(statement[1])
     matches = list(re.finditer(
         r"(?i)\b(?:movements?|changes?)\s+(?:of|in)\s+([^:;.]{2,120}?)\s+"
         r"(?:is|are)\s+(?:as\s+)?(?:below|follows)\s*:", text))
     return _clean(matches[-1][1]) if matches else None
+
+
+def grid_subject(table, labels=None):
+    """Keep a literal subject only when independent grid evidence scopes the rows."""
+    from .source_period_groups import corner_year_tier
+    if (table.source_layout_status != 'checked' or not table.raw_header_cells
+            or not any(table.column_periods) or table.source_record_grid):
+        return None
+    header = table.raw_header_cells
+    if corner_year_tier(header[:-1], header[-1]):
+        title = _clean(header[-1][0])
+        if title and not re.fullmatch(
+                r"(?i)(?:as\s+(?:of|at)|dates?|years?|periods?|items?|descriptions?|particulars?|metrics?)",
+                title):
+            return title
+    # A caption can qualify a closed movement schedule or a single set of
+    # duration buckets. Exclude arbitrary prose and preceding table totals.
+    if len(table.raw_context_lines) != 1 or table.table_title:
+        return None
+    if labels is None:
+        labels = [_clean(row.cells[0] or "") if row.cells else "" for row in table.rows]
+    if len(labels) < 3:
+        return None
+    opening = re.fullmatch(r"(?i)(?:at\s+the\s+beginning\s+of\s+.+|opening\s+balance)", labels[0])
+    closing = re.sub(r"(?i)\bbeginning\b", "end", labels[0])
+    closing = re.sub(r"(?i)^opening\b", "closing", closing)
+    buckets = [label for label in labels if label]
+    if not ((opening and labels[-1].casefold() == closing.casefold())
+            or (len(buckets) >= 2 and all(_duration_bucket(label) for label in buckets))):
+        return None
+    title = " ".join(table.raw_context_lines[0].split())
+    if (not re.fullmatch(r"[^\W\d_][^\d.;:?!%：。；]{1,95}", title)
+            or re.match(r"(?i)^(?:notes?|continued|source|the\s+following|as\s+(?:of|at))\b", title)):
+        return None
+    return title
 
 
 def paired_schedule_context(tables):
@@ -154,12 +204,14 @@ def table_comparison_contexts(table: ExtractedTable) -> dict[int, tuple[str | No
                     parents[index] = header_tail
         previous_total = end
 
-    subject = _caption_subject(table)
+    grid = grid_subject(table, labels)
+    subject = grid or _caption_subject(table)
     # A printed breakdown makes each component relative to its total. A
     # generic "summary of ..." does not qualify an otherwise complete measure.
     caption = " ".join([*table.raw_context_lines, *table.raw_header_lines])
-    components = bool(_qualified_caption(table) or movement_subject(caption) or re.search(
-        r"(?i)\btable\s+(?:sets?\s+forth|shows?|presents?|provides?)\s+(?:a\s+)?breakdown of\b",
+    components = bool(grid or _qualified_caption(table) or movement_subject(caption) or re.search(
+        r"(?i)\b(?:following|table(?:\s+below)?)\s+(?:sets?\s+(?:out|forth)|shows?|presents?|provides?)"
+        r"\s+(?:a\s+)?breakdown\s+of\b",
         caption))
     return {
         index: (parents.get(index), subject if components or _contextual_label(label) else None)

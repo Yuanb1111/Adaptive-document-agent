@@ -50,8 +50,6 @@ def _expander(st, label: str):
 def render(st, result: PipelineResult) -> None:
     from adaptive_document_agent.services.llm.costs import summarize_usage
     cost_summary = summarize_usage(result.llm_usage)
-    from .llm_costs import render as render_costs
-    render_costs(st, result.llm_usage)
     st.caption(f"Result pipeline version: {result.pipeline_version or 'unknown (older export)'}")
     if result.pipeline_total_ms is not None:
         st.caption(f"Analysis wall time: {result.pipeline_total_ms / 1000:.1f}s. Stage details may overlap and must not be added to the total.")

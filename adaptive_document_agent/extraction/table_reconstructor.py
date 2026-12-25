@@ -340,7 +340,14 @@ class TableReconstructor:
         if any(table.rows and all(row.alignment_status == 'ambiguous' for row in table.rows)
                for table in (left,right)):
             return False
+        from .comparison_context import grid_subject
         from .source_header_scope import explicit_caption_key
+        # A new, independently scoped grid must not inherit the preceding
+        # page's subject solely because its dates and headings match.
+        if right_subject := grid_subject(right):
+            left_subject = grid_subject(left)
+            if not left_subject or left_subject.casefold() != right_subject.casefold():
+                return False
         left_caption,right_caption=explicit_caption_key(left),explicit_caption_key(right)
         if left_caption and right_caption and left_caption != right_caption:
             return False

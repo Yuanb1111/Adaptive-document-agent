@@ -64,8 +64,9 @@ export default function({parentElement, data}) {
     // the last displayed second if delivery occurred just after a clock tick.
     clock.total = Math.max(clock.total, Math.floor(data.running ? elapsed : data.elapsed));
     clock.stage = Math.max(clock.stage, Math.floor(data.running ? elapsed - clock.stageOffset : data.stage_elapsed));
-    parentElement.querySelector('[data-total]').textContent = `Total elapsed: ${formatDuration(clock.total)}`;
-    parentElement.querySelector('[data-stage]').textContent = `Current stage: ${formatDuration(clock.stage)}`;
+    const zh = data.language === 'zh';
+    parentElement.querySelector('[data-total]').textContent = (zh ? '总用时 ' : 'Total elapsed: ') + formatDuration(clock.total);
+    parentElement.querySelector('[data-stage]').textContent = (zh ? '当前阶段 ' : 'Current stage: ') + formatDuration(clock.stage);
   };
   draw();
   const timer = data.running ? setInterval(draw, 1000) : null;

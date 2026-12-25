@@ -360,6 +360,15 @@ def _grid(lines,left,right,guides):
             column = positions[i] if positions is not None else _column(word, anchors)
             cells[column].append(word.text)
         row=[' '.join(c) for c in cells]
+        if index == body_start and index + 1 < len(lines):
+            from .source_period_groups import corner_year_tier
+            # A ruled divider under the year line separates the named
+            # top-left header from actual quantities, even with a row label.
+            if corner_year_tier(headers, row) and any(
+                    a <= left + 2 and b >= right - 2
+                    and line.bottom - .5 <= y <= lines[index+1].top + .5 for a, y, b in guides):
+                headers.append(row)
+                continue
         body.append((row,line))
     merged=[]
     for i,(row,line) in enumerate(body):

@@ -5,7 +5,7 @@ from typing import Literal
 from pydantic import ConfigDict, Field, create_model
 
 from .prompting import untrusted_document_message
-from adaptive_document_agent.models.executive_brief import BRIEF_EVIDENCE_LIMIT
+from adaptive_document_agent.models.executive_brief import LINKED_EVIDENCE_LIMIT
 
 
 def supplement_reviewed_evidence(gateway, draft, index, objections, cited_ids, packet, cancelled):
@@ -14,7 +14,7 @@ def supplement_reviewed_evidence(gateway, draft, index, objections, cited_ids, p
     current = list(dict.fromkeys(point.source_block_ids))
     blocks = packet['original_blocks']
     available = [k for k in blocks if k in cited_ids and k not in current]
-    capacity = BRIEF_EVIDENCE_LIMIT - len(current)
+    capacity = LINKED_EVIDENCE_LIMIT - len(current)
     if not available or capacity <= 0 or not cited_ids.issubset(blocks):
         return None
     schema = create_model('DecisionSupportingPassages', __config__=ConfigDict(extra='forbid'),
@@ -72,9 +72,9 @@ def repair_exhibit_citations(gateway, draft, index, exhibits, blocks, cancelled,
         choices[name] = dict(exhibit=exhibits[key], original_passages=refs)
     if anchored:
         fields['replacement_links'] = (list[Literal[tuple(anchored)]], Field(default_factory=list, max_length=2))
-    trim = len(current) + len(missing) > 6
+    trim = len(current) + len(missing) > LINKED_EVIDENCE_LIMIT
     if trim:
-        fields['retain'] = (list[Literal[tuple(current)]], Field(max_length=6-len(missing)))
+        fields['retain'] = (list[Literal[tuple(current)]], Field(max_length=LINKED_EVIDENCE_LIMIT-len(missing)))
     schema = create_model('DecisionExhibitCitations', __config__=ConfigDict(extra='forbid'), **fields)
     data = dict(finding=point.model_dump(), choices=choices, current_passages={k:blocks[k] for k in current},
                 charts={k:exhibits[k] for k in linked}, existing_evidence_links=anchored)

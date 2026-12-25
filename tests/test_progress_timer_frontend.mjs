@@ -8,6 +8,15 @@ test('duration formats whole elapsed seconds without an ETA', () => {
   assert.equal(formatDuration(3661), '1h 1m 1s');
 });
 
+test('sponsored view keeps both elapsed timers legible after a stop', () => {
+  const total = {}, stage = {};
+  const parentElement = {querySelector: key => ({'[data-total]': total, '[data-stage]': stage})[key] || null};
+  const dispose = render({parentElement, data: {language: 'zh', elapsed: 161, stage_elapsed: 14, running: false}});
+  assert.equal(total.textContent, '总用时 2m 41s');
+  assert.equal(stage.textContent, '当前阶段 0m 14s');
+  dispose();
+});
+
 test('busy clock advances locally and cleans up; terminal clock stays frozen', t => {
   let now = 0;
   let callback;

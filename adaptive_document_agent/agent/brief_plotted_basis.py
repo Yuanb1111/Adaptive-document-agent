@@ -4,6 +4,7 @@ import re
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from adaptive_document_agent.models.executive_brief import LINKED_EVIDENCE_LIMIT
 from .prompting import untrusted_document_message
 
 
@@ -26,7 +27,7 @@ class PlottedDecision(BaseModel):
     qualification: str = Field(default='',max_length=850,
         description='Separate complete sentence with material counterevidence or conditions.')
     supporting_exhibit_id: str = Field(default='',description='Optional second exhibit or empty.')
-    source_block_ids: list[str] = Field(min_length=1,max_length=6)
+    source_block_ids: list[str] = Field(min_length=1, max_length=LINKED_EVIDENCE_LIMIT)
 
     def proposal(self, bases, exhibits):
         from .linked_decision_brief import ProposedPoint

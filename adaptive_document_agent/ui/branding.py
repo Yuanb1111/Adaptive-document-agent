@@ -8,6 +8,7 @@ from pathlib import Path
 from adaptive_document_agent.services.fourier_brand import CHART_COLORS as BRAND_CHART_COLORS, PRIMARY
 
 ASSETS = Path(__file__).with_name("assets")
+GUIDE_URL = "app/static/IPO_Insight_Quick_Start_CN.pdf"
 PURPLE = f"#{PRIMARY}"
 CHART_COLORS = tuple(f"#{color}" for color in BRAND_CHART_COLORS)
 FONT_STACK = 'Roboto, "Source Han Sans CN", "Source Han Sans SC", "Microsoft YaHei", Arial, sans-serif'
@@ -31,7 +32,7 @@ def sidebar_brand(st) -> None:
     st.markdown(
         f'<div class="fourier-brand"><img src="{_logo_uri()}" alt="FOURIER 傅利叶" />'
         '<a class="fourier-brand-guide" '
-        'href="app/static/Adaptive_Document_Agent_Beginner_Guide_Public_2026-09-30.pdf" '
+        f'href="{GUIDE_URL}" target="_blank" rel="noopener noreferrer" '
         'aria-label="打开零基础上手手册 PDF">零基础上手手册 ↗</a></div>',
         unsafe_allow_html=True,
     )

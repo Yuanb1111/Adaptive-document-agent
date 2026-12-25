@@ -20,6 +20,8 @@ _REVIEW = {
     ("presentation", "TargetedMeaningResolution"): TERRA,
     ("report", "BriefClaimDirectionReview"): TERRA,
     ("report", "SourceIntegrationReview"): TERRA,
+    ("report", "DecisionComparisonRevision"): TERRA,
+    ("report", "DecisionComparisonCopy"): TERRA,
     ("report", "ReportPlan"): SOL,
     ("report", "DisputedAppendixFindings"): SOL,
     ("report", "DecisionStoryboard"): SOL,

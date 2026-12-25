@@ -7,23 +7,29 @@ watcher settings in `.streamlit/config.toml`.
 
 ## User flow
 
-1. Sites with **Research team** in the sidebar cover the cost of model calls.
-   Visitors can upload directly. On other sites, configure a model and
-   session-only API key in the sidebar.
-2. Enter an optional analysis focus, optionally enable page-scope review,
-   and upload one PDF. Automatic analysis and explicit retry behavior remain
-   unchanged. Changing the focus/model after upload changes the analysis scope.
-3. Follow the existing completion events. 100% is shown only after a verified
-   PowerPoint payload is returned. An export failure keeps the PPT unavailable.
-4. Download PowerPoint from the primary result card. Other report/data formats,
-   export diagnostics, and rebuild actions remain available in expanders.
-5. Explore the original result tabs. The overview additionally shows available
-   document summaries, reporting periods, and the first three findings in report
-   order. Sources retain the original text and provenance metadata.
+1. The sponsored page has a combined FOURIER mark, a link to the
+   [Chinese quick start](../static/IPO_Insight_Quick_Start_CN.pdf), and one
+   native PDF uploader. No login, provider selection or API key is required.
+   Check the OpenAI disclosure before uploading. Other deployments keep
+   their existing connection controls and Local Only rules.
+2. A single PDF starts analysis automatically. To change the research
+   focus or enable page review, expand **分析设置** before uploading.
+   Changing the focus after upload can initiate a new analysis.
+3. The progress bar reaches 100% only after a verified PowerPoint payload
+   is available. The two primary actions save the deck and generate the PDF
+   report. **分析数据与其他格式** contains Markdown, CSV and JSON.
+4. **模型用量** shows input and output tokens, estimated costs by model,
+   and totals per currency on completed and stopped jobs. It uses the
+   current task's receipts, including retries. Other visitors' requests
+   and application cache hits are excluded. Missing counters stay unknown.
+   Open **查看调用明细** to download the request CSV.
+5. If analysis stops, the page shows one explanation, an explicit retry
+   where available and links for retained data and diagnostics. Users can
+   inspect evidence or adjust completed output from collapsed sections.
 
-The homepage cover is explicitly illustrative. It is not a preview of a
-generated deck, and there are no invented company metrics or sample results in
-the product. Presentation content continues to be selected from the actual PDF.
+Rebuild the guide with `python tools/build_ipo_quick_start.py` using
+ReportLab, PyMuPDF and installed fonts. The deployed app serves the static
+PDF directly. The generator is independent of analysis and model calls.
 
 ## Brand and implementation
 
@@ -77,9 +83,9 @@ sponsored = true
 openai_api_key = "<operator OpenAI key>"
 ```
 
-After saving, check the app in a new session. **Research team** should be
+After saving, check the app in a new session. **招股书分析** should be
 visible with no credential, endpoint, model or Fast controls. The upload
-notice explains where the content goes. Choosing **Local source slides only**
+notice explains where the content goes. Choosing **仅生成原文幻灯片**
 does not call a model. Local Only settings disable sponsorship. To return to
 visitor keys, remove the private section and leave public deployment enabled.
 

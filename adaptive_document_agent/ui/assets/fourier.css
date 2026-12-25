@@ -57,3 +57,30 @@
   .stMainBlockContainer, [data-testid="stMain"] .block-container { padding: 4rem 1rem 2rem; }
   .fourier-progress { padding: 16px; gap: 14px; }
 }
+
+/* The receipt is visible in the same position on completed and stopped jobs. */
+.fourier-usage { max-width:100%; overflow-x:auto; padding-top:8px; }
+.stApp .fourier-usage table {
+  border-collapse:collapse; width:100%; margin:0; font-size:.93rem;
+  font-variant-numeric:tabular-nums; line-height:1.4; text-align:right;
+}
+.stApp .fourier-usage caption {
+  caption-side:top; color:black; font-weight:650; font-size:1.12rem; text-align:left; padding:0 0 12px;
+}
+.fourier-usage caption span { font-size:.76rem; letter-spacing:.04em; font-weight:500; color:#56565E; }
+.stApp .fourier-usage :is(th,td) {
+  border:0; border-bottom:1px solid #E5E6E6; padding:11px 14px; color:#191820; text-align:right;
+  white-space:nowrap; background:white;
+}
+.stApp .fourier-usage thead th { background:#F6F7F7; color:#55565F; font-size:.84rem; font-weight:500; }
+.stApp .fourier-usage tr th:first-child { text-align:left; }
+.stApp .fourier-usage tbody th { font-weight:600; }
+.fourier-usage small { color:#66666D; font-weight:400; margin-left:10px; font-size:.77rem; }
+.stApp .fourier-usage tfoot :is(th,td) { font-weight:650; background:#F6F7F7; border:0; }
+.stApp .fourier-usage tfoot td:last-child { color:#651CD7; }
+@media (max-width: 680px) {
+  .stApp .fourier-usage :is(th,td), .stApp .fourier-usage thead th {
+    padding:10px 4px; font-size:clamp(.69rem,2.9vw,.82rem);
+  }
+  .fourier-usage small { display:block; margin:3px 0 0; font-size:.65rem; }
+}

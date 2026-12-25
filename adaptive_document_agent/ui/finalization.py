@@ -11,8 +11,10 @@ def render(st,result,settings,scope_key):
     if state.get('source_hash')!=original:
         state.clear();state['source_hash']=original
     current=state.get('applied',result)
-    with st.expander('Edit and finalize selected topics',expanded=False):
-        st.caption('Lock topic content, change its order, or rewrite one topic using its existing evidence. Review the changes before applying them. Original analysis stays available.')
+    public = st.session_state.get("fourier_sponsored") is True
+    with st.expander('调整研究主题' if public else 'Edit and finalize selected topics',expanded=False):
+        st.caption('可以锁定、排序或改写一个主题。确认修改前会显示差异，原稿仍可恢复。' if public else
+                   'Lock topic content, change its order, or rewrite one topic using its existing evidence. Review the changes before applying them. Original analysis stays available.')
         lookup={t.id:t.title for t in current.presentation_plan.themes};ids=list(lookup)
         selected=st.selectbox('Topic',ids,format_func=lambda i:lookup[i],key=key+'_target')
         locks=st.multiselect('Lock topic content',ids,default=list((current.finalization or {}).get('locked_hashes',{})),format_func=lambda i:lookup[i],key=key+'_locks')
@@ -41,8 +43,14 @@ def render(st,result,settings,scope_key):
                 with st.spinner('Revising the selected topic and checking evidence…'):
                     state['pending']=editing.revise_topic(current,selected,instruction,length.lower(),gateway)
             except Exception as exc:
-                if gateway:current.llm_usage.extend(gateway.usage)
                 st.error('Revision was not applied: '+str(exc))
+            finally:
+                # The draft has its own copy of these receipts. Discarding a
+                # proposal or restoring the original must never erase a charge.
+                if gateway is not None:
+                    result.llm_usage.extend(gateway.usage)
+                    if current is not result:
+                        current.llm_usage = list(result.llm_usage)
         pending=state.get('pending')
         if pending:
             change=pending.finalization['revisions'][-1]

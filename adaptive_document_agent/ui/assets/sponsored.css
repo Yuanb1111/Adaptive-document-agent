@@ -1,0 +1,88 @@
+/* FOURIER VI, combined mark without resizing either axis independently. */
+.stMainBlockContainer, [data-testid="stMain"] .block-container {
+  max-width: 1016px; padding: 3.6rem 3rem 4rem;
+}
+.fourier-nav, .fourier-nav a, .fourier-output,
+.fourier-meter [role="status"] { display:flex; align-items:center; }
+.fourier-nav { padding: 0 0 14px; border-bottom: 1px solid #DBDCDC; }
+.fourier-nav img { display:block; width:152px; height:auto; margin-left:-12px; }
+.fourier-product { font-size:1.05rem; font-weight:600; letter-spacing:-.03em;
+  border-left:1px solid #DBDCDC; padding-left:20px; margin-left:10px; line-height:1.4; }
+.stApp .fourier-nav a { margin-left:auto; gap:3px; color:#28272D; font-weight:500;
+  font-size:.89rem; text-decoration:none; min-height:42px; padding-inline:2px; }
+.stApp .fourier-nav a svg { color:#7A24FD; }
+.stApp .fourier-nav a:hover { color:#7A24FD; text-decoration:underline; text-underline-offset:4px; }
+.fourier-intro { text-align:center; padding:clamp(26px,6.5vh,78px) 0 14px; }
+.stApp .fourier-intro h1 { font-weight:700; font-size:clamp(1.85rem,3.1vw,2.55rem);
+  line-height:1.25; padding:0; margin:0; letter-spacing:-.035em; }
+.stApp .fourier-intro p { margin:.9rem auto 0; padding:0; color:#52525C; line-height:1.7; font-size:1rem; }
+.st-key-fourier_upload { margin:0 auto; }
+.st-key-fourier_upload [data-testid="stAlertContainer"] {
+  background:transparent; border:0; padding:0; color:#62616A; justify-content:center; text-align:center;
+}
+.st-key-fourier_upload [data-testid="stAlertContainer"] p { font-size:.83rem; color:#62616A; line-height:1.55; }
+.st-key-prospectus_pdf [data-testid="stFileUploaderDropzone"] {
+  display:flex; flex-direction:column; align-items:center; justify-content:center; gap:18px;
+  min-height:clamp(215px,29vh,310px); background:#F6F7F7; border:1.5px dashed #B4A7CE;
+  border-radius:16px; padding:38px 24px; transition:background-color .15s,border-color .15s;
+}
+.st-key-prospectus_pdf [data-testid="stFileUploaderDropzone"]:is(:hover,:focus-within) {
+  background:#FAF8FF; border-color:#7A24FD;
+}
+.st-key-prospectus_pdf [data-testid="stFileUploaderDropzone"] button {
+  background:#7A24FD; color:#fff; font-weight:600; border:1px solid #7A24FD;
+  border-radius:9px; min-height:46px; min-width:156px; justify-content:center; white-space:nowrap;
+}
+.st-key-prospectus_pdf [data-testid="stFileUploaderDropzone"] button:hover {
+  color:white; background:#601BCF; border-color:#601BCF;
+}
+.st-key-prospectus_pdf [data-testid="stFileUploaderDropzone"] button svg { color:inherit; }
+.st-key-prospectus_pdf [data-testid="stFileUploaderDropzoneInstructions"] {
+  flex:0 0 auto; justify-content:center; align-items:center; min-height:0; height:auto;
+  padding:0; margin:0; text-align:center; color:#56565F;
+}
+.st-key-prospectus_pdf [data-testid="stFileUploaderDropzoneInstructions"] > div {
+  flex:0 0 auto; text-align:center; align-items:center;
+}
+.st-key-prospectus_pdf [data-testid="stFileUploaderDropzoneInstructions"] svg { color:#7A24FD; }
+.st-key-fourier_upload [data-testid="stExpander"] details { border:0; background:white; }
+.st-key-fourier_upload [data-testid="stExpander"] summary { color:#55565F; padding-inline:0; }
+.st-key-fourier_upload [data-testid="stExpander"] summary p { font-size:.91rem; }
+.st-key-fourier_upload [data-testid="stExpander"] details[open] { border-bottom:1px solid #DBDCDC; }
+.st-key-fourier_upload:has([data-testid="stFileUploaderFile"]) .fourier-intro { padding:0; text-align:left; }
+.st-key-fourier_upload:has([data-testid="stFileUploaderFile"]) .fourier-intro h1 { font-size:1.25rem; }
+.st-key-fourier_upload:has([data-testid="stFileUploaderFile"]) .fourier-intro p { display:none; }
+.st-key-fourier_upload:has([data-testid="stFileUploaderFile"]) [data-testid="stAlertContainer"] {
+  text-align:left; justify-content:start;
+}
+.st-key-prospectus_pdf:has([data-testid="stFileUploaderFile"]) [data-testid="stFileUploaderDropzone"] {
+  min-height:unset; flex-direction:row; padding:10px 14px; justify-content:space-between;
+  border:1px solid #DBDCDC; border-radius:10px; gap:8px;
+}
+.st-key-prospectus_pdf:has([data-testid="stFileUploaderFile"]) [data-testid="stFileUploaderDropzone"] button {
+  background:white; border-color:#DBDCDC; color:#28272D; min-height:34px; min-width:unset;
+}
+.st-key-prospectus_pdf:has([data-testid="stFileUploaderFile"]) [data-testid="stFileUploaderDropzone"] button:hover {
+  color:#7A24FD; border-color:#7A24FD;
+}
+.fourier-meter { padding:8px 0 15px; }
+.fourier-meter [role="status"] { gap:18px; justify-content:space-between; margin-bottom:14px; }
+.fourier-meter strong { font-weight:600; font-size:1.05rem; line-height:1.55; }
+.fourier-meter b { color:#7A24FD; font-variant-numeric:tabular-nums; }
+.fourier-meter [role="progressbar"] { height:6px; background:#E9E9EA; border-radius:4px; }
+.fourier-meter i { height:100%; display:block; background:#7A24FD; border-radius:4px; }
+.fourier-meter.is-error b { color:#B21B27; }
+.fourier-meter.is-error i { background:#B21B27; }
+.fourier-output { justify-content:space-between; gap:10px; flex-wrap:wrap; padding-bottom:12px; }
+.stApp .fourier-output h2 { padding:0; margin:0; font-size:1.3rem; }
+.fourier-output span { font-size:.88rem; color:#55565F; overflow-wrap:anywhere; }
+@media (max-width: 720px) {
+  .stMainBlockContainer, [data-testid="stMain"] .block-container { padding:3.5rem 1.15rem 2.5rem; }
+  .fourier-nav img { width:128px; margin-left:-10px; }
+  .fourier-product { display:none; }
+  .stApp .fourier-nav a { font-size:.81rem; }
+  .fourier-intro { padding:27px 0 2px; }
+  .stApp .fourier-intro p { max-width:23em; font-size:.94rem; text-wrap:balance; }
+  .st-key-fourier_upload [data-testid="stAlertContainer"] p { text-wrap:balance; }
+  .st-key-prospectus_pdf [data-testid="stFileUploaderDropzone"] { padding:24px 12px; gap:10px; }
+}

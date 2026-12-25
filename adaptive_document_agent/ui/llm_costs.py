@@ -2,24 +2,34 @@
 
 from adaptive_document_agent.services.llm.costs import summarize_usage
 from adaptive_document_agent.services.llm.usage_export import export_usage_csv, usage_rows
+from .model_usage import receipt_currency, usage_html
 
 
 def render(st, records: list[dict]) -> None:
-    if not records:
+    sponsored = getattr(st, "session_state", {}).get("fourier_sponsored") is True
+    if not records and not sponsored:
         return
+    records = receipt_currency(records, sponsored=sponsored)
     summary = summarize_usage(records)
-    for total in summary["by_currency"]:
-        if total["priced_calls"]:
-            st.caption(f"{total['currency']} known cost estimate: {total['known_cost_min']:.4f}–{total['known_cost_max']:.4f} "
-                       f"({total['priced_calls']} priced calls; public price snapshot, not provider billing).")
+    html = usage_html(records, sponsored=sponsored)
+    if html:
+        st.markdown(html, unsafe_allow_html=True)
+    if not records:
+        st.caption("本次任务尚无模型调用记录。")
+        return
     unknown = sum(row["unknown_cost_calls"] for row in summary["by_currency"])
     unmetered = sum(row["unmetered_attempts"] for row in summary["by_currency"])
     if unknown or unmetered:
-        st.caption(f"Cost coverage incomplete: {unknown} calls with unknown cost; {unmetered} failed attempts without metering. Known subtotals are not the full bill.")
-    st.caption("Reasoning tokens are part of output tokens. Missing cache/reasoning counters remain unknown. App cache hits make no provider request.")
-    with st.expander("Model costs by stage and per call", expanded=False):
+        st.caption((f"尚有 {unknown} 次调用费用未知，{unmetered} 次失败请求缺少计量。仅列已知小计。"
+                    if sponsored else f"Cost coverage incomplete. {unknown} unpriced calls and {unmetered} unmetered attempts."))
+    st.caption("按本次任务的 API 用量估算，含重试，以服务商账单为准。" if sponsored else
+               "Estimated from recorded API usage, including retries. Provider billing may differ.")
+    with st.expander("查看调用明细" if sponsored else "Model costs by stage and per call", expanded=False):
+        st.caption("输出包含推理 Token。应用缓存命中不产生 API 请求。缺失数据用 — 标注，≥ 表示已知下限。"
+                   if sponsored else "Output includes reasoning. App cache hits make no provider request. "
+                   "A dash indicates unknown usage and ≥ marks a lower bound.")
         st.dataframe(summary["by_stage"], use_container_width=True)
         st.dataframe(usage_rows(records), use_container_width=True)
-        st.download_button("Download model cost details (.csv)", export_usage_csv(records),
+        st.download_button("下载费用明细 (.csv)" if sponsored else "Download model cost details (.csv)", export_usage_csv(records),
                            "llm_cost_details.csv", "text/csv", key="download_llm_cost_details",
                            on_click="ignore")
