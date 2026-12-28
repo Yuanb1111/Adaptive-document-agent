@@ -112,6 +112,24 @@ def test_linked_findings_can_retain_two_extra_passages_but_must_bind_them():
         _bind(draft, {"chart": {"pdf_pages": [1]}}, blocks, 2)
 
 
+def test_reading_and_display_evidence_limits_remain_independent():
+    from adaptive_document_agent.models.executive_brief import ExecutiveBrief, ExecutiveBriefItem
+    from adaptive_document_agent.services.summary_validation import SummaryEvidenceItem
+
+    quotes = [dict(page=i, text=f"Literal source passage {i}") for i in range(1, 514)]
+    copy = dict(label="Scope", text="The source describes the scope.")
+    reading = SummaryEvidenceItem(**copy, evidence=quotes[:512])
+    assert len(ExecutiveBrief(items=[reading]).items[0].evidence) == 512
+    with pytest.raises(ValidationError):
+        SummaryEvidenceItem(**copy, evidence=quotes)
+    assert len(ExecutiveBriefItem(**copy, evidence=quotes[:6]).evidence) == 6
+    for links in ([], ["  "]):
+        with pytest.raises(ValidationError, match="linked analysis exhibit"):
+            ExecutiveBriefItem(**copy, evidence=quotes[:7], analysis_slide_ids=links)
+    with pytest.raises(ValidationError):
+        ExecutiveBriefItem(**copy, evidence=quotes[:9], analysis_slide_ids=["chart"])
+
+
 @pytest.mark.parametrize("fault", ["none", "foreign_number", "too_long", "empty"])
 def test_comparison_can_redistribute_prose_but_cannot_change_table_or_evidence(fault):
     from adaptive_document_agent.agent.brief_decision_compression import fit_decisions

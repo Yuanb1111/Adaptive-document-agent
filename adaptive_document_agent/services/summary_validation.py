@@ -1,4 +1,6 @@
 """Verify complete source assignment and exact model decisions, never importance."""
+from typing import ClassVar
+
 from adaptive_document_agent.models import PipelineResult
 from adaptive_document_agent.models.executive_brief import ExecutiveBrief, ExecutiveBriefItem, BriefQuote
 from adaptive_document_agent.models.summary import SummaryReview
@@ -15,9 +17,10 @@ _reading_memo = ValidationMemo()
 
 class SummaryEvidenceItem(ExecutiveBriefItem):
     """Reading facts keep their own limit; brief display limits do not apply."""
+    unlinked_evidence_limit: ClassVar[int] = 512
     label: str = Field(min_length=1, max_length=6000)
     text: str = Field(min_length=1, max_length=6000)
-    evidence: list[BriefQuote] = Field(min_length=1, max_length=512)
+    evidence: list[BriefQuote] = Field(min_length=1, max_length=unlinked_evidence_limit)
 
 
 def annotation_numbers(part, block):

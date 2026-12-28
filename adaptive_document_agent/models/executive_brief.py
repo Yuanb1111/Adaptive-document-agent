@@ -1,7 +1,8 @@
 """Source-bound editorial summary shared by the Overview tab and PowerPoint."""
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from typing import ClassVar, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 from pydantic.json_schema import SkipJsonSchema
-from typing import Literal
 
 BRIEF_EVIDENCE_LIMIT = 6
 # Chart-linked findings may also need original passages for the plotted
@@ -42,19 +43,24 @@ class BriefComparisonTable(BaseModel):
 
 class ExecutiveBriefItem(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    unlinked_evidence_limit: ClassVar[int] = BRIEF_EVIDENCE_LIMIT
     label: str = Field(min_length=1, max_length=BRIEF_LABEL_LIMIT)
     text: str = Field(min_length=1, max_length=550)
     source_detail: SkipJsonSchema[str] = Field(default='', max_length=550, exclude_if=lambda text: not text)
+    # Validate links first so evidence errors are reported even when the copy
+    # is also overlong. Only pure copy errors qualify for a model correction.
+    analysis_slide_ids: list[str] = Field(default_factory=list, max_length=2, exclude_if=lambda ids: not ids)
     evidence: list[BriefQuote] = Field(min_length=1, max_length=LINKED_EVIDENCE_LIMIT)
     quantity_representations: list[BriefQuantityRepresentation] = Field(default_factory=list, max_length=20)
     comparison_table: BriefComparisonTable | None = None
-    analysis_slide_ids: list[str] = Field(default_factory=list, max_length=2, exclude_if=lambda ids: not ids)
 
-    @model_validator(mode="after")
-    def evidence_limit(self):
-        if not self.analysis_slide_ids and len(self.evidence) > BRIEF_EVIDENCE_LIMIT:
+    @field_validator("evidence")
+    @classmethod
+    def evidence_limit(cls, evidence: list[BriefQuote], info: ValidationInfo) -> list[BriefQuote]:
+        if len(evidence) > cls.unlinked_evidence_limit and not any(
+                slide.strip() for slide in info.data.get("analysis_slide_ids", ())):
             raise ValueError("Extra source passages require a linked analysis exhibit.")
-        return self
+        return evidence
 
     @property
     def display_text(self) -> str:
