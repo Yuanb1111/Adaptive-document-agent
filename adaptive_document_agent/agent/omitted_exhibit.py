@@ -19,6 +19,23 @@ def named_exhibits(result, context, record, review):
     return {iid:chart for iid, chart in native_exhibits(result, context).items() if iid in named}
 
 
+def planned_replacement(gateway, candidate, context, proposal, review, chart):
+    """Author one new page with the original passage IDs and complete physical evidence."""
+    from .chart_interpretation import chart_interpretation_selection
+    iid = proposal.include_id
+    scoped = dict(context, selection_capacity=1,
+                  findings=[f for f in context['findings'] if f['insight']['id'] == iid])
+    # A one-page draft must never become the saved draft of the whole report.
+    scratch = candidate.model_copy(update={'validation_warnings': list(candidate.validation_warnings)})
+    record = chart_interpretation_selection(gateway, scratch, scoped, {iid: chart},
+        replacement=dict(reason=proposal.reason, omission=review.omission_reason))
+    selection = RetainedAnalysisSelection.model_validate(record['selection'])
+    decision, = selection.decisions
+    if selection.ordered_insight_ids != [iid] or decision.insight_id != iid or not decision.page:
+        raise ValueError('The replacement did not author the reviewed exhibit.')
+    return decision, record
+
+
 def author_omitted_exhibit(gateway, candidate, context, proposal, review):
     iid = proposal.include_id
     packet, aliases = writer_context(context)

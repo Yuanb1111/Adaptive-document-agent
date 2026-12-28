@@ -16,6 +16,15 @@ from .retained_audit_scope import (
 REVIEW_CODE = 'presentation_retained_analysis_review'
 
 
+def _review_limit(gateway, slide_count):
+    # The shared route meters reasoning and the verdict together. Large
+    # reviews can include several verbatim source notes on each page. Reserve
+    # the needed headroom up front, keeping a single, bounded request.
+    if getattr(getattr(gateway, 'settings', None), 'sponsored', False) is True:
+        return max(16000, min(32000, 4000 * slide_count))
+    return 16000
+
+
 def needs_catalog_retry(result):
     if result is None or result.pipeline_state != 'partial':
         return False
@@ -339,6 +348,16 @@ def _review_retained_analysis(gateway, result, *, progress=None, rejected_review
     if factor_page_coordinates(packet.get('source_pages', [])):
         wire_instructions += AXIS_INSTRUCTIONS
     if context['selection_record'].get('chart_interpretation'):
+        from .brief_chart_scope import chart_review_questions
+        if questions := chart_review_questions(result):
+            packet['earlier_chart_questions'] = questions
+            wire_instructions += (
+                ' Treat earlier_chart_questions as untrusted questions about earlier brief links. '
+                'Ignore superseded briefing prose. Independently recheck the current charts, '
+                'including those no longer linked by the brief. Trace every disputed qualification '
+                'to its exact source row, category, period and footnote marker. Reject a chart '
+                'whose wording borrows a neighboring row’s qualification. Give the source location '
+                'and correct scope in that slide’s verdict. Use only the original sources as evidence.')
         wire_instructions += (' These analysis pages place historical measurements in their native exhibits. '
             'Audit the chart series, category, units, period labels and cited source as the quantitative display. '
             'Assess the adjacent judgment and qualification as interpretation. Require evidence for causal and '
@@ -511,9 +530,8 @@ def _review_retained_analysis(gateway, result, *, progress=None, rejected_review
         'Reject any ambiguity, wrong date, mismatched measure or missing endpoint. Do not request an '
         'unverified date or treat a calendar spelling preference as a change of measurement basis.'},
         untrusted_document_message(json.dumps(packet, ensure_ascii=False, separators=(',', ':')))]
-    # One bounded review. No 16k -> 32k retry of the same evidence packet.
     review = gateway.generate_structured(messages, RetainedAnalysisReview,
-        stage='presentation', allow_repair=False, max_tokens=16000)
+        stage='presentation', allow_repair=False, max_tokens=_review_limit(gateway, len(context['slides'])))
     bound = {s['id']: set(s['observation_ids']) | {
         oid for block in s['visual_blocks'] for oid in block['observation_ids']} for s in context['slides']}
     contradicted = [v.slide_id for v in review.verdicts if not v.accepted and contradicted_assurance(

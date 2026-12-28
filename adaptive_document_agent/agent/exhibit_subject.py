@@ -40,27 +40,39 @@ def _identifier(owner):
                                  r"years?|quarters?|months?|weeks?|days?|hours?|minutes?|seconds?", words[index+1], re.I))
 
 
-def _printed(owner, page, table, index):
+def _printed_row(subject, page, table, index):
     """Match the complete line including all columns. Only the name may wrap."""
     if (table.page != page.page_number or index is None or not 0 <= index < len(table.rows)
-            or sum(bool(r.cells) and r.cells[0] == owner.subject for r in table.rows) != 1):
+            or sum(bool(r.cells) and r.cells[0] == subject for r in table.rows) != 1):
         return
     row = table.rows[index]
     cells = row.cells
     if (row.page != table.page or row.is_section_header or row.alignment_status != "resolved"
-            or not cells or not all(cells) or cells[0] != owner.subject
+            or not cells or not all(cells) or cells[0] != subject
             or any(len(field) != len(cells) for field in (table.headers, table.column_periods))
             or row.column_periods and (len(row.column_periods) != len(cells) or any(
                 p and p != table.column_periods[i] for i, p in enumerate(row.column_periods)))
-            or [r for r in table.raw_cells if r and r[0] == owner.subject] != [cells]):
+            or [r for r in table.raw_cells if r and r[0] == subject] != [cells]):
         return
     if page.raw_tables:
         originals = [t for t in page.raw_tables if t.table_id == table.table_id]
-        if len(originals) != 1 or any(getattr(originals[0], key) != getattr(table, key) for key in (
+        if len(originals) != 1:
+            return
+        original, = originals
+        if not original.rows:
+            # Geometry extraction stores a literal grid separately from its
+            # interpreted headers. Rebuild it from the audited raw snapshot.
+            from adaptive_document_agent.extraction.source_table_audit import page_inventory_errors
+            from adaptive_document_agent.extraction.table_extractor import TableExtractor
+            if original.source_layout_status != "checked" or page_inventory_errors(page):
+                return
+            if TableExtractor()._analytical_copy(original) != table:
+                return
+        elif any(getattr(original, key) != getattr(table, key) for key in (
                 "page", "rows", "raw_cells", "raw_body_lines", "headers", "column_periods",
                 "column_types", "column_scales", "column_currencies")):
             return
-    label = r"\s+".join(map(re.escape, owner.subject.split()))
+    label = r"\s+".join(map(re.escape, subject.split()))
     values = r"[ \t]+".join(map(re.escape, cells[1:]))
     pattern = rf"^[ \t]*({label}[ \t]+{values})[ \t]*\r?$"
     matches = list(re.finditer(pattern, page.text, re.M))
@@ -71,11 +83,7 @@ def _printed(owner, page, table, index):
     if table.raw_body_lines and sum(line.split() == match[1].splitlines()[-1].split()
                                     for line in table.raw_body_lines) != 1:
         return
-    for key, proof in zip(owner.passage_ids, owner.evidence, strict=True):
-        if proof.page == table.page and proof.start <= start < proof.end:
-            span = cited_span(owner, key, [page]).source
-            if span.start <= start and end <= span.end:
-                return Reference(table.page, start, end, match[1])
+    return Reference(table.page, start, end, match[1])
 
 
 def _cell(obs, table, index):
@@ -107,32 +115,63 @@ def _cell(obs, table, index):
         return TableCell(obs.id, col, obs.period, obs.raw_value, None, obs.value, obs.unit, obs.unit_scale, obs.currency)
 
 
-def bind_numbered_subject(owner, primary, observations, pages):
-    """No alias, companion-only row or quote from a different statement can supply a name."""
-    if not _identifier(owner) or not primary or not observations:
-        return owner
-    if any(key not in observations or observations[key].id != key for key in primary):
-        return owner
+def _primary_row(subject, primary, observations, pages):
+    """Check every primary observation against the same physical printed row."""
+    if not primary or not observations or any(
+            key not in observations or observations[key].id != key for key in primary):
+        return
     items = [observations[key] for key in primary]
     first = items[0]
     if not first.table_id or len(first.evidence) != 1:
-        return owner
+        return
     candidates = [p for p in pages if p.page_number == first.evidence[0].page]
     if len(candidates) != 1:
-        return owner
+        return
     page, = candidates
     tables = [t for t in page.tables if t.table_id == first.table_id]
     if len(tables) != 1:
-        return owner
+        return
     table, = tables
-    original = _printed(owner, page, table, first.row_id)
+    original = _printed_row(subject, page, table, first.row_id)
     if not original:
-        return owner
+        return
     cells = [_cell(o, table, first.row_id) for o in items]
     if not all(cells) or len({c.column for c in cells}) != len(items):
-        return owner
+        return
     proof = NumberedSubject(table.table_id, first.row_id, original, tuple(sorted(cells, key=lambda c: c.column)))
-    return replace(owner, numbered_subject=proof)
+    return page, proof
+
+
+def bind_numbered_subject(owner, primary, observations, pages):
+    """No alias, companion-only row or quote from a different statement can supply a name."""
+    if not _identifier(owner) or not (matched := _primary_row(owner.subject, primary, observations, pages)):
+        return owner
+    page, proof = matched
+    row = proof.source
+    for key, evidence in zip(owner.passage_ids, owner.evidence, strict=True):
+        if evidence.page == row.page and evidence.start <= row.start < evidence.end:
+            span = cited_span(owner, key, [page]).source
+            if span.start <= row.start and row.end <= span.end:
+                return replace(owner, numbered_subject=proof)
+    return owner
+
+
+_DURATION_ROW = re.compile(
+    r"\d+(?:\.\d+)?\s*(?:to|[-–—]|至|到)\s*\d+(?:\.\d+)?\s*"
+    r"(?:seconds?|minutes?|hours?|days?|weeks?|months?|quarters?|years?|秒|分钟|分鐘|小时|小時|天|日|周|週|[个個]?月|季度?|年)",
+    re.I)
+
+
+def duration_row_title(title, primary, observations, pages):
+    """Only an entire, printed duration category can serve as this exhibit's heading."""
+    from adaptive_document_agent.services.source_duration_conditions import duration_boundary
+    if not title or not any(c.isdecimal() for c in title):
+        return
+    boundary = duration_boundary(title, 0)
+    if not _DURATION_ROW.fullmatch(title) and not (boundary and boundary[0].end() == len(title)):
+        return
+    if _primary_row(title, primary, observations, pages):
+        return title
 
 
 def numbered_owner(bound):
@@ -161,9 +200,11 @@ def numbered_owner(bound):
         return decision
 
 
-def title_view(title, bound):
+def title_view(title, bound, *, duration_title=None):
     owner = numbered_owner(bound)
-    return re.sub(r"\d", "x", title) if owner and title == owner.subject else title
+    if (owner and title == owner.subject) or (duration_title and title == duration_title):
+        return re.sub(r"\d", "x", title)
+    return title
 
 
 def decision_view(text, bound, rows):

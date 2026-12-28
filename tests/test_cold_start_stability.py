@@ -181,6 +181,34 @@ def test_negative_cash_companions_keep_the_sign_currency_scale_and_duration(chan
     assert companion_directions(SimpleNamespace(observations=rows), ['b','a']) == expected
 
 
+@pytest.mark.parametrize('fault', [None, 'gap', 'unplotted', 'amount', 'scale', 'row', 'missing', 'duplicate'])
+def test_annual_directions_preserve_each_signed_interval_without_joining_unlike_cells(fault):
+    from adaptive_document_agent.agent.chart_exhibit_evidence import annual_directions
+    template = dict(table_id='chart', row_id=0, metric_original='Cash movement', unit='currency',
+        category_dimensions={}, dimensions={}, entity='issuer', currency='RMB', raw_unit='RMB thousand',
+        unit_family='currency', unit_scale=1000, anomaly_notes=[], validation_status='valid')
+    rows = [SimpleNamespace(**template, id=str(i), period=f'FY{2021+i}', value=-1000*v, raw_value=f'({v})')
+            for i,v in enumerate([20, 25, 15])]
+    chart = SimpleNamespace(observation_ids=['0','1','2'])
+    if fault == 'gap':
+        rows[2].period = 'FY2025'
+    elif fault == 'unplotted':
+        chart.observation_ids.pop()
+    elif fault == 'amount':
+        rows[1].raw_value = '(15)'
+    elif fault == 'scale':
+        rows[2].unit_scale = 1
+    elif fault == 'row':
+        rows[1].row_id = 2
+    elif fault == 'missing':
+        rows.pop()
+    elif fault == 'duplicate':
+        rows[1].period = rows[0].period
+    answer = annual_directions(SimpleNamespace(observations=rows[::-1]), {'0','1','2'}, chart)
+    assert answer == ('' if fault else 'Cash movement became more negative from FY2021 to FY2022. '
+                      'Cash movement became less negative from FY2022 to FY2023.')
+
+
 def test_late_review_requires_distinct_grounded_objections_for_every_reopened_point():
     from adaptive_document_agent.agent.linked_decision_brief import _new_source_objections
     blocks = dict.fromkeys(('p2_b1', 'p3_b2', 'p3_b3'))

@@ -15,7 +15,7 @@ from .prompting import untrusted_document_message
 from .chart_passages import ExhibitPassages, MAX_EXHIBIT_PASSAGES, proof_aliases
 from .exhibit_declarations import DeclaredExhibit, declared_schema
 from .exhibit_plan import Authorship
-from .exhibit_author import ExhibitEvidence, planned_exhibits, preflight_protocol
+from .exhibit_author import ExhibitEvidence, ExhibitRejection, planned_exhibits, preflight_protocol
 from .exhibit_request import (exhibit_schema as _exhibit_schema, native_exhibit_request,
                               restore_exhibit_scopes, writing_message)
 
@@ -492,7 +492,7 @@ def revise_chart_pages(gateway, result, context, selection, linked, issues):
         scoped.update(corrections)
 
 
-def chart_interpretation_selection(gateway, result, context, exhibits):
+def chart_interpretation_selection(gateway, result, context, exhibits, *, replacement=None):
     from .exhibit_facts import compile_exhibit
     from .chart_exhibit_evidence import display_evidence, writing_packet
     from .exhibit_diagnostics import record_rejection
@@ -513,7 +513,7 @@ def chart_interpretation_selection(gateway, result, context, exhibits):
         insight = f['insight']
         rows = _raw_rows(result, set(f['observation_ids']))
         chart = exhibits.get(insight['id'])
-        display = displays[ref] = display_evidence(result, f, context['source_rows'])
+        display = displays[ref] = display_evidence(result, f, context['source_rows'], chart=chart)
         companions = _raw_rows(result, set(display.companion_ids)) if display.companion_ids else []
         # Keep the complete metric and dimensions available, including any
         # contrasting series. The order and assertions still belong to the model.
@@ -533,7 +533,7 @@ def chart_interpretation_selection(gateway, result, context, exhibits):
     packet = dict(profile=context['profile'], findings=catalog, original_passages=source_wire,
                   maximum_pages=capacity, desired_distinct_charts=minimum)
     from .retained_selection_feedback import selection_retry_feedback
-    prior = selection_retry_feedback(result, context)
+    prior = None if replacement is not None else selection_retry_feedback(result, context)
     if prior and prior.get('source_review'):
         aliases = {f['insight']['id']: ref for ref, f in entries.items()}
         previous = prior['rejected_draft']['ordered_insight_ids']
@@ -573,15 +573,28 @@ def chart_interpretation_selection(gateway, result, context, exhibits):
     signature = fingerprint(dict(contract=11, packet=packet, rules=rules, requirements=requirements,
         document=result.document.sha256, charts={iid: c.id for iid, c in exhibits.items()}))
     last_error = ''
-    authored = saved_draft(result, signature)
+    authored = None if replacement is not None else saved_draft(result, signature)
     order = [p.finding for p in authored.pages] if authored else []
     if authored:
         omissions = authored.omissions
         reasons = dict(omissions, **{p.finding:p.judgment for p in authored.pages})
+    if replacement is not None:
+        # The independent omission review and replacement proposal already
+        # selected this single finding. It still needs the ordinary two stages
+        # of authorship, source checks and complete physical bindings.
+        if len(entries) != 1 or capacity != 1:
+            raise ValueError('A replacement requires one selected exhibit.')
+        ref, = entries
+        if not catalog[ref]['selectable'] or not catalog[ref]['chart']:
+            raise ValueError('A replacement needs a selectable, unambiguous original chart.')
+        order, omissions, reasons = [ref], {}, {ref: replacement}
     feedback = []
     reading_pages = {}
+    correction = None
     for attempt in range(4):
         if not order:
+            if replacement is not None:
+                raise ValueError('The reviewed replacement cannot be reranked.')
             chosen = selection_request(gateway, priorities, priority_schema, result, attempt, max_tokens=4000,
                 repair_missing=lambda error: repair_missing_priority_reasons(gateway, priorities, priority_schema, error))
             order = chosen.ordered_insight_ids
@@ -616,11 +629,13 @@ def chart_interpretation_selection(gateway, result, context, exhibits):
             writing = writing_packet(packet, order, reasons, reading_pages, last_error)
             try:
                 authored = planned_exhibits(gateway, order, omissions, catalog, source, evidence,
-                                            writing, requirements, feedback)
+                                            writing, requirements, feedback, correction=correction)
+                correction = None
             except ValueError as exc:
                 last_error = str(exc)
                 if getattr(getattr(gateway, 'settings', None), 'stop_on_first_error', False):
                     raise
+                correction = exc.with_traceback(None) if isinstance(exc, ExhibitRejection) else None
                 continue
         try:
             refs = [p.finding for p in authored.pages]
@@ -728,6 +743,8 @@ def chart_interpretation_selection(gateway, result, context, exhibits):
             approved_chart_ids={iid: exhibits[iid].id for iid in ids if iid in exhibits},
             selection=selection.model_dump(mode='json', exclude_none=True),
             independent_review_stage='presentation_coverage', final_presentation_approval=False)
+        if replacement is not None:
+            return record
         result.validation_warnings.append(ValidationIssue(code=SELECTION_CODE, stage='presentation', severity='info',
             message=json.dumps(record, ensure_ascii=False)))
         return

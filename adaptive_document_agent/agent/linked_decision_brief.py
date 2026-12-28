@@ -11,6 +11,7 @@ from adaptive_document_agent.models.executive_brief import (
 )
 from adaptive_document_agent.services.executive_brief import validate_executive_brief
 from .brief_item_repair import topic_coverage_errors
+from .brief_chart_scope import plotted_periods
 from .brief_review_checkpoint import context_key, save_checks, checkpoint_context_matches
 from .prompting import untrusted_document_message
 from .report_requirements import instruction_messages
@@ -55,7 +56,11 @@ _LINK_RULES = (
     'or a related rate from the primary trajectory. Verify it against the finding’s own original '
     'passages and any corresponding supporting rows. Do not portray it as plotted or compare '
     'different durations. A material qualification can change the decision without needing a separate '
-    'chart. Require the right chart for the primary measure and reject any unsupported assertion, '
+    'chart. Check plotted_periods for EACH link, including the second one. Only link a second '
+    'chart if the finding explains what its actual plotted periods show. For a different interval '
+    'use the original evidence link alone and distinguish its direction and timing explicitly. '
+    'Never apply a nearby note to a different row. Check the note marker and full category name. '
+    'Require the right chart for the primary measure and reject any unsupported assertion, '
     'misleading comparison or omission of material counterevidence. ')
 
 
@@ -189,6 +194,7 @@ def _revise(gateway,result,previous,feedback,packet,cancelled):
                 narrowed[key]=block
     subjects={f'point_{i}':dict(original=previous.points[i].model_dump(),issue=feedback[i],
         prior_review_questions=history.get(i, [])) for i in indices}
+    scoped_exhibits = {k:v for k,v in exhibits.items() if set(v['pdf_pages']) & pages}
     numeric = {i for i in indices if i not in rebase and any(': unsupported numeric claims ' in e for e in feedback[i])}
     fields = {f'point_{i}':(PlottedDecision if i in rebase else
                             NumericDecisionRevision if i in numeric else ProposedPoint, ...) for i in indices}
@@ -251,7 +257,10 @@ def _revise(gateway,result,previous,feedback,packet,cancelled):
         'comparison to the supporting disclosure. If linked sources give different conditions for a material outcome, make '
         'the uncertainty visible and cite both original passages. Do not assume the conditions coincide. '
         'A quote or a link on a different finding cannot replace that link. You can replace '
-        'either link. With room for only two exhibits, narrow the finding to those measures, keeping any '
+        'either link. When a second chart shows a different interval or its interpretation is disputed, '
+        'prefer the single directly supporting chart. Preserve material contrary evidence through '
+        'its own source blocks. A finding cannot edit an exhibit or borrow its unsupported rationale. '
+        'With room for only two exhibits, narrow the finding to those measures, keeping any '
         'essential counterevidence. Coordinate it with the other findings without repeating their claims. '
         'Return the requested point keys at the root. Select only necessary original blocks, '
         f'at most {LINKED_EVIDENCE_LIMIT} per point. Include both halves of a cross-page disclosure. '
@@ -263,7 +272,7 @@ def _revise(gateway,result,previous,feedback,packet,cancelled):
             **(dict(plotted_bases=bases) if rebase else {}),
             other_findings=[p.model_dump() for i,p in enumerate(previous.points) if i not in indices],
             exhibit_directory={k:dict(title=v['title'], pages=v['pdf_pages']) for k,v in exhibits.items()},
-            exhibits={k:v for k,v in exhibits.items() if set(v['pdf_pages'])&pages}
+            exhibits=scoped_exhibits, plotted_periods=plotted_periods(scoped_exhibits)
         ),ensure_ascii=False,separators=(',',':')))]
     if detailed:
         messages[0]['content'] += (
@@ -457,6 +466,7 @@ def linked_decision_brief(gateway,result,payload,excerpts,topics,exhibits,*,canc
     seeded=_bind_seed(seed,blocks,excerpts,result) if seed else None
     context={**payload,'chart_brief_contract':2,'linked_exhibits':exhibits}
     packet=dict(reader_request=payload['user_focus'],exhibits=exhibits,original_blocks=blocks,
+                plotted_periods=plotted_periods(exhibits),
                 exhibit_source_ids={k:[ref for ref,b in blocks.items() if b['page'] in e['pdf_pages']]
                                     for k,e in exhibits.items()},
                 maximum_points=payload['output_limits']['maximum_findings'])

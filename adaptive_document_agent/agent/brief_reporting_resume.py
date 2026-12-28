@@ -32,6 +32,12 @@ def _final_source_retry(previous):
         return False
     from .retained_analysis_review import RetainedAnalysisReview, REVIEW_CODE
     latest = next((w for w in reversed(previous.validation_warnings) if w.code == REVIEW_CODE), None)
+    if latest is None and previous.failure_details.get('error_type') == 'LLMStructuredOutputError':
+        # A capped review never produced a verdict. Recover only an eligible
+        # draft and run the entire review again after the normal input checks.
+        last = previous.llm_usage[-1] if previous.llm_usage else {}
+        return (last.get('stage') == 'presentation' and last.get('operation') == 'RetainedAnalysisReview'
+                and last.get('status') == 'truncated' and last.get('finish_reason') == 'length')
     try:
         record = json.loads(latest.message)
         review = RetainedAnalysisReview.model_validate(record['review'])
@@ -227,6 +233,39 @@ def _unchanged_brief_draft(previous):
         return False
 
 
+def _unlinked_chart_replacement(previous, current, brief, record, replacement):
+    """Recognize one new native chart outside an otherwise unchanged published brief.
+
+    The new page still needs an independent publication review. Its old chart
+    remains in the catalog for provenance, so comparing lengths alone would
+    discard the review of every unrelated briefing item.
+    """
+    from .chart_interpretation import native_exhibits
+
+    if (not replacement or record.get('fact_protocol') != 2
+            or len(current.charts) != len(previous.charts) + 1
+            or current.charts[:-1] != previous.charts):
+        return False
+    incoming, outgoing = replacement['include_id'], replacement['omit_id']
+    added = current.charts[-1]
+    if (added.id in {c.id for c in previous.charts}
+            or record['approved_chart_ids'].get(incoming) != added.id):
+        return False
+    before, after = previous.presentation_plan.slides, current.presentation_plan.slides
+    if len(before) != len(after):
+        return False
+    changed = [(a, b) for a, b in zip(before, after, strict=True) if a != b]
+    if len(changed) != 1:
+        return False
+    old, new = changed[0]
+    if (old.id != new.id or old.slide_type != 'analysis' or new.slide_type != 'analysis'
+            or old.insight_ids != [outgoing] or new.insight_ids != [incoming]
+            or new.chart_ids != [added.id] or any(new.id in i.analysis_slide_ids for i in brief.items)
+            or any(added.id in s.chart_ids for s in after if s is not new)):
+        return False
+    return native_exhibits(current, selection_context(current)).get(incoming) == added
+
+
 def checked_published_brief(previous, current):
     """Reuse identical source-complete published copy, never a failed draft verdict."""
     from adaptive_document_agent.services.pipeline_completion import source_review_complete
@@ -247,8 +286,6 @@ def checked_published_brief(previous, current):
                    ('document', 'observations', 'analysis_plan', 'analysis_results', 'insights', 'report_plan'))):
         return None
     try:
-        if not same_chart_inputs(previous, current):
-            return None
         record = selected_record(current)
         old_order = selected_record(previous)['selection']['ordered_insight_ids']
         new_order = record['selection']['ordered_insight_ids'] if record else []
@@ -257,11 +294,14 @@ def checked_published_brief(previous, current):
         from .linked_decision_brief import linked_exhibits_match
         if not linked_exhibits_match(brief,previous.presentation_plan,current.presentation_plan):
             return None
-        if replacement and replacement['omit_id'] in old_order and replacement['include_id'] not in old_order:
-            same_audience |= new_order == [replacement['include_id'] if iid == replacement['omit_id'] else iid
-                                           for iid in old_order]
+        replaced = (replacement and replacement['omit_id'] in old_order and replacement['include_id'] not in old_order
+                    and new_order == [replacement['include_id'] if iid == replacement['omit_id'] else iid
+                                      for iid in old_order])
+        if not same_chart_inputs(previous, current) and not (replaced and
+                _unlinked_chart_replacement(previous, current, brief, record, replacement)):
+            return None
         if (not record or not selection_input_matches(record, selection_context(current), current)
-                or not same_audience
+                or not (same_audience or replaced)
                 or _fingerprint(previous, brief) != _fingerprint(current, brief)
                 or validate_executive_brief(brief, current)):
             return None

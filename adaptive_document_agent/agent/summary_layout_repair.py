@@ -123,12 +123,16 @@ def paginate_draft(
                 # A replacement has different paragraph geometry from the menu
                 # shown before it was written. Offer only newly measured breaks,
                 # once. Never override a refusal or allow another content edit.
-                prior = attempts[-2].get('lossless_layout_choice', {})
+                before = attempts[-2]
+                prior = before.get('lossless_layout_choice', {})
+                rewritten = prior.get('mode') == 'replacement' or (not prior and any(
+                    key in before for key in ('layout_patch', 'single_group_compression', 'group_compressions')))
                 if (selected and over_budget and attempt == repair_limit
-                        and prior.get('mode') == 'replacement'
-                        and record['draft'] != attempts[-2]['draft']):
+                        and rewritten and record['draft'] != before['draft']):
                     from .summary_layout_choices import layout_choices, choose_layout
                     boundaries = layout_choices(draft, catalog, review, expand)
+                    if not boundaries:
+                        boundaries = layout_choices(draft, catalog, review, expand, fit_body=True)
                     if boundaries:
                         revised = choose_layout(gateway, draft, catalog, review, record, boundaries,
                             schema, cancelled=cancelled, choice_only=True,

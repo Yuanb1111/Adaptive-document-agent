@@ -109,3 +109,23 @@ a private, shared, SQLite-compatible directory. Streamlit Community Cloud
 [can discard local files](https://docs.streamlit.io/develop/concepts/connections/connecting-to-data).
 An upload after storage replacement has a new ledger. Independent replicas
 without shared storage cannot enforce a lifetime total for the same bytes.
+
+### Verify the sponsored route locally
+
+The live driver uses one model by default. Pass `--sponsored` to use the
+upload policy with Luna as the base model, Terra and Sol for their assigned
+operations, and the same presentation limits. This sends document content
+to OpenAI and incurs API charges. Use the existing private ledger directory
+for this PDF and a new output directory for each run. Keep the key in the
+local environment or private environment file.
+
+```shell
+python -m scripts.run_live_checkpoint --fresh --sponsored --provider openai --model gpt-6-luna --no-openai-fast-mode --skip-probe --pdf input.pdf --env .env --output output/sponsored-run --export-pptx
+```
+
+Check `run_summary.json` for completion, PowerPoint QA and
+`resolved_model_calls`. The base model field alone cannot establish which
+models participated. Check the stage, operation, returned model and status
+of each call in `llm_usage.json`. A run that stops before report planning
+may have no Sol receipt. The cumulative `document_budget.json` includes
+earlier requests and outstanding reservations in the same ledger.

@@ -8,7 +8,7 @@ from adaptive_document_agent.services.claim_facts import BoundNarrative
 from adaptive_document_agent.services.presentation_evidence import (
     ambiguous_source_table_ids, observation_uses_ambiguous_table)
 from .audit_source_layout import audit_source_page
-from .exhibit_subject import check_numbered_page, numbered_owner, title_view, verified_message_view
+from .exhibit_subject import check_numbered_page, duration_row_title, numbered_owner, title_view, verified_message_view
 from .reported_source_context import QualifiedSourceCopy,qualified_source_statement
 
 
@@ -417,6 +417,7 @@ class BoundAuthoredContext(NamedTuple):
     reported_paragraphs: list[str]
     message_proofs: list[str]
     judgment: str | BoundNarrative | None = None
+    duration_title: str | None = None
 
 
 class CaptionMismatch(NamedTuple):
@@ -546,6 +547,7 @@ def bound_authored_slides(result, slides, *, caption_mismatches=None):
                 bound[decision.insight_id].append((title, published, published_ids, prior_parts))
         proofs[decision.insight_id] = [q.text for q in decision.page.context_evidence]
     output = {}
+    by_id = {o.id: o for o in result.observations}
     for slide in slides:
         if slide.slide_type!='analysis' or len(slide.insight_ids)!=1:
             continue
@@ -553,7 +555,8 @@ def bound_authored_slides(result, slides, *, caption_mismatches=None):
         for title,message,ids,parts in bound.get(iid,[]):
             if ((slide.title,slide.message,set(slide.observation_ids))==(title,message,ids)
                     and (not parts or slide.bullets[:1+len(parts)]==[message,*parts])):
-                output[slide.id]=BoundAuthoredContext(message,parts,proofs[iid],judgments.get(iid))
+                duration = duration_row_title(title, linked[iid][1], by_id, result.document.pages)
+                output[slide.id]=BoundAuthoredContext(message,parts,proofs[iid],judgments.get(iid),duration)
                 break
         if (caption_mismatches is not None and slide.id not in output
                 and record.get('chart_interpretation')):
@@ -812,7 +815,8 @@ def page_bindings(page, insight, primary, context, result, *, _copy_errors=None,
             f'Scope binding feedback for the rejected declarations: {rejected}', rejected)
     for field, text in [('title', title), ('message', copy)]:
         diagnostics = []
-        checked = title_view(text, bound)
+        checked = title_view(text, bound, duration_title=duration_row_title(
+            text, primary, by_id, result.document.pages)) if field == 'title' else text
         if field == 'message':
             bound = page._bound_narrative
             if bound and any(not any(q.page == ref.page and ref.text in q.text for q in page.all_context_evidence)

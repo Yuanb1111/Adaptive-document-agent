@@ -915,6 +915,8 @@ class DocumentOrchestrator:
                 else:
                     from adaptive_document_agent.services.topic_review_status import require_topic_review
                     require_topic_review(final_result)
+                    from .table_balance_dates import bind_table_dates
+                    bind_table_dates(final_result)
                 final_stage = 'report_audit_scope'
                 from .report_audit_scope import refresh_report_audit_scope, require_report_audit_scope
                 with record_timing(final_result.stage_details_ms, 'report_audit_scope'):

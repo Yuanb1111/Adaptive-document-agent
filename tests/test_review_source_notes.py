@@ -39,6 +39,64 @@ def test_review_can_quote_an_issuer_list_lead_only_at_an_actual_list_boundary():
             render_source_note(note, result, {2})
 
 
+def test_complete_footnote_sentence_under_its_heading_only():
+    result, _ = note_data()
+    page, = result.document.pages
+    note = ReviewSourceNote(page=2, sentence='Unit counts exclude accessories.')
+    page.text = 'Notes:\n\n(1)   Unit counts exclude\naccessories. See the definitions.'
+    assert render_source_note(note, result, {2}) == (f'The source states, “{note.sentence}”', set())
+    for invalid in (page.text.replace('Notes:', 'If appropriate:'), page.text.replace('(1)', '(1) Only if'),
+                    page.text + '\n\n' + page.text, page.text.replace('accessories.', 'accessories in one year.')):
+        page.text = invalid
+        with pytest.raises(ValueError):
+            render_source_note(note, result, {2})
+
+
+@pytest.mark.parametrize('change', [None, 'span', 'denominator', 'measure', 'period', 'value', 'header'])
+def test_annotated_share_period_must_agree_with_printed_amount_and_total(change):
+    result, note = note_data()
+    page, = result.document.pages
+    table, = page.tables
+    obs, = result.observations
+    label = note.cells[0].row_label
+    obs.metric_original = label + ' %'
+    obs.dimensions, obs.category_dimensions = {}, {}
+    obs.column_id, obs.period, obs.value = 2, 'FY2024', 12
+    obs.unit, obs.unit_family, obs.raw_unit, obs.currency, obs.unit_scale = 'percent', 'percentage', '%', None, 1
+    obs.evidence[0].row_label, obs.evidence[0].column_label = label, 'FY2024 %'
+    note.cells[0].period = 'FY2024 (% of total sales)'
+    table.headers = ['label', 'Sales', 'FY2024 %']
+    table.source_layout_status = 'checked'
+    table.column_periods = [None, 'FY2024', 'FY2024']
+    table.column_types = ['label', 'amount', 'percentage']
+    table.column_scales, table.column_currencies = [None, 1, 1], [None, 'USD', None]
+    table.raw_header_lines = ['FY2024', 'Sales %']
+    table.raw_header_cells = [['', 'FY2024', ''], ['', 'Sales', '%']]
+    table.raw_header_spans = [(0, 1, 2)]
+    table.raw_cells = [[label, '24', '12'], ['Total', '200', '100']]
+    table.rows = [NS(cells=c, page=2, alignment_status='resolved') for c in table.raw_cells]
+    if change == 'span':
+        table.raw_header_spans = [(0, 1, 1)]
+    if change == 'denominator':
+        table.raw_cells[-1][1] = '100'
+    if change == 'measure':
+        note.cells[0].period = 'FY2024 (% of total expenses)'
+    if change == 'period':
+        note.cells[0].period = 'FY2025 (% of total sales)'
+    if change == 'value':
+        table.raw_cells[0][1] = '42'
+    if change == 'header':
+        table.raw_header_cells[1][1] = 'Expenses'
+    table.raw_body_lines = [' '.join(r) for r in table.raw_cells]
+    page.text = '\n'.join([note.sentence, *table.raw_header_lines, *table.raw_body_lines])
+    if change:
+        with pytest.raises(ValueError):
+            render_source_note(note, result, {2})
+    else:
+        text, ids = render_source_note(note, result, {2})
+        assert 'Over one year (FY2024): 12%.' in text and ids == {'a'}
+
+
 def test_cited_table_note_preserves_measurement_and_original_period():
     result, note = note_data()
     text, ids = render_source_note(note,result,{2})

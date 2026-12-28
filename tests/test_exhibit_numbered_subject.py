@@ -218,12 +218,13 @@ def test_selection_and_rebinding_rebuild_original_row_and_refuse_stale_page(monk
         page_bindings(page, c.insight, c.primary, c.context, c.result)
 
 
-def test_compiled_theme_and_slide_require_the_exact_title_and_reject_a_borrowed_number():
+@pytest.mark.parametrize("duration", [False, True])
+def test_compiled_theme_and_slide_require_the_exact_title_and_reject_a_borrowed_number(duration):
     from adaptive_document_agent.validation.presentation_plan_validator import PresentationPlanValidator
     from tests.test_retained_source_citations import fixture
 
     result, _, _ = fixture()
-    name = "Regional band-14 grants"
+    name = "8 to 14 weeks" if duration else "Regional band-14 grants"
     c = case(name)
     page, = result.document.pages
     rows = result.observations
@@ -233,7 +234,8 @@ def test_compiled_theme_and_slide_require_the_exact_title_and_reject_a_borrowed_
                            column_periods=[None, *headers[1:]], column_scales=[None, 1000, 1000, 1000],
                            column_currencies=[None, "CNY", "CNY", "CNY"], raw_cells=[cells.copy()],
                            rows=[TableRow(page=page.page_number, cells=cells)])
-    page.text = ("RMB in thousands\n\n" + name.replace(" grants", "\n\n  grants")
+    page.text = ("RMB in thousands\n\n" + ("Grants cover the program.\n\n" if duration else "")
+                 + name.replace(" grants", "\n\n  grants")
                  + "    " + "    ".join(cells[1:]) + "\n\n" + LIMIT)
     page.tables, page.raw_tables = [table], [table.model_copy(deep=True)]
     for col, row in enumerate(rows, 1):
@@ -247,6 +249,9 @@ def test_compiled_theme_and_slide_require_the_exact_title_and_reject_a_borrowed_
     context = retained_analysis.selection_context(result, source_authoring=True)
     _, first, last, limit = ExhibitPassages(context["source_pages"])
     c.plan["judgment"]["passages"] = [first, last]
+    if duration:
+        c.plan["judgment"]["subject"] = "Grants"
+        c.wording["judgment"]["wording"].update(body="Can Grants maintain coverage?", mention="Grants")
     c.plan["qualification"]["passages"] = [limit]
     c.wording["qualification"]["modifiers"][0]["passage"] = limit
     gateway = strict_gateway(dict(ordered_insight_ids=["f1"], reasons={"f1": "Check access."}),
@@ -255,7 +260,8 @@ def test_compiled_theme_and_slide_require_the_exact_title_and_reject_a_borrowed_
     plan = retained_analysis.compile_retained_analysis(result)
     slide, = [s for s in plan.slides if s.slide_type == "analysis"]
     assert slide.title == slide.analytical_question == plan.themes[0].title == plan.themes[0].question == name
-    assert "band-14" in slide.message and LIMIT in slide.message and not slide.calculation_ids
+    assert ("Grants" if duration else "band-14") in slide.message
+    assert LIMIT in slide.message and not slide.calculation_ids
     assert PresentationPlanValidator().validate(plan, result) == plan
     for target, field, edit in [(slide, "analytical_question", name + " 14"),
                                 (plan.themes[0], "title", "Other band-14 grants"),

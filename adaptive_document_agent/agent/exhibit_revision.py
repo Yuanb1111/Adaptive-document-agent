@@ -2,7 +2,7 @@
 from .chart_driver_periods import driver_periods
 from .chart_exhibit_evidence import display_evidence
 from .chart_passages import ExhibitPassages
-from .exhibit_author import ExhibitEvidence, planned_exhibits
+from .exhibit_author import ExhibitEvidence, ExhibitRejection, planned_exhibits
 from .exhibit_declarations import restored_decisions
 from .exhibit_facts import compile_exhibit
 from .exhibit_plan import Authorship
@@ -46,7 +46,9 @@ def revise_planned(gateway, result, context, selection, record, linked, issues, 
     for ref, iid in refs.items():
         primary = linked[iid][1]
         entries[ref] = dict(insight=dict(id=iid), observation_ids=list(primary))
-        display = rendered[ref] = display_evidence(result, entries[ref], context["source_rows"])
+        chart_id = record.get("approved_chart_ids", {}).get(iid)
+        chart = next((c for c in getattr(result, "charts", ()) if c.id == chart_id), None)
+        display = rendered[ref] = display_evidence(result, entries[ref], context["source_rows"], chart=chart)
         if set(display.companion_ids) != set(decisions[iid].page.companion_ids):
             raise ValueError("Revised facts cannot change the displayed comparison")
         rows = _raw_rows(result, primary)
@@ -67,8 +69,16 @@ def revise_planned(gateway, result, context, selection, record, linked, issues, 
         from .exhibit_decision_repair import repair_decision_copy
         authored = repair_decision_copy(gateway, refs, prior, source, requirements, issues, wording_errors)
     else:
-        authored = planned_exhibits(gateway, list(refs), {}, catalog, source, evidence, packet, requirements, (),
-                                    retained=prior if drivers_only else None)
+        correction = None
+        for attempt in range(3):
+            try:
+                authored = planned_exhibits(gateway, list(refs), {}, catalog, source, evidence, packet, requirements, (),
+                                            retained=prior if drivers_only else None, correction=correction)
+                break
+            except ExhibitRejection as exc:
+                if drivers_only or attempt == 2:
+                    raise
+                correction = exc.with_traceback(None)
     revised = {}
     for page in authored.pages:
         ref = page.finding

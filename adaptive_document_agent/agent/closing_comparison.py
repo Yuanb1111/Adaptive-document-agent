@@ -148,19 +148,24 @@ def same_chart_inputs(previous, current):
                 continue
             return False
         if (before.bound_closing_dates or before.closing_change_id or not after.bound_closing_dates
-                or not after.closing_change_id or before != after.model_copy(
+                or before != after.model_copy(
                     update={'bound_closing_dates': {}, 'closing_change_id': ''})):
             return False
         rows = _series(after, current.observations)
-        if closing_dates(rows, current.document.pages) != after.bound_closing_dates:
+        if _display_dates(after, rows, current.document.pages) != after.bound_closing_dates:
             return False
         if bound is None:
             bound = bound_authored_context(current, current.presentation_plan)
         owners = [s for s in current.presentation_plan.slides if after.id in s.chart_ids]
         if (len(owners) != 1 or owners[0].id not in bound
-                or after.closing_change_id not in owners[0].calculation_ids):
+                or after.closing_change_id and after.closing_change_id not in owners[0].calculation_ids):
             return False
     return True
+
+
+def _display_dates(chart, rows, pages):
+    from .table_balance_dates import table_dates
+    return closing_dates(rows, pages) if chart.closing_change_id else table_dates(rows, pages)
 
 
 def normalize_closing_interval(text, members, result):
@@ -171,7 +176,7 @@ def normalize_closing_interval(text, members, result):
         rows = _series(chart, members)
         if len(rows) != len(chart.observation_ids):
             continue
-        dates = closing_dates(rows, result.document.pages)
+        dates = _display_dates(chart, rows, result.document.pages)
         if dates != chart.bound_closing_dates:
             continue
         ordered = sorted(rows, key=lambda o: dates[o.id])
@@ -216,6 +221,11 @@ def project_comparison(result, rows, message, parts, drivers, notes):
     if not charts:
         return message, parts
     chart, = charts
+    if not chart.closing_change_id:
+        from .table_balance_dates import dated_rate
+        return dated_rate(message, chart, rows, result), parts
+    if not notes:
+        return message, parts
     dates = closing_dates(rows, result.document.pages)
     if dates != chart.bound_closing_dates:
         raise ValueError('Closing comparison lost its original header or cells')

@@ -166,6 +166,52 @@ def test_comparison_can_redistribute_prose_but_cannot_change_table_or_evidence(f
     assert len(requests) == 2
 
 
+@pytest.mark.parametrize("native", [True, False])
+def test_comparison_lengths_are_separate_and_do_not_suppress_a_valid_alternative(native):
+    from adaptive_document_agent.agent.brief_decision_compression import fit_decisions
+    from adaptive_document_agent.services.llm.structured import StrictStructuredOutput
+    from tests.test_compact_summary_v111 import fixture
+
+    result, _, _ = fixture(1)
+    page = result.document.pages[0]
+    page.text = "East used 40 hours. West used 60 hours. Both include handling time."
+    blocks = {"source": dict(page=page.page_number, text=page.text)}
+    original = ProposedPoint(**dict(POINT, judgment="Handling time varies. " * 30,
+        source_detail="Both include handling time.", comparison_table=dict(
+            headers=["Route", "Time"], rows=[["East", "40 hours"], ["West", "60 hours"]])))
+    calls = []
+
+    class Editor:
+        def supports_strict_schema(self, stage):
+            assert stage == "report"
+            return native
+
+        def generate_structured(self, messages, schema, **options):
+            calls.append(schema.__name__)
+            if len(calls) == 1:
+                return schema(point_0=[original.judgment])
+            assert issubclass(schema, StrictStructuredOutput) is native
+            assert options["allow_repair"] is False
+            valid = dict(judgment="East used 40 hours.", source_detail=original.source_detail)
+            oversized = dict(valid, source_detail="Both include handling time. " * 24)
+            if native:
+                props = schema.wire_schema()["$defs"]["BoundedComparisonCopy"]["properties"]
+                assert props["judgment"]["maxLength"] == 475
+                assert props["source_detail"]["maxLength"] == 550
+                assert not options["budget"].inline_schema
+                for bad in (oversized, dict(valid, judgment=original.judgment),
+                            dict(valid, source_detail="Both include")):
+                    with pytest.raises(ValidationError):
+                        schema(point_0=[bad])
+                return schema(point_0=[dict(valid, judgment="East used 999 hours."), valid])
+            return schema(point_0=[oversized, valid])
+
+    fixed = fit_decisions(Editor(), result, {0: original}, {0: ["Retain the time basis."]}, blocks)[0]
+    assert calls == ["CondensedDecisionFinding", "DecisionComparisonCopy"]
+    assert fixed == original.model_copy(update={"judgment": "East used 40 hours."})
+    assert result.validation_warnings[-1].code == "brief_compression_rejected"
+
+
 def test_only_specialized_comparison_work_uses_the_intermediate_reviewer():
     from adaptive_document_agent.services.llm.sponsored import LUNA, SOL, TERRA, route
     assert route("report", "DecisionRevisions") == LUNA

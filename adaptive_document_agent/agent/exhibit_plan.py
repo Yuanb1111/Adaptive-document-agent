@@ -519,7 +519,7 @@ def _contrast(visible, pair):
     group, = groups
     hits = [i for i in visible.positions() if i >= group.end or i + len(visible.mention) <= group.start]
     if len(hits) != 1:
-        raise ValueError("Expected one individual subject outside the joint disclosure")
+        raise ValueError(f"Expected one individual subject outside the joint disclosure, found {len(hits)}")
     pos, = hits
     if not pair.joint_name:
         from adaptive_document_agent.services.component_membership import check_membership_order

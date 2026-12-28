@@ -26,6 +26,25 @@ from adaptive_document_agent.services.llm.usage import attempt_metadata
 from adaptive_document_agent.services.pipeline_completion import is_complete
 
 
+def sponsored_upload(settings: LLMSettings, raw_pdf: bytes) -> LLMSettings:
+    """Use the operator upload policy and its shared document ledger for a real run."""
+    from adaptive_document_agent.services.llm.sponsored import LUNA, bind_upload, sponsored_settings
+
+    if settings.privacy_mode == PrivacyMode.LOCAL_ONLY:
+        raise ValueError('Local Only mode forbids sponsored cloud requests')
+    if (settings.provider != ProviderName.OPENAI or settings.model != LUNA or not settings.api_key
+            or settings.openai_fast_mode or settings.stage_models
+            or provider_endpoint(settings.provider, settings.base_url) != DEFAULT_ENDPOINTS[ProviderName.OPENAI]):
+        raise ValueError('--sponsored requires direct OpenAI with the Standard Luna base model')
+    policy = sponsored_settings(settings.api_key.get_secret_value())
+    return bind_upload(policy.model_copy(update=dict(
+        discovery_workers=settings.discovery_workers,
+        timeout_seconds=settings.timeout_seconds,
+        brief_initial_findings=settings.brief_initial_findings,
+        stop_on_first_error=settings.stop_on_first_error,
+    )), raw_pdf)
+
+
 def export_verified(result, source_pdf, args, *, diagnostic=False):
     """Use the application's real export gates and retain renderings for review."""
     from adaptive_document_agent.services.export import export_pptx_with_report
@@ -168,6 +187,14 @@ def run(args) -> dict:
     if overrides:
         settings = settings.model_copy(update=overrides)
         settings = LLMSettings.model_validate(settings.model_dump())
+    ledger = None
+    analysis_options = {}
+    if getattr(args, 'sponsored', False):
+        from adaptive_document_agent.services.llm.sponsored import ledger_for
+        from adaptive_document_agent.services.presentation_requirements import fixed_presentation_budget
+        settings = sponsored_upload(settings, raw_pdf)
+        ledger = ledger_for(settings)
+        analysis_options['presentation_budget'] = fixed_presentation_budget()
     args.output.mkdir(parents=True, exist_ok=False)
 
     class DiagnosticGateway(LLMGateway):
@@ -243,12 +270,18 @@ def run(args) -> dict:
         limit_seconds=gateway.run_deadline.limit_seconds,
         limit_includes_pptx_qa=bool(args.export_pptx),
         status='running', complete=False)
+    if ledger is not None:
+        summary.update(sponsored=True, committed_before_usd=ledger.report()['committed_usd'])
     summary_lock = Lock()
 
     def save_summary():
         with summary_lock:
             summary['elapsed_seconds'] = round(perf_counter() - started, 3)
             summary['llm_calls'] = len(gateway.usage)
+            if ledger is not None:
+                from collections import Counter
+                summary['resolved_model_calls'] = dict(Counter(
+                    u['resolved_model'] for u in gateway.usage if u.get('resolved_model') and not u.get('cache_hit')))
             summary['provider_cached_input_tokens'] = sum(u.get('cached_input_tokens') or 0 for u in gateway.usage)
             summary['missing_cache_metrics'] = sum(u.get('cached_input_tokens') is None for u in gateway.usage)
             (args.output / 'run_summary.json').write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding='utf-8')
@@ -306,7 +339,7 @@ def run(args) -> dict:
                                      save_checkpoint=save_checkpoint,agenda=agenda)
         else:
             result = DocumentOrchestrator(gateway).analyse_pdf(raw_pdf,
-                resume=None if args.fresh else source, progress=progress)
+                resume=None if args.fresh else source, progress=progress, **analysis_options)
         if strict_cold and (not gateway.usage or any(u.get('cached_input_tokens') != 0 for u in gateway.usage)):
             raise RuntimeError('Unverified or cached input in strict cold start.')
         ready = is_complete(result)
@@ -340,6 +373,10 @@ def run(args) -> dict:
         if reports:
             (args.output / 'failure_qa.json').write_text(json.dumps(reports, ensure_ascii=False, indent=2), encoding='utf-8')
     finally:
+        if ledger is not None:
+            report = ledger.report()
+            summary['committed_after_usd'] = report['committed_usd']
+            (args.output / 'document_budget.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
         save_summary()
     print(json.dumps(summary, ensure_ascii=False, indent=2), flush=True)
     return summary
@@ -380,6 +417,8 @@ if __name__ == '__main__':
                              'Use --no-openai-fast-mode for the project default. Overrides OPENAI_FAST_MODE.')
     parser.add_argument('--brief-findings', type=int, choices=range(3, 8), help='Initial material brief finding capacity (3–7), preserving reserved supplementary capacity')
     parser.add_argument('--skip-probe', action='store_true', help='Reuse an already verified connection; all analysis requests remain real')
+    parser.add_argument('--sponsored', action='store_true',
+                        help='Use the same Luna, Terra and Sol routing, PDF budget and slide limits as operator-funded uploads.')
     parser.add_argument('--render-node', type=Path)
     parser.add_argument('--render-module', type=Path)
     outcome = run(parser.parse_args())

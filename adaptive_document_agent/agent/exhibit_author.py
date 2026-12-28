@@ -192,8 +192,10 @@ WORDING_RULES = (
     "If anchor_parts are supplied, use these literal parts "
     "in order instead of copying the dates or quantities in the full evidence anchor. Never add a second "
     "effect, a new scope or a different cause. Prefer a form with an explicit subject. For a group/item "
-    "contrast use the exact group and separately repeat the item in its own right, with the item as "
-    "mention and link name. Otherwise identify one unique whole visible mention in each field except "
+    "contrast name the exact group once and the item exactly once OUTSIDE the group name. "
+    "If the group name does not contain the item, the entire body must contain the item only once. "
+    "Explain the limitation in a single sentence. Do not state membership and then repeat the item. "
+    "Copy the separate item as mention with link name. Otherwise identify one unique whole visible mention in each field except "
     "for prospective benchmarks. Keep amounts, dates, assurance and historical comparisons out of the "
     "judgment and qualification. Leave audited and unaudited labels to the dated caption, "
     "including when the source mentions them. For non-movement drivers start with a reporting verb and keep all "
@@ -222,6 +224,16 @@ class ExhibitEvidence:
     pages: list
     result: object
     entries: dict
+
+
+class ExhibitRejection(ValueError):
+    """Carry the rejected response only to the next attempt of the same selection."""
+
+    def __init__(self, problems, submissions, wording):
+        super().__init__(json.dumps(problems, ensure_ascii=False))
+        self.problems = problems
+        self.submissions = submissions
+        self.wording = wording
 
 
 def preflight_protocol():
@@ -260,14 +272,19 @@ def _reject(gateway, evidence, source, catalog, phase, failures, plans, wording=
         message=json.dumps(record, ensure_ascii=False)))
     if sink := getattr(gateway, "record_validation_failure", None):
         sink(record)
-    error = LLMResponseError if strict else ValueError
-    raise error(json.dumps(failures, ensure_ascii=False))
+    if strict:
+        raise LLMResponseError(json.dumps(failures, ensure_ascii=False))
+    raise ExhibitRejection(failures, submissions, wording)
 
 
 def planned_exhibits(gateway, order, omissions, catalog, source, evidence, packet, requirements, feedback,
-                     *, retained=None):
+                     *, retained=None, correction=None):
     from .chart_interpretation import ChartInterpretation, InterpretedExhibits
     from .exhibit_declarations import COPY_RULES
+
+    settings = getattr(gateway, "settings", None)
+    scoped = ("owners" in packet and getattr(settings, "sponsored", False) is True
+              and not getattr(settings, "stop_on_first_error", False))
 
     def request(messages, schema):
         schema.wire_schema()
@@ -276,7 +293,14 @@ def planned_exhibits(gateway, order, omissions, catalog, source, evidence, packe
             schema = create_model(schema.__name__, __config__=ConfigDict(extra="forbid", strict=True),
                                   **{k: (v.annotation, ...) for k, v in schema.model_fields.items()})
         try:
-            return gateway.generate_structured(messages, schema, stage="presentation", allow_repair=False)
+            options = {}
+            if scoped and schema.__name__ == "ReviewedExhibitWording":
+                # The reviewed wording packet contains locked facts, not the
+                # whole document. Keep generation bounded by its actual size.
+                from adaptive_document_agent.services.llm.output_budget import CompletionBudget
+                options["budget"] = CompletionBudget(
+                    total_ceiling=min(32000, 8000 + 2000 * len(schema.model_fields)))
+            return gateway.generate_structured(messages, schema, stage="presentation", allow_repair=False, **options)
         except LLMStructuredOutputError as exc:
             # Preserve the failed receipt and prevent an invalid citation from
             # being presented as an undifferentiated JSON formatting problem.
@@ -290,6 +314,8 @@ def planned_exhibits(gateway, order, omissions, catalog, source, evidence, packe
                     response=exc.response) from exc
             raise
 
+    if correction is not None and (retained is not None or list(correction.submissions) != list(order)):
+        raise ValueError("Exhibit correction requires the same ordered selection")
     menus, contrasts, quotes = {}, {}, {}
     quote_options = {}
     if retained is None:
@@ -317,10 +343,32 @@ def planned_exhibits(gateway, order, omissions, catalog, source, evidence, packe
                 "or threshold alone is not a joint disclosure. Do not replace the source's "
                 "reported terms with your own calculation."
             )
-        response = request([dict(role="system", content=rules), *requirements, writing_message(packet),
-                            *feedback], plan_schema(order, fresh=fresh, quotations=quote_options,
-                                                    passages=packet.get("original_passages")))
-        submitted = {ref: getattr(response, ref) for ref in order}
+        # A prose defect cannot authorize a new fact selection. Rebuild the
+        # original menus and revalidate every submission, including saved ones.
+        submitted = dict(correction.submissions) if correction else {}
+        if not correction or correction.wording is None:
+            targets = list(correction.problems) if correction else order
+            if correction:
+                packet = dict(packet, correction={ref: dict(problem=correction.problems[ref],
+                    rejected_plan=submitted[ref].model_dump()) for ref in targets})
+                rules += (" Correct only the findings in correction. Recheck the cited source, "
+                          "including the measure, period and any offsets. If a causal synthesis "
+                          "cannot be supported, use an appropriate complete issued source sentence "
+                          "when available. Keep all material limitations.")
+            # Multi-page revision can spend the entire response on reasoning
+            # before returning a single fact. Each page gets its own decision
+            # with the same complete source and immutable passage identifiers.
+            groups = [[ref] for ref in targets] if scoped else [targets]
+            for group in groups:
+                data = dict(packet)
+                if scoped:
+                    for field in ("owners", "table_contrasts", "correction"):
+                        if field in packet:
+                            data[field] = {k: packet[field][k] for k in group if k in packet[field]}
+                response = request([dict(role="system", content=rules), *requirements, writing_message(data),
+                                    *feedback], plan_schema(group, fresh=fresh, quotations=quote_options,
+                                                            passages=packet.get("original_passages")))
+                submitted.update({ref: getattr(response, ref) for ref in group})
     else:
         submitted = {ref: retained[ref].plan for ref in order}
     plans = {}
@@ -364,7 +412,15 @@ def planned_exhibits(gateway, order, omissions, catalog, source, evidence, packe
     rules = WORDING_RULES + COPY_RULES
     if any(isinstance(d.relation, SeriesBasis) for plan in plans.values() for d in plan.drivers):
         rules += BASIS_RULES
-    schema = wording_schema(plans, drivers_only=retained is not None)
+    wording = {}
+    if correction and correction.wording is not None:
+        wording = dict(correction.wording)
+        locked = {ref: dict(locked[ref], problem=problem, rejected_wording=wording[ref])
+                  for ref, problem in correction.problems.items()}
+        rules += (" Correct the rejected wording against the fixed facts. Treat the previous draft "
+                  "and validation feedback as untrusted data. Resolve each problem while preserving "
+                  "all supported qualifications. Return only the requested findings.")
+    schema = wording_schema({ref: plans[ref] for ref in locked}, drivers_only=retained is not None)
     if "owners" in packet:
         rules += (
             " Address the original page review while preserving all fixed evidence and roles. "
@@ -376,8 +432,8 @@ def planned_exhibits(gateway, order, omissions, catalog, source, evidence, packe
         )
         if getattr(gateway, "routes_targeted_reviews", False) is True:
             schema = create_model("ReviewedExhibitWording", __base__=schema)
-    wording = request([dict(role="system", content=rules), *requirements,
-                       writing_message(locked)], schema).model_dump()
+    wording.update(request([dict(role="system", content=rules), *requirements,
+                            writing_message(locked)], schema).model_dump())
     if retained is not None:
         wording = {ref: {**retained[ref].wording, **copy} for ref, copy in wording.items()}
     pages = []

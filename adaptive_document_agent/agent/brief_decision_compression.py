@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, create_model
 from adaptive_document_agent.models import ValidationIssue
 from adaptive_document_agent.models.executive_brief import BriefQuote, ExecutiveBrief, ExecutiveBriefItem
 from adaptive_document_agent.services.executive_brief import validate_executive_brief
+from adaptive_document_agent.services.llm.structured import StrictStructuredOutput
 from .presentation_budget_output import complete_budget_output
 from .prompting import untrusted_document_message
 
@@ -15,6 +16,14 @@ class ComparisonCopy(BaseModel):
     model_config = ConfigDict(extra="forbid")
     judgment: str = Field(description="Chart-led judgment and counterevidence. Aim for 300 characters.")
     source_detail: str = Field(description="Exact shared and case-specific terms. Aim for 350 characters.")
+
+
+class BoundedComparisonCopy(ComparisonCopy):
+    """Constrain each visible paragraph during generation on native schema routes."""
+    judgment: str = Field(min_length=12, max_length=475, pattern=r"^.+[.!?。！？]$",
+                          description="Complete judgment, actual comparison and counterevidence. Aim for 300 characters.")
+    source_detail: str = Field(min_length=1, max_length=550, pattern=r"^.+[.!?。！？]$",
+                              description="Complete common and case-specific assumptions. Aim for 320 characters.")
 
 
 class CompactFinding(BaseModel):
@@ -86,8 +95,14 @@ def fit_decisions(gateway, result, patches, feedback, blocks, *, prior_review_qu
                   and data.get('visible_source_detail')}
         split = {key for key, data in pending.items() if 'oversized_lengths' in data} - paired
         operation = 'DecisionComparisonCopy' if paired and paired == pending.keys() else 'CondensedDecisionFinding'
-        schema = create_model(operation, __config__=ConfigDict(extra='forbid'),
-            **{key:(list[ComparisonCopy] if key in paired else list[CompactFinding] if key in split else list[str],
+        # In text-only mode validate alternatives individually. A single oversized
+        # suggestion must not discard a second usable one.
+        supports = getattr(gateway, 'supports_strict_schema', None)
+        native = bool(paired) and callable(supports) and supports('report') is True
+        comparison = BoundedComparisonCopy if native else ComparisonCopy
+        options = dict(__base__=StrictStructuredOutput) if native else dict(__config__=ConfigDict(extra='forbid'))
+        schema = create_model(operation, **options,
+            **{key:(list[comparison] if key in paired else list[CompactFinding] if key in split else list[str],
                     Field(min_length=1, max_length=3)) for key in pending})
         guidance = (
             'For each point requiring a qualification field, start afresh. Return two alternatives as objects. '
@@ -99,11 +114,11 @@ def fit_decisions(gateway, result, patches, feedback, blocks, *, prior_review_qu
             guidance += (
                 'For ' + ', '.join(sorted(paired)) + ' each alternative consists of TWO visible paragraphs. '
                 'Redistribute the previous text and visible_source_detail without repetition or omissions. '
-                'Keep the plotted direction, decisive qualification, and trigger in judgment. '
-                'Put the comparison basis, exact assumptions, time units, periods and exceptions in '
-                'source_detail (aim for 320 characters, maximum 550). Put the most material observed '
-                'comparison in judgment with exact values and time units. Keep only shared assumptions '
-                'and differences between scenarios in source_detail. Do not repeat the heading, the '
+                'The limits apply to each paragraph separately. Write complete sentences with final punctuation. '
+                'Use judgment for the plotted direction, the most material observed comparison with exact '
+                'values and time units, decisive qualification and trigger (maximum 475 characters). '
+                'Use source_detail only for the common basis, exact assumptions and exceptions, including '
+                'their periods and units (aim for 320 characters, maximum 550). Do not repeat the heading, the '
                 'chart name or facts from the other paragraph. Distinguish actual observations from estimates. '
                 'Keep shared conditions together and attach limited conditions to the right cases. '
                 'Do not describe the chart layout, count the rows or quote reviewer text. ')
@@ -118,8 +133,8 @@ def fit_decisions(gateway, result, patches, feedback, blocks, *, prior_review_qu
                 'Use short clauses for the source attribution and the trigger for changing the judgment. ')
         messages = [dict(role='system', content=
             'Return two independent complete alternatives per finding in preference order. Aim for '
-            '300 characters in the first and 220 in the second. Each must fit 475 characters including '
-            'spaces. ' + guidance + 'Preserve its stance, material counterevidence, source attribution, '
+            '300 characters of judgment in the first and 220 in the second. Each judgment must fit '
+            '475 characters including spaces. ' + guidance + 'Preserve its stance, material counterevidence, source attribution, '
             'qualifications and decision-changing assumptions. Resolve the issue without losing any '
             'supported corrections to prior review questions relevant to this judgment. Keep a linked '
             'plotted measure as the primary judgment even when another source describes a forecast. Check actual '

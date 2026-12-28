@@ -9,6 +9,55 @@ from adaptive_document_agent.services.llm import LLMSettings,ProviderName,MockLL
 from scripts import run_live_checkpoint as live
 
 
+@pytest.mark.parametrize("override", [
+    dict(privacy_mode="local_only"), dict(provider="openai_compatible"),
+    dict(base_url="https://example.invalid/v1"), dict(openai_fast_mode=True),
+    dict(model="other"), dict(stage_models={"report": "other"}), dict(api_key=None),
+])
+def test_sponsored_live_run_rejects_conflicting_settings(override):
+    config = dict(provider="openai", model="gpt-6-luna", api_key="test-only")
+    with pytest.raises(ValueError):
+        live.sponsored_upload(LLMSettings(**{**config, **override}), b"pdf")
+
+
+def test_sponsored_entry_binds_pdf_and_uses_upload_model_and_slide_policies(tmp_path, monkeypatch):
+    from adaptive_document_agent.agent.orchestrator import DocumentOrchestrator
+    from adaptive_document_agent.services.llm.sponsored import LUNA, TERRA, SOL, ledger_for
+    from adaptive_document_agent.services.presentation_requirements import fixed_presentation_budget
+    pdf = tmp_path / "input.pdf"
+    pdf.write_bytes(b"%PDF test document")
+    args = SimpleNamespace(fresh=True, checkpoint=None, pdf=pdf, sponsored=True,
+        provider="openai", model=LUNA, env=tmp_path / "unused", output=tmp_path / "result",
+        analysis_timeout_seconds=2700, skip_probe=True, export_pptx=False, workers=1)
+    monkeypatch.setenv("IPO_INSIGHT_BUDGET_DIR", str(tmp_path / "ledger"))
+    monkeypatch.setattr(live, "settings_for", lambda *a: LLMSettings(
+        provider="openai", model=LUNA, api_key="test-only"))
+    monkeypatch.setattr(live, "create_llm_client", lambda settings: MockLLMClient())
+    models = []
+
+    def analyse(self, raw, *, resume, progress, presentation_budget):
+        settings = self.gateway.settings
+        assert resume is None and settings.sponsored and settings.discovery_workers == 1
+        assert presentation_budget == fixed_presentation_budget()
+        assert ledger_for(settings).document == hashlib.sha256(raw).hexdigest()
+        for stage, operation in [("discovery", "DocumentRoute"), ("semantic", "SemanticResolution"),
+                                 ("report", "ReportPlan")]:
+            model = settings.operation_model(stage, operation)
+            models.append(model)
+            self.gateway.usage.append(dict(resolved_model=model, cached_input_tokens=0))
+        return PipelineResult(document=ParsedDocument(document_id="test", sha256=settings.billing_document,
+            safe_filename="test.pdf", page_count=1), profile=DocumentProfile())
+
+    monkeypatch.setattr(DocumentOrchestrator, "analyse_pdf", analyse)
+    monkeypatch.setattr(live, "is_complete", lambda result: False)
+    outcome = live.run(args)
+    assert models == [LUNA, TERRA, SOL]
+    assert outcome["sponsored"] and outcome["resolved_model_calls"] == dict.fromkeys(models, 1)
+    assert outcome["committed_before_usd"] == outcome["committed_after_usd"] == 0
+    assert (args.output / "document_budget.json").is_file()
+    assert not any("test-only" in file.read_text("utf-8") for file in args.output.iterdir())
+
+
 def test_staged_calls_require_a_preview_and_never_allow_an_extra_edit():
     steps = []
     for operation in ('DecisionAgenda', 'DecisionDraft', 'SemanticReview'):

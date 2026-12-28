@@ -33,7 +33,7 @@ def inline_group(page):
         return None
 
 
-def layout_choices(draft, catalog, review, expand):
+def layout_choices(draft, catalog, review, expand, *, fit_body=False):
     """Measure unchanged groups and full-copy alternatives; never choose meaning."""
     from .summary_theme_layout import pack_theme_pages, SummaryLayoutError
     choices = {}
@@ -53,6 +53,20 @@ def layout_choices(draft, catalog, review, expand):
                 count = measure(alternative)
             except (SummaryLayoutError, ValueError):
                 count = original_count
+            if (fit_body and min(count, original_count) > 1
+                    and all(not item.display or (item.display.layout == 'paragraphs'
+                            and not item.display.break_after) for item in page.items)):
+                # Only offer an exact, independently measured copy. Use the
+                # same bounded body layout as a split single paragraph.
+                from adaptive_document_agent.models.summary_display import SummaryDisplay
+                fitted = alternative.model_copy(deep=True)
+                fitted.items[0].display = SummaryDisplay(fit_body=True)
+                try:
+                    fitted_count = measure(fitted)
+                except (SummaryLayoutError, ValueError):
+                    fitted_count = count
+                if fitted_count < count:
+                    alternative, count = fitted, fitted_count
             if count < original_count:
                 choices[f'group_{index}'] = dict(index=index, original_pages=original_count,
                     inline_pages=count, page=alternative)

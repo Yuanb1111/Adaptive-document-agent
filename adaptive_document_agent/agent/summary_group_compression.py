@@ -10,15 +10,32 @@ from .summary_writer_copy import address_only_copy, bind_writer_copy, writer_sch
 
 
 def overflow_groups(draft, feedback, limit):
+    """Reserve available continuations before asking for single-slide rewrites."""
     from .compact_summary import SummarySynthesisDraft
     groups = feedback.get('groups', [])
-    if (not isinstance(draft, SummarySynthesisDraft) or len(draft.pages) != limit
+    if (not isinstance(draft, SummarySynthesisDraft) or limit is None or len(draft.pages) > limit
             or len(groups) != len(draft.pages) or any(p.placement != 'body' for p in draft.pages)):
         return []
     counts = [g.get('current_physical_slides', 0) for g in groups]
-    if not all(counts):
+    if not all(counts) or sum(counts) <= limit:
         return []
-    return [i for i, count in enumerate(counts) if count > 1]
+    # Each group already owns its first slide. Reserve spare slides for
+    # complete groups with the greatest measured excess, keeping them intact.
+    # If the slots cannot be allocated exactly, allow cross-group synthesis
+    # instead of imposing a stricter page cap than the reviewer requested.
+    spare = limit - len(groups)
+    reserved = {0: (0.0, ())}
+    for index, count in enumerate(counts):
+        if count <= 1 or count - 1 > spare:
+            continue
+        excess = groups[index]['one_slot_excess_inches']
+        for used, (saved, indices) in list(reserved.items()):
+            slots = used + count - 1
+            if slots <= spare and (slots not in reserved or saved + excess > reserved[slots][0]):
+                reserved[slots] = (saved + excess, (*indices, index))
+    if spare not in reserved:
+        return []
+    return [i for i, count in enumerate(counts) if count > 1 and i not in reserved[spare][1]]
 
 
 def _bindings(items):

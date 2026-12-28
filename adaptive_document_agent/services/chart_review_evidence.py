@@ -26,7 +26,10 @@ def chart_scale_evidence(chart, observations):
     if chart.bound_closing_dates:
         record['native_ppt_scale']['displayed_categories'] = [
             label for label, _, _ in _series_rows(chart, values)]
-        record['native_ppt_scale']['period_basis'] = 'Closing balances as of the displayed dates. FY keys identify the original table columns.'
+        record['native_ppt_scale']['period_basis'] = (
+            'Closing balances as of the displayed dates. FY keys identify the original table columns.'
+            if chart.closing_change_id else
+            'Balances as of the displayed dates. Each year key refers to a separately dated source table.')
     record['web_chart_values'] = 'normalized_value, not raw_value; ChartPlan axis titles describe these base units'
     record['web_chart_axis_titles'] = dict(x=chart.x_axis_title, y=chart.y_axis_title)
     return record

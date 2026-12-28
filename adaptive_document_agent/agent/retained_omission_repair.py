@@ -23,7 +23,7 @@ class RetainedOmissionReplacement(BaseModel):
     reason: str = Field(min_length=1, max_length=600)
 
 
-def reserve_drafts(result, context):
+def reserve_drafts(result, context, *, sources=None):
     """Recover available earlier authored findings, without inheriting an approval."""
     current = selected_record(result)
     if not current or not current.get('source_authoring'):
@@ -36,6 +36,7 @@ def reserve_drafts(result, context):
         try:
             record = json.loads(issue.message)
             if (record.get('contract') != 1 or not record.get('source_authoring')
+                    or record.get('fact_protocol') != current.get('fact_protocol')
                     or not selection_input_matches(record, context, result)):
                 continue
             selection = RetainedAnalysisSelection.model_validate(record['selection'])
@@ -43,9 +44,34 @@ def reserve_drafts(result, context):
         except (AttributeError, ValueError, TypeError, KeyError):
             continue
         for decision in selection.decisions:
-            if decision.decision == 'include' and decision.page and decision.insight_id not in retained:
-                reserve.setdefault(decision.insight_id, decision)
+            iid = decision.insight_id
+            if (decision.decision == 'include' and decision.page and iid not in retained and iid not in reserve):
+                if record.get('fact_protocol') == 2 and (iid not in record.get('fact_bindings', {})
+                        or iid not in record.get('driver_periods', {})):
+                    continue
+                reserve[iid] = decision
+                if sources is not None:
+                    sources[iid] = record
     return reserve
+
+
+def replacement_indexes(record, source, incoming, outgoing):
+    """Move just the incoming page's provenance. Keep both prior audits intact."""
+    if record.get('fact_protocol') == 2:
+        owners = {d['insight_id'] for d in record['selection']['decisions'] if d.get('page')}
+        if (set(record.get('fact_bindings', {})) != owners or outgoing not in owners or incoming in owners
+                or source.get('fact_protocol') != 2 or incoming not in source.get('fact_bindings', {})
+                or incoming not in source.get('driver_periods', {})):
+            raise ValueError('Missing or detached retained page facts')
+    updated = {}
+    for key in ('fact_bindings', 'driver_periods', 'repeated_display_evidence',
+                'approved_chart_ids', 'review_source_notes'):
+        if key in record or key in source:
+            values = {k: v for k, v in record.get(key, {}).items() if k not in (incoming, outgoing)}
+            if incoming in source.get(key, {}):
+                values[incoming] = source[key][incoming]
+            updated[key] = values
+    return updated
 
 
 def repair_retained_omission(gateway, result, review):
@@ -53,7 +79,8 @@ def repair_retained_omission(gateway, result, review):
     if review.omissions_accepted or result.finalization is not None:
         return False
     context = selection_context(result)
-    reserve = reserve_drafts(result, context)
+    sources = {}
+    reserve = reserve_drafts(result, context, sources=sources)
     record = selected_record(result)
     from .omitted_exhibit import named_exhibits, author_omitted_exhibit
     exhibits = named_exhibits(result, context, record or {}, review)
@@ -85,7 +112,15 @@ def repair_retained_omission(gateway, result, review):
         raise ValueError('Omission replacement must use an eligible draft and a displayed finding.')
 
     candidate = result.model_copy(deep=True)
-    incoming = reserve.get(proposal.include_id) or author_omitted_exhibit(gateway, candidate, context, proposal, review)
+    if proposal.include_id in reserve:
+        incoming, source = reserve[proposal.include_id], sources[proposal.include_id]
+    elif record.get('fact_protocol') == 2:
+        from .omitted_exhibit import planned_replacement
+        incoming, source = planned_replacement(gateway, candidate, context, proposal, review,
+                                               exhibits[proposal.include_id])
+    else:
+        incoming = author_omitted_exhibit(gateway, candidate, context, proposal, review)
+        source = {}
     outgoing = current[proposal.omit_id]
     selection.decisions = [incoming if d.insight_id == incoming.insight_id else
         outgoing.model_copy(update=dict(decision='omit', page=None, reason=proposal.reason))
@@ -93,8 +128,8 @@ def repair_retained_omission(gateway, result, review):
     selection.ordered_insight_ids = [incoming.insight_id if iid == outgoing.insight_id else iid
                                     for iid in selection.ordered_insight_ids]
     _validate_selection(selection, context)
-    validate_authored_pages(selection, context, result)
-    updated = {**record, 'input_fingerprint': fingerprint(context),
+    updated = {**record, **replacement_indexes(record, source, incoming.insight_id, outgoing.insight_id),
+        'input_fingerprint': fingerprint(context), 'final_presentation_approval': False,
         'selection': selection.model_dump(mode='json', exclude_none=True)}
     if incoming.insight_id in exhibits:
         chart = exhibits[incoming.insight_id]
@@ -106,6 +141,9 @@ def repair_retained_omission(gateway, result, review):
     warning = ValidationIssue(code=SELECTION_CODE, stage='presentation', severity='info',
                               message=json.dumps(updated, ensure_ascii=False))
     candidate.validation_warnings.append(warning)
+    # Validation restores facts from the active selection. Validate the new
+    # candidate, never the unchanged report with the outgoing page's records.
+    validate_authored_pages(selection, context, candidate)
     compiled = compile_retained_analysis(candidate)
     plan = candidate.presentation_plan
     old = next(s for s in plan.slides if s.slide_type == 'analysis' and s.insight_ids == [outgoing.insight_id])

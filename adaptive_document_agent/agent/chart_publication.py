@@ -192,9 +192,9 @@ def bound_reader_copy(message, paragraphs, drivers, observations, source_rows, r
         from .review_source_notes import with_source_notes
         paragraphs, ids = with_source_notes(paragraphs, ids, notes, result, drivers, observations,
                                             bullet_rows=note_rows, context_evidence=context_evidence)
-        if any(c.bound_closing_dates for c in getattr(result, 'charts', ())):
-            from .closing_comparison import project_comparison
-            message, paragraphs = project_comparison(result, observations, message, paragraphs, drivers, notes)
+    if any(c.bound_closing_dates for c in getattr(result, 'charts', ())):
+        from .closing_comparison import project_comparison
+        message, paragraphs = project_comparison(result, observations, message, paragraphs, drivers, notes)
     return message, paragraphs, ids
 
 

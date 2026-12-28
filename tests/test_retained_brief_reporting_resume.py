@@ -53,6 +53,44 @@ def test_restore_validated_selection_and_plan_only_and_regenerate_markdown():
     assert source.presentation_plan.title != reporting.presentation_plan.title
 
 
+@pytest.mark.parametrize('fault', [None, 'no_usage', 'other', 'format', 'stage', 'finish', 'source'])
+def test_truncated_review_resumes_only_validated_content_without_a_verdict(fault):
+    source, current, gateway = checkpoint()
+    source.failed_stage = 'presentation_coverage'
+    source.failure_details = dict(component='PresentationCoverage', error_type='LLMStructuredOutputError')
+    receipt = dict(stage='presentation', operation='RetainedAnalysisReview',
+                   status='truncated', finish_reason='length')
+    source.llm_usage = [receipt]
+    if fault == 'no_usage':
+        source.llm_usage = []
+    elif fault == 'other':
+        receipt['operation'] = 'DecisionReview'
+    elif fault == 'format':
+        receipt['status'] = 'invalid_format'
+    elif fault == 'stage':
+        receipt['stage'] = 'report'
+    elif fault == 'finish':
+        receipt['finish_reason'] = 'stop'
+    elif fault == 'source':
+        current.document.pages[0].text += ' Updated data.'
+    reporting = retained_brief_reporting(source, current, gateway)
+    if fault:
+        assert reporting is None
+    else:
+        assert reporting.presentation_plan == source.presentation_plan
+        assert not review_complete(reporting)
+        assert not any(w.code == 'presentation_retained_analysis_review' for w in reporting.validation_warnings)
+
+
+@pytest.mark.parametrize('sponsored,pages,limit', [
+    (False, 8, 16000), (True, 2, 16000), (True, 6, 24000), (True, 8, 32000), (True, 20, 32000)])
+def test_sponsored_review_reserves_space_for_source_notes_once(sponsored, pages, limit):
+    from types import SimpleNamespace
+    from adaptive_document_agent.agent.retained_analysis_review import _review_limit
+    gateway = SimpleNamespace(settings=SimpleNamespace(sponsored=sponsored))
+    assert _review_limit(gateway, pages) == limit
+
+
 @pytest.mark.parametrize('omissions_accepted', [True, False])
 def test_final_source_retry_preserves_draft_but_never_inherits_rejected_review(omissions_accepted):
     import json

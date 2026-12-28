@@ -11,7 +11,8 @@ from adaptive_document_agent.services.financial_formatter import normalize_curre
 class ReviewCell(BaseModel):
     model_config = ConfigDict(extra='forbid')
     row_label: str = Field(min_length=1, max_length=160)
-    period: str = Field(min_length=1, max_length=80)
+    period: str = Field(min_length=1, max_length=80,
+        description='Only the exact period key of the column. Do not append the unit, measure or denominator.')
     raw_value: str = Field(min_length=1, max_length=60)
 
 
@@ -32,15 +33,21 @@ def original_sentence(page_text, sentence, *, table_intro=False, list_intro=Fals
     if not re.fullmatch(ending, text) or re.search(r'[.!?]\s+[A-Z]', text):
         raise ValueError('A source note needs one complete sentence.')
     starts = []
-    for paragraph in re.split(r'\n\s*\n', page_text):
+    paragraphs = re.split(r'\n\s*\n', page_text)
+    for i, paragraph in enumerate(paragraphs):
         paragraph = ' '.join(paragraph.split())
+        # A standalone numbered footnote can start a whole source sentence.
+        # Do not strip an inline list marker or a number in the cited text.
+        if (not table_intro and text.endswith(('.', '!', '?')) and i
+                and re.fullmatch(r'Notes?[:：]', paragraphs[i-1].strip(), re.I)
+                and re.match(r'^\([1-9]\d{0,2}\) ' + re.escape(text) + r'(?= |$)', paragraph)):
+            starts.append(0)
         starts.extend(m.start() for m in re.finditer(r'(?:^|(?<=[.!?]) )' + re.escape(text) + r'(?= |$)', paragraph))
     if len(starts) != 1:
         raise ValueError('The complete source sentence must occur once on its cited page.')
     if list_intro and not table_intro and not text.endswith(('.', '!', '?')):
         # A reviewer may request the issuer's verbatim assertion immediately
         # preceding a list. Never accept a colon inside a paragraph or table.
-        paragraphs = re.split(r'\n\s*\n', page_text)
         if not (text.endswith((':', '：')) and any(
             ' '.join(before.split()).endswith(text) and re.match(r'^\s*[•●▪]\s+\S', after)
             for before, after in zip(paragraphs, paragraphs[1:]))):
@@ -137,6 +144,38 @@ def _qualified_row(observation, label, table, page):
     return None
 
 
+def _share_column(o, period, label, table, page):
+    """Check an annotated period against the printed measure, total and percentage."""
+    if ' (% of total ' not in period.casefold():
+        return False
+    i, j = o.row_id, o.column_id
+    if (o.unit != 'percent' or not o.period or i is None or j is None or j < 2
+            or not _qualified_row(o, label, table, page) or not _cell_literal(o, table, j)
+            or j >= len(table.column_periods) or not any(tier[j-1] == table.headers[j-1]
+                                                          for tier in table.raw_header_cells if len(tier) > j)
+            or not table.headers[j-1] or table.column_periods[j-1] != o.period
+            or table.column_types[j-1] != 'amount'
+            or period.casefold() != f'{o.period} (% of total {table.headers[j-1]})'.casefold()
+            or not any(0 < a <= j-1 < j <= b and 0 <= h < len(table.raw_header_cells)
+                       and table.raw_header_cells[h][a] == o.period for h, a, b in table.raw_header_spans)):
+        return False
+    totals = [r for r in table.rows if r.cells and (r.cells[0] or '').casefold() == 'total']
+    if len(totals) != 1 or totals[0].alignment_status != 'resolved' or totals[0].page != page.page_number:
+        return False
+    total = totals[0].cells
+    if (len(total) <= j or len(table.rows[i].cells) <= j or table.raw_cells.count(total) != 1
+            or not all(total) or ' '.join(page.text.split()).count(' '.join(total)) != 1
+            or not re.fullmatch(r'100(?:\.0+)?%?', total[j])):
+        return False
+    numer, denom = table.rows[i].cells[j-1], total[j-1]
+    if not all(re.fullmatch(r'(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?', x or '') for x in (numer, denom)):
+        return False
+    amount, base = (Decimal(x.replace(',', '')) for x in (numer, denom))
+    printed = Decimal(o.raw_value.rstrip('%'))
+    tolerance = Decimal('0.5').scaleb(printed.as_tuple().exponent)
+    return 0 <= amount <= base and base > 0 and abs(100 * amount / base - printed) < tolerance
+
+
 def _table_cells(note, page, result, sentence):
     tables = [t for t in page.tables if t.rows]
     scoped = [t for t in tables if sentence in ' '.join(' '.join(getattr(t,'raw_header_lines',[])).split())]
@@ -166,7 +205,8 @@ def _table_cells(note, page, result, sentence):
                      or _qualified_row(o, label, table, page))
                 and o.validation_status == 'valid' and any(e.page == page.page_number
                     and e.table_id == table.table_id and e.text == cell.raw_value for e in o.evidence)
-                and _same_period(o, cell.period, page)]
+                and (_same_period(o, cell.period, page)
+                     or _share_column(o, cell.period, label, table, page))]
         if len(rows) != 1:
             raise ValueError('A review cell must identify one original observation.')
         o, = rows
@@ -261,7 +301,8 @@ def render_source_note(note, result, allowed_pages):
             title = label
         if _section_label(table, o, cell.row_label):
             title = cell.row_label
-        period = o.period if re.fullmatch(r'(?:19|20)\d{2}', cell.period) else cell.period
+        period = o.period if (re.fullmatch(r'(?:19|20)\d{2}', cell.period)
+                              or o.unit == 'percent' and ' (% of total ' in cell.period.casefold()) else cell.period
         statuses = getattr(table, 'column_audit_statuses', [])
         if o.column_id < len(statuses) and statuses[o.column_id] == 'unaudited':
             period += ', unaudited'

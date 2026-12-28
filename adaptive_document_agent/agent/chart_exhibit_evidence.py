@@ -1,7 +1,7 @@
 """Freeze the displayed evidence before writing, including secondary series."""
 from dataclasses import dataclass
 
-from .chart_series_context import interim_comparison, selected_rate
+from .chart_series_context import companion_directions, interim_comparison, selected_rate
 from .exhibit_restatements import bind_display_copy
 
 
@@ -28,11 +28,35 @@ class DisplayEvidence:
                                  narrative=facts.bound_decision if facts else None)
 
 
-def display_evidence(result, finding, source_rows):
+def annual_directions(result, primary, chart):
+    """Reproduce the movement between consecutive points on a short plotted series."""
+    import re
+    if (chart is None or not 2 <= len(primary) <= 3
+            or set(getattr(chart, 'observation_ids', ())) != primary):
+        return ''
+    rows = [o for o in result.observations if o.id in primary]
+    if (len(rows) != len(primary) or any(not re.fullmatch(r'FY\d{4}', o.period or '')
+            or o.value is None or o.validation_status != 'valid' for o in rows)):
+        return ''
+    rows.sort(key=lambda o: o.period)
+    captions = []
+    for first, last in zip(rows, rows[1:]):
+        pair = companion_directions(result, [first.id, last.id])
+        if len(pair) != 1:
+            return ''
+        captions.extend(pair)
+    return ' '.join(captions)
+
+
+def display_evidence(result, finding, source_rows, *, chart=None):
     primary = set(finding['observation_ids'])
     companions, comparison = interim_comparison(result, primary, source_rows)
     insight = next(i for i in result.insights if i.id == finding['insight']['id'])
     rate = selected_rate(result, insight, primary)
+    if comparison and not rate and (annual := annual_directions(result, primary, chart)):
+        # A same-row interim comparison is supporting evidence. The plotted
+        # series comes first, with each direction tied to its own endpoints.
+        comparison = annual + ' ' + comparison
     return DisplayEvidence(tuple(companions), comparison, rate[1] if rate else '')
 
 

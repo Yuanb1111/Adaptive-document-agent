@@ -80,7 +80,9 @@ def validate_narrative_plan(plan, result, calculations=None, *, qualitative_page
             and expanded_observation_ids(slide, charts) == ids), None)
         from adaptive_document_agent.agent.exhibit_subject import title_view
         bound = verified.judgment if verified else None
-        fields = [title_view(theme.title, bound), title_view(theme.question, bound), *theme.caveats]
+        duration = verified.duration_title if verified else None
+        fields = [title_view(theme.title, bound, duration_title=duration),
+                  title_view(theme.question, bound, duration_title=duration), *theme.caveats]
         if not verified:
             fields.append(theme.rationale)
         claimed = set().union(*(PresentationPlanValidator._numbers(normalize_bound_flow_dates(text, members, result))
