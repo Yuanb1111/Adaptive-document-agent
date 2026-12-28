@@ -121,6 +121,14 @@ def _directed_event(event, plan):
         subject = display
     names = [original(event, hit) for hit in occurrences(event.text, subject)]
     amounts = printed_levels(event, [p.source for p in dates])
+    if not amounts and len(dates) == 2:
+        # Ratios can be printed without a suffix. Here verify only the syntax
+        # of the resumed statement. dimensionless_pair still requires both
+        # literal decimal cells, their common physical row and the two dates.
+        amounts = [_cut(event, *m.span()) for m in re.finditer(
+            r'(?<![\w.,])[0-9]+\.[0-9]+(?![\w.,%])', event.text)
+            if not any(d.source.start < event.start+m.end() and event.start+m.start() < d.source.end
+                       for d in dates)]
     if len(names) == 1 and amounts:
         if len(amounts) != len(dates) or not _sequential(event, names[0], amounts, dates, plan.direction):
             raise ValueError("An intervening measure separates the change from its attribution")

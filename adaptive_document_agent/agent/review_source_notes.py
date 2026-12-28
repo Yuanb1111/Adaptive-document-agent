@@ -115,6 +115,40 @@ def _section_label(table, row, label):
     return False
 
 
+def _printed_percentage_panel(table, source):
+    """Authenticate a single printed year tier and the complete grid under its own title."""
+    title = getattr(table, 'table_title', None)
+    if (not title or getattr(table, 'source_layout_status', '') != 'checked'
+            or title not in table.raw_context_lines or source.count(title) != 1
+            or len(table.raw_header_cells) != 1 or len(table.raw_header_lines) != 1
+            or table.raw_header_spans or not table.rows or len(table.raw_cells) != len(table.rows)):
+        return False
+    header, = table.raw_header_cells
+    if (len(header) < 4 or header[0] or header[1:] != table.column_periods[1:]
+            or len(set(header[1:])) != len(header)-1
+            or not all(re.fullmatch(r'(?:19|20)\d{2}E?', value or '', re.I) for value in header[1:])
+            or ' '.join(header[1:]) != ' '.join(table.raw_header_lines[0].split())):
+        return False
+    interval = re.search(re.escape(header[1]) + r'[-–—]' + re.escape(header[-1]) + r'$', title)
+    if (not interval or not table.context_label
+            or title[:interval.start()].strip(" ,，:-") != table.context_label):
+        return False
+    body = []
+    for raw, row in zip(table.raw_cells, table.rows):
+        if (row.cells != raw or len(raw) != len(header) or not raw[0]
+                or row.page != table.page or row.alignment_status != 'resolved'
+                or any(not re.fullmatch(r'[+-]?\d+(?:\.\d+)?%|[–—-]|N/A', cell or '') for cell in raw[1:])):
+            return False
+        body.append(' '.join(raw))
+    if body != [' '.join(line.split()) for line in table.raw_body_lines]:
+        return False
+    literal = ' '.join([*header[1:], *body])
+    between, found, _ = source.partition(title)[2].partition(literal)
+    return bool(found and source.count(literal) == 1 and len(between) <= 650
+                and not re.search(r'[.!?]\s+[A-Z]', between)
+                and ' '.join(header[1:]) not in between)
+
+
 def _qualified_row(observation, label, table, page):
     """Resolve a printed row plus its specific measure, never a suffix alone."""
     from .appendix_review_context import original_header_grid
@@ -126,7 +160,8 @@ def _qualified_row(observation, label, table, page):
         return None
     source = ' '.join(page.text.split())
     literal = ' '.join(' '.join(v for v in table.rows[i].cells if v).split())
-    if (not literal or source.count(literal) != 1 or not original_header_grid(table, source)
+    panel = _printed_percentage_panel(table, source)
+    if (not literal or source.count(literal) != 1 or not (panel or original_header_grid(table, source))
             or ' '.join(' '.join(table.raw_body_lines).split()).count(literal) != 1
             or not any(e.page == page.page_number and e.table_id == table.table_id
                        and e.row_label == row and e.column_label == table.headers[j]
@@ -134,7 +169,9 @@ def _qualified_row(observation, label, table, page):
         return None
     if (table.column_types[j] == 'percentage' and observation.metric_original == row + ' %'
             and table.headers[j] == f'{observation.period} %'
-            and any(j < len(tier) and tier[j] == '%' for tier in table.raw_header_cells)
+            and (any(j < len(tier) and tier[j] == '%' for tier in table.raw_header_cells)
+                 or (panel and observation.raw_value.endswith('%')
+                     and observation.dimensions.get('table_context') == table.context_label))
             and label in {row, row + ' %', row + ' — %', row + ' (%)'}):
         return row
     if _category_cell(observation, row, table, page.page_number):
@@ -176,21 +213,68 @@ def _share_column(o, period, label, table, page):
     return 0 <= amount <= base and base > 0 and abs(100 * amount / base - printed) < tolerance
 
 
-def _table_cells(note, page, result, sentence):
+def _section_row(page, sentence):
+    """Identify a literal in-table heading and its immediately following complete row."""
+    if not sentence.endswith((':', '：')) or re.search(r'[.!?]\s+[A-Z]', sentence):
+        return None
+    text = ' '.join(page.text.split())
+    if text.count(sentence) != 1:
+        return None
+    matches = []
+    for table in page.tables:
+        for index, head in enumerate(table.rows[:-1]):
+            if (not getattr(head, 'is_section_header', False) or not head.cells
+                    or head.cells[0] != sentence or any(head.cells[1:])):
+                continue
+            row = table.rows[index+1]
+            if (head.page != page.page_number or row.page != head.page
+                    or head.alignment_status != 'resolved' or row.alignment_status != 'resolved'
+                    or not row.cells or not row.cells[0] or not any(row.cells[1:])):
+                continue
+            cells = getattr(table, 'raw_cells', [])
+            if cells.count(head.cells) != 1 or cells.count(row.cells) != 1:
+                continue
+            offset = cells.index(head.cells) + 1
+            if offset >= len(cells) or cells[offset] != row.cells:
+                continue
+            full = ' '.join(' '.join(cell or '' for cell in row.cells).split())
+            pair = sentence + ' ' + full
+            # Require the full line starts on both source views, including
+            # all wrapped lines. A suffix of prose or a subtotal is not a heading.
+            for lines in (page.text.splitlines(), table.raw_body_lines):
+                flat = '\n'.join(' '.join(line.split()) for line in lines if line.strip())
+                if not re.search(r'(?m)^' + re.escape(pair).replace(r'\ ', r'\s+') + r'$', flat):
+                    break
+            else:
+                matches.append((table, index+1))
+    return matches[0] if len(matches) == 1 else None
+
+
+def _table_cells(note, page, result, sentence, *, section=None):
     tables = [t for t in page.tables if t.rows]
+    source = ' '.join(page.text.split())
+    tail = source.partition(sentence)[2]
     scoped = [t for t in tables if sentence in ' '.join(' '.join(getattr(t,'raw_header_lines',[])).split())]
-    if scoped:
+    if section:
+        tables = [section[0]]
+    elif scoped:
         tables = scoped
-    elif len(tables) > 1 and sentence.endswith(':'):
-        tables = [t for t in tables if t.raw_header_lines and t.raw_header_lines[0].endswith(':')
-                  and sentence.endswith(' ' + t.raw_header_lines[0])]
+    elif len(tables) > 1 and sentence.endswith((':', '：')):
+        # Separate panels can repeat both the year tier and the row names.
+        # Bind the introduction to its immediate printed title before looking
+        # at any values. Never choose the table by the requested number.
+        tables = [t for t in tables if (t.raw_header_lines and t.raw_header_lines[0].endswith(':')
+                  and sentence.endswith(' ' + t.raw_header_lines[0])) or (
+                  _printed_percentage_panel(t, source) and tail.startswith(' ' + t.table_title + ' '))]
     if len(tables) != 1:
         raise ValueError('A cited table note must identify one original table.')
     table, = tables
-    tail = ' '.join(page.text.split()).partition(sentence)[2]
+    if _printed_percentage_panel(table, source) and not (
+            sentence.endswith((':', '：')) and tail.startswith(' ' + table.table_title + ' ')):
+        raise ValueError('A chart note must introduce its own printed panel.')
     first_label = table.rows[0].cells[0]
     prefix, found, _ = tail.partition(first_label) if first_label else ('', '', '')
-    if not found or len(prefix) > 650 or re.search(r'[.!?]\s+[A-Z]', prefix):
+    if not section and (not found or len(prefix) > 650 or re.search(r'[.!?]\s+[A-Z]', prefix)):
         raise ValueError('A table note needs its own immediately preceding source definition.')
     selected = []
     for cell in note.cells:
@@ -198,6 +282,7 @@ def _table_cells(note, page, result, sentence):
         if any(label in line for line in getattr(table,'raw_body_lines',[])):
             label = re.sub(r'\(\d+\)$', '', label).rstrip()
         rows = [o for o in result.observations if o.table_id == table.table_id
+                and (not section or o.row_id == section[1])
                 and o.raw_value == cell.raw_value
                 and (o.metric_original == label or _section_label(table, o, label)
                      or _category_cell(o, label, table, page.page_number)
@@ -283,12 +368,21 @@ def _cell_literal(row, table, column):
 
 def render_source_note(note, result, allowed_pages):
     from .review_list_evidence import list_quote
+    from .exhibit_quotations import dated_explanation
     if note.page not in allowed_pages:
         raise ValueError('A review note references a page outside this finding.')
     page = next(p for p in result.document.pages if p.page_number == note.page)
-    sentence = list_quote(note, result, allowed_pages) or original_sentence(
-        page.text, note.sentence, table_intro=bool(note.cells), list_intro=not note.cells)
-    rows = _table_cells(note, page, result, sentence) if note.cells else []
+    sentence = ' '.join(note.sentence.split())
+    if note.cells:
+        from .review_table_rows import render_table_note
+        if rendered := render_table_note(note, result):
+            return rendered
+    section = _section_row(page, sentence) if note.cells else None
+    if not section:
+        sentence = ((dated_explanation(page.text, note.sentence) if not note.cells else None)
+                    or list_quote(note, result, allowed_pages) or original_sentence(
+                        page.text, note.sentence, table_intro=bool(note.cells), list_intro=not note.cells))
+    rows = _table_cells(note, page, result, sentence, section=section) if note.cells else []
     tables = {t.table_id:t for t in page.tables}
     facts = []
     for o, cell in zip(rows, note.cells, strict=True):
@@ -440,6 +534,12 @@ def apply_review_notes(result, review):
     proposed = {v.slide_id: [n for n in [v.source_note, *(v.additional_source_notes or [])] if n]
                 for v in review.verdicts if not v.accepted and not v.assurance_changes
                 and (v.source_note or v.additional_source_notes)}
+    from .review_table_rows import requested_table_notes
+    cited = {s.id: set(s.source_pages) for s in result.presentation_plan.slides}
+    for v in review.verdicts:
+        if not v.accepted and not v.assurance_changes and v.table_cell_refs and v.slide_id in cited:
+            if selected_notes := requested_table_notes(result, v.table_cell_refs, cited[v.slide_id]):
+                proposed.setdefault(v.slide_id, []).extend(selected_notes)
     if not proposed:
         return False
     record = selected_record(result)

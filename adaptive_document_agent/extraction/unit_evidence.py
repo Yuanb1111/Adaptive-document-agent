@@ -7,6 +7,9 @@ from adaptive_document_agent.models.table import ExtractedTable
 
 from .normalizer import UnitDefaults, infer_unit_defaults
 
+_MONEY = r"(?:[A-Z]{1,3}\$|[A-Z]{3}|[$€£¥])\s*\d+(?:,\d{3})*(?:\.\d+)?"
+MONEY_BAND = re.compile(r"^(?:Nil|nil|" + _MONEY + r")\s+(?:to|–|—)\s+" + _MONEY + r"(?=\s|$)")
+
 
 @dataclass(frozen=True)
 class CellUnitDefaults(UnitDefaults):
@@ -42,10 +45,21 @@ def cell_unit_defaults(table: ExtractedTable, row_index: int, column_label: str 
     row_label = table.rows[row_index].cells[0] or ""
     row_defaults = infer_unit_defaults(row_label)
     column_defaults = infer_unit_defaults(column_label or '')
+    if (column is not None and column < len(table.column_types) and table.column_types[column] == 'count'
+            and (column_label or '').casefold().startswith('number of ') and MONEY_BAND.fullmatch(row_label)
+            and not column_defaults.currency):
+        return CellUnitDefaults(unit="count", scale=1, raw_unit=column_label, allow_column_defaults=False)
     # A row-specific currency/denominator overrides table scaling. A bare
     # currency COLUMN still belongs to the explicit table unit declaration.
     if row_defaults.unit == "compound" or row_defaults.currency:
         return CellUnitDefaults(**vars(row_defaults))
+    if column and (printed := table.positioned_column_units.get(column)):
+        unit = infer_unit_defaults(printed)
+        if unit.currency:
+            return CellUnitDefaults(unit="currency", currency=unit.currency, scale=1.0, raw_unit=printed,
+                                    allow_column_defaults=False)
+        if re.fullmatch(r"['’]000", printed) and table.column_types[column] == "count":
+            return CellUnitDefaults(unit="count", scale=1000.0, raw_unit=printed, allow_column_defaults=False)
     if column_defaults.unit == "compound" or (column_defaults.currency and column_defaults.scale):
         return CellUnitDefaults(**vars(column_defaults))
 

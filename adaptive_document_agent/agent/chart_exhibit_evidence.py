@@ -48,6 +48,51 @@ def annual_directions(result, primary, chart):
     return ' '.join(captions)
 
 
+def snapshot_directions(result, primary, chart):
+    """Compare adjacent dated balances on one plotted row, including a reversal."""
+    from datetime import date
+    from adaptive_document_agent.document_model.period_semantic_validator import extract_period_basis, period_sort_key_extended
+    from adaptive_document_agent.services.presentation_labels import table_row_heading
+    from adaptive_document_agent.services.source_amount_literal import source_amount_literal
+
+    ids = getattr(chart, 'observation_ids', ())
+    if not 2 <= len(primary) <= 4 or len(ids) != len(primary) or set(ids) != primary:
+        return ''
+    rows = [o for o in result.observations if o.id in primary]
+    if (len(rows) != len(primary) or {o.id for o in rows} != primary or any(
+            getattr(o, 'period_type', '') not in {'balance_sheet_date', 'point_in_time'}
+            or not o.as_of_date or not o.period or not o.table_id or o.row_id is None
+            or (o.period != o.as_of_date and extract_period_basis(o.period) != 'point_in_time')
+            or o.unit != 'currency' or o.validation_status != 'valid' or o.anomaly_notes
+            or not source_amount_literal(o) for o in rows)):
+        return ''
+    first = rows[0]
+    if any((o.table_id, o.row_id, o.entity, o.metric_original, o.currency, o.unit_scale,
+            o.category_dimensions, o.dimensions) !=
+           (first.table_id, first.row_id, first.entity, first.metric_original, first.currency,
+            first.unit_scale, first.category_dimensions, first.dimensions) for o in rows):
+        return ''
+    try:
+        if (len({o.as_of_date for o in rows}) != len(rows)
+                or any(date(*period_sort_key_extended(o.period)[:3]).isoformat() != o.as_of_date
+                       for o in rows)):
+            return ''
+    except ValueError:
+        return ''
+    rows.sort(key=lambda o: o.as_of_date)
+    label = table_row_heading(first.metric_original, rows, result.observations)
+    captions = []
+    for a, b in zip(rows, rows[1:]):
+        if a.value == b.value:
+            direction = 'was unchanged'
+        elif max(a.value, b.value) < 0:
+            direction = 'became less negative' if b.value > a.value else 'became more negative'
+        else:
+            direction = 'increased' if b.value > a.value else 'decreased'
+        captions.append(f'{label} {direction} from {a.period} to {b.period}.')
+    return ' '.join(captions)
+
+
 def display_evidence(result, finding, source_rows, *, chart=None):
     primary = set(finding['observation_ids'])
     companions, comparison = interim_comparison(result, primary, source_rows)
@@ -57,6 +102,8 @@ def display_evidence(result, finding, source_rows, *, chart=None):
         # A same-row interim comparison is supporting evidence. The plotted
         # series comes first, with each direction tied to its own endpoints.
         comparison = annual + ' ' + comparison
+    elif not comparison and not rate:
+        comparison = snapshot_directions(result, primary, chart)
     return DisplayEvidence(tuple(companions), comparison, rate[1] if rate else '')
 
 

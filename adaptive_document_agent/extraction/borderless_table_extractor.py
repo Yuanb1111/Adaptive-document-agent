@@ -10,10 +10,15 @@ from adaptive_document_agent.utils.ids import stable_id
 from .normalizer import infer_unit_defaults
 from .column_roles import explicit_percentage
 from .borderless_layout import source_lines, column_anchors, header_supported_anchors, align_sparse_values, geometric_headers, is_wrapped_label, geometric_audit_statuses
-from .period_header_geometry import geometric_periods, MONTH_DURATION, month_count
+from .period_header_geometry import crossed_snapshot_periods, geometric_periods, MONTH_DURATION, month_count
 from .table_footnotes import starts_numbered_notes
+from .borderless_header_bands import (
+    calendar_row, captioned_fields, dated_column_groups, dated_measure_units, ruled_field_labels,
+)
+from .unit_evidence import MONEY_BAND
 
-_VALUE = re.compile(r"(?<![A-Za-z0-9])(?:\(?[+-]?(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)\)?[%％]?|N/A(?![A-Za-z])|[—–]|-(?!\S))")
+_VALUE = re.compile(r"(?<![A-Za-z0-9])(?:(?:(?:RMB|CNY|HKD|USD|EUR|GBP|HK\$|US\$)(?=\d{1,3},\d{3}))?"
+                    r"\(?[+-]?(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)\)?[%％]?|N/A(?![A-Za-z])|[—–]|-(?!\S))")
 _YEAR = re.compile(r"\b(?:19|20)\d{2}\b")
 _PERIOD_TOKEN = re.compile(r"\b(?:(?:of|FY|CY|H[12]|[12]H|Q[1-4])\s*)?(?:19|20)\d{2}(?:\s*(?:H[12]|[12]H|Q[1-4]))?\b", re.I)
 _WORD = re.compile(r"[%A-Za-z][%A-Za-z/-]*")
@@ -81,6 +86,14 @@ class BorderlessTableExtractor:
                     periods = resolved
             headers = self._headers(lines, year_index, group[0].line_index, maximum_values)
             anchors = column_anchors([list(r.boxes) for r in group if len(r.values) == maximum_values], maximum_values)
+            crossed = None
+            if (anchors and year_index and not reference and 0 < len(years) < measure_count
+                    and not any(periods)):
+                # Unlike repeated measure columns, these two tiers can have
+                # different spans. Require the physical rules for both tiers.
+                crossed = crossed_snapshot_periods(sources[year_index-1], sources[year_index], page, anchors)
+                if crossed:
+                    periods = crossed
             if anchors is None and year_index is not None:
                 anchors = header_supported_anchors([list(r.boxes) for r in group], sources[year_index], maximum_values)
             vertical_header = next((i for i in range(group[0].line_index-1, max(-1, group[0].line_index-8), -1)
@@ -104,6 +117,24 @@ class BorderlessTableExtractor:
                 sources[max(0,year_index-3):year_index] if year_index is not None else [], anchors)
             if grouped:
                 headers = grouped
+            group_names, band_sources = {}, []
+            titled = captioned_fields(sources, group, maximum_values, page) if year_index is None else None
+            if titled:
+                headers, group_names, band_sources, date = titled
+                periods = [date] * maximum_values
+            elif not reference and year_index is not None and len(years) == measure_count:
+                bands = dated_column_groups(sources, year_index, measure_count, page)
+                if bands:
+                    periods, group_names, band_sources = bands
+            elif not reference and not any(periods):
+                fields = ruled_field_labels(sources, group[0].line_index, maximum_values, page, anchors)
+                if fields:
+                    headers, band_sources = fields
+                    # A distant year row from a prior table cannot own this
+                    # separately ruled field tier and its own repeated units.
+                    year_index, years, header_sources = None, [], []
+            if crossed:
+                headers = [crossed[i] if h == f"column_{i+2}" else h for i, h in enumerate(headers)]
             if year_index is not None:
                 from .grouped_unit_headers import qualified_year_periods
                 periods = qualified_year_periods(sources[year_index], sources[max(0,year_index-3):year_index], periods)
@@ -166,7 +197,23 @@ class BorderlessTableExtractor:
                                              for s in raw_header_sources):
                 unit, scale, currency, raw_unit = None, None, None, None
             table_id = stable_id("borderless_table", page_number, group_index, group[0].line_index, group[-1].line_index)
-            context_label = self._context_label(lines, year_index if year_index is not None else group[0].line_index)
+            from .reporting_scope import unit_qualified_title
+            context_label = unit_qualified_title([s.text for s in raw_header_sources]) or self._context_label(
+                lines, year_index if year_index is not None else group[0].line_index)
+            if titled:
+                context_label = band_sources[0] if group_names else None
+            elif group_names:
+                # Partial lines from adjacent columns are not a common title.
+                context_label = None
+            elif year_index is not None and band_sources:
+                context_label = band_sources[0]
+            leaf_units = {}
+            if paired := dated_measure_units(sources, year_index, group[0].line_index, page, headers, periods):
+                leaf_units, context_label = paired
+                if context_label:
+                    band_sources.append(context_label)
+                # Each printed unit belongs only to the field above it.
+                unit, scale, currency, raw_unit = None, None, None, None
             col_types = ["label"]
             col_currs: list[str | None] = [None]
             col_scales: list[float | None] = [None]
@@ -184,7 +231,7 @@ class BorderlessTableExtractor:
                     col_types.append("days")
                     col_currs.append(None)
                     col_scales.append(1.0)
-                elif any(kw in h_cf for kw in ("volume", "quantity", "units")):
+                elif any(kw in h_cf for kw in ("volume", "quantity", "units")) or re.match(r"number\s*of\b", h_cf):
                     col_types.append("count")
                     col_currs.append(None)
                     col_scales.append(1.0)
@@ -195,6 +242,9 @@ class BorderlessTableExtractor:
 
             if reference:
                 col_types[1], col_currs[1], col_scales[1] = "reference", None, None
+            for column, printed in leaf_units.items():
+                col_currs[column] = infer_unit_defaults(printed).currency
+                col_scales[column] = 1000 if col_types[column] == "count" else 1
             tables.append(
                 ExtractedTable(
                     table_id=table_id,
@@ -212,7 +262,9 @@ class BorderlessTableExtractor:
                     bbox=bbox,
                     raw_header_lines=[s.text for s in raw_header_sources],
                     positioned_percent_headers=positioned,
-                    raw_context_lines=title_lines,
+                    positioned_column_groups=group_names,
+                    positioned_column_units=leaf_units,
+                    raw_context_lines=title_lines + band_sources,
                     unit_header=next((s.text for s in raw_header_sources if re.search(
                         r'(?i)\b(?:RMB|CNY|USD|HKD|EUR|GBP)\b.*\b(?:thousands?|millions?|billions?)\b', s.text)), None),
                     raw_body_lines=[s.text for s in body_sources],
@@ -223,7 +275,7 @@ class BorderlessTableExtractor:
                     default_currency=currency,
                     context_label=context_label,
                     warnings=["Recovered from aligned text because no bordered table structure was detected."] +
-                             (["Period header scope is ambiguous; raw header evidence retained without assigning durations."] if years and any(p is None for p in periods) else []) +
+                             (["Period header scope is ambiguous; raw header evidence retained without assigning durations."] if years and any(p is None for p in periods[int(bool(reference)):]) else []) +
                              (["Sparse rows have ambiguous column alignment; raw cells retained but not interpreted."] if has_ambiguous_rows else []),
                 )
             )
@@ -262,6 +314,11 @@ class BorderlessTableExtractor:
         # Literal parenthesized note references are part of the label, even
         # on a wrapped line. The original offsets and note text are retained.
         notes = list(re.finditer(r"(?i)\((?:notes?|refs?\.?|附注|附註)\s*\d+[a-z]?\)", line))
+        # Numerical endpoints within an explicitly denominated range and
+        # a scale in a unit declaration are part of the printed row name.
+        notes.extend(re.finditer(r"(?i)\((?:in\s+)?(?:[a-z]{3}|[a-z]{1,3}\$|[$€£¥])\s*['’]000\)", line))
+        if band := MONEY_BAND.match(line):
+            notes.append(band)
         matches = [m for m in _VALUE.finditer(line)
                    if not any(n.start() <= m.start() < n.end() for n in notes)]
         if len(matches) < minimum_values:
@@ -330,6 +387,8 @@ class BorderlessTableExtractor:
         for index in range(first_row - 1, max(-1, first_row - 40), -1):
             if starts_numbered_notes(lines, index):
                 break
+            if dates := calendar_row(lines[index]):
+                return index, dates
             matches = list(_PERIOD_TOKEN.finditer(lines[index]))
             years = [re.sub(r'^of', '', m.group().replace(" ", ""), flags=re.I) for m in matches]
             # A contiguous header tier, not dates scattered through prose.
@@ -357,6 +416,10 @@ class BorderlessTableExtractor:
         duplicate_at = next((index for index, year in enumerate(years) if year in years[:index]), None)
         dates = BorderlessTableExtractor._date_labels(context)
         month_match = re.search(MONTH_DURATION, context, re.I)
+        if re.search(r"\byears\s*ended\b", context) and month_match:
+            # A repeated year alone cannot locate a boundary between two
+            # year groups. Require the positions of both printed superheaders.
+            return [None] * width
         if re.search(r"as\s+(?:of|at)", context) and month_match and not re.search(r"year\s*ended", context):
             return [None] * width  # Date superheaders need geometry, not a flow-duration guess.
         if duplicate_at is not None and re.search(r"year\s*ended", context) and month_match:
@@ -371,7 +434,7 @@ class BorderlessTableExtractor:
                 f"{year}-{base_date}" if index < date_split else f"{year}-{later_dates[index - date_split]}"
                 for index, year in enumerate(years)
             ]
-        elif re.search(r"year\s*ended", context) and not re.search(r"months?", context):
+        elif re.search(r"years?\s*ended", context) and not re.search(r"months?", context):
             labels = [f"FY{year}" for year in years]
         elif not re.search(r"year\s*ended", context) and month_match:
             month_label = f"{month_count(month_match.group(1))}M"
@@ -487,6 +550,20 @@ class BorderlessTableExtractor:
         marker = next((i for i in range(len(prefix)-1, -1, -1)
                        if re.match(r"^[–—•-]\s+", prefix[i])), None)
         first_prefix = ""
+        first = group[0]
+        first_section = False
+        if (sources and first.boxes and header_index is not None and len(prefix) >= 2
+                and marker is None and not re.match(r"^[–—•-]\s+", lines[first.line_index])):
+            above, last, row_line = sources[first.line_index-2:first.line_index+1]
+            if (last.spans and row_line.spans and last.bottom is not None and row_line.top is not None
+                    and last.top is not None and 0 <= row_line.top-last.bottom <= (last.bottom-last.top)*.65
+                    and last.spans[-1][3] < first.boxes[0][0] and not last.text.endswith(".")
+                    and abs(row_line.spans[0][2]-last.spans[0][2]) < 2):
+                if is_wrapped_label(above, last, first.boxes):
+                    first_prefix = " ".join(prefix[-2:])
+                elif (above.spans and above.spans[-1][3] > first.boxes[0][0]
+                      and not last.text.startswith("(") and row_line.text[0].isupper()):
+                    first_section = True
         if marker is not None or re.match(r"^[–—•-]\s+", lines[group[0].line_index]):
             if marker is not None:
                 first_prefix = " ".join(prefix[marker:])
@@ -537,9 +614,11 @@ class BorderlessTableExtractor:
                 for section in between:
                     if len(section) <= 80 and len(re.findall(r"[A-Za-z]", section)) >= 2:
                         output.append(([section, *([None] * width)], [None] * (width + 1), False))
-            elif between and label[:1].islower():
+            elif (between and label[:1].islower()
+                  and not (row is first and re.match(r"^[–—•-]\s+", lines[row.line_index]))):
                 label = " ".join([*between, label])
-            elif between and (previous_index >= group[0].line_index or preserve_period_headers and row is group[0]):
+            elif between and (previous_index >= group[0].line_index
+                              or (preserve_period_headers or first_section) and row is group[0]):
                 for section in between:
                     if (len(section) <= 80 and len(re.findall(r"[A-Za-z]", section)) >= 2
                             and not re.search(r'(?i)\d|RMB|USD|HKD|CNY|thousands?|millions?|audited|^\(',section)):

@@ -20,6 +20,116 @@ def _clean(value: str) -> str:
     return " ".join(value.split()).strip(" :;.")
 
 
+def section_boundaries(table: ExtractedTable) -> set[int]:
+    """Close a bullet list at its printed subtotal before a new unbulleted row."""
+    from .numeric_parser import parse_number
+
+    def key(cells):
+        label = re.sub(r"^[–—•-]\s+", "", cells[0] or "")
+        return (label, *cells[1:])
+
+    # A date down the stub can repeat under several different sections. Its
+    # horizontal rules do not make that snapshot independent of its owner.
+    dated_columns = len({period for period in table.column_periods if period}) >= 2
+    stops = set()
+    if dated_columns:
+        labels = [row.cells[0] if row.cells else None for row in table.rows]
+        stops.update(i for i in table.ruled_row_boundaries if 0 <= i < min(len(table.rows),len(table.raw_cells))
+                     and table.rows[i].cells == table.raw_cells[i] and table.rows[i].page == table.page
+                     and labels[i] and labels.count(labels[i]) == 1)
+    for i, cells in enumerate(table.raw_cells):
+        if (not i or i+1 == len(table.raw_cells) or not cells
+                or (cells[0] or "").strip(" :").casefold() not in {"", "subtotal", "小计", "小計"}
+                or not any(parse_number(v) for v in cells[1:] if v)):
+            continue
+        prev, nxt = table.raw_cells[i-1], table.raw_cells[i+1]
+        if (not prev or not nxt or not re.match(r"^[–—•-]\s+", prev[0] or "")
+                or not nxt[0] or re.match(r"^[–—•-]\s+", nxt[0])):
+            continue
+        matches = []
+        for j, row in enumerate(table.rows):
+            if not j or not row.cells or row.page != table.page or key(row.cells) != key(nxt):
+                continue
+            k = j-2 if j >= 2 and table.rows[j-1].cells == cells else j-1
+            if table.rows[k].cells and table.rows[k].page == row.page and key(table.rows[k].cells) == key(prev):
+                matches.append(j)
+        if len(matches) == 1:
+            stops.add(matches[0])
+    return stops
+
+
+def nested_section_rows(table: ExtractedTable) -> dict[int, str | None]:
+    """A labelled subtotal closes the intervening subheading, not a new metric."""
+    frames = {}
+    for index, heading in enumerate(table.rows):
+        if (not index or not heading.cells or not heading.cells[0]
+                or not heading.cells[0].endswith((':', '：'))
+                or any(heading.cells[1:]) or not heading.is_section_header):
+            continue
+        parent = table.rows[index - 1]
+        if (not parent.is_section_header or not parent.cells or not parent.cells[0]
+                or any(parent.cells[1:]) or parent.page != heading.page
+                or parent.alignment_status != 'resolved' or heading.alignment_status != 'resolved'):
+            continue
+        for end in range(index + 1, len(table.rows)):
+            row = table.rows[end]
+            if (not row.cells or not row.cells[0] or not any(row.cells[1:]) or row.page != parent.page
+                    or row.alignment_status != 'resolved' or len(row.cells) != len(parent.cells)):
+                break
+            if parent.cells[0] == row.cells[0] or parent.cells[0].startswith(row.cells[0] + ', '):
+                if end > index + 1:
+                    for child in range(index + 1, end):
+                        frames[child] = f"{parent.cells[0]}: {_clean(heading.cells[0])}"
+                    frames[end] = None
+                break
+    return frames
+
+
+def framed_sections(table: ExtractedTable) -> dict[int, str | None]:
+    """Qualify a breakdown bracketed by two identical, named source rows.
+
+    A standalone heading can be repeated under different measures. The row
+    before it is a parent only when the block closes with the very same label,
+    cells and periods. Never propagate that scope across pages or other headings.
+    """
+    from .numeric_parser import parse_number
+
+    result: dict[int, str | None] = {}
+    rows = table.rows
+    for index in range(1, len(rows) - 2):
+        start, heading = rows[index - 1], rows[index]
+        if index > 1 and rows[index-2].cells and not any(rows[index-2].cells[1:]):
+            # The opening row is itself the first item of a named section.
+            # A repeated item under another section is not a closing total.
+            continue
+        if (not heading.cells or not heading.cells[0] or any(heading.cells[1:])
+                or not start.cells or not start.cells[0] or start.page != heading.page
+                or start.alignment_status != "resolved" or heading.alignment_status != "resolved"
+                or not any(parse_number(value) for value in start.cells[1:] if value)):
+            continue
+        parent, name = _clean(start.cells[0]), _clean(heading.cells[0])
+        if (not parent or not name or parent.casefold() == name.casefold()
+                or re.fullmatch(r"(?i)(?:as\s+)?(?:at|of|on)\s+(?:\d{1,2}\s+[a-z]+|[a-z]+\s+\d{1,2},?)\s+\d{4}", parent)):
+            # A repeated balance date under different headings does not
+            # turn the intervening schedule into a breakdown of that date.
+            continue
+        for end in range(index + 1, len(rows)):
+            row = rows[end]
+            if (row.page != start.page or row.alignment_status != "resolved"
+                    or row.column_periods != start.column_periods
+                    or len(row.cells) != len(start.cells) or not row.cells[0] or not any(row.cells[1:])):
+                break
+            if _clean(row.cells[0]).casefold() == parent.casefold():
+                # A changed value must still meet the opening row in conflict
+                # validation, never inherit the intervening subheading.
+                result[end] = None
+                if row.cells == start.cells and end > index + 1:
+                    for child in range(index + 1, end):
+                        result[child] = f"{parent}: {name}"
+                break
+    return result
+
+
 def _contextual_label(label: str) -> bool:
     # A percentage suffix describes the column, not the missing parent of Others.
     base = label.split(":", 1)[0]

@@ -68,7 +68,8 @@ class AnalysisExecutor:
             span = annual_span([item.period for item in observations])
             ordered = sorted(observations, key=lambda item: annual_period_year(item.period))
         elif name in {"absolute_change", "percentage_change", "growth_rate", "linear_trend", "moving_average", "compare_periods"}:
-            ordered = sorted(observations, key=lambda item: item.period or "")
+            from adaptive_document_agent.document_model.series import period_sort_key
+            ordered = sorted(observations, key=lambda item: period_sort_key(item.period))
         else:
             ordered = observations
         from adaptive_document_agent.validation.claim_validator import is_expense_metric

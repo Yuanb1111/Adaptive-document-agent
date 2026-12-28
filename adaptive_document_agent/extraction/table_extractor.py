@@ -202,7 +202,9 @@ class TableExtractor:
         from .source_axes import apply_fields, mark_split_rows
         apply_fields(header, literal.raw_cells, labels, periods, types, currencies, scales)
         from .source_column_assurance import literal_column_statuses
+        from .reporting_scope import unit_qualified_title
         analytical=literal.model_copy(deep=True,update={'headers':labels,'column_periods':periods,'column_types':types,
+            'context_label':literal.context_label or unit_qualified_title(literal.raw_header_lines),
             'column_audit_statuses':literal_column_statuses(literal,periods),
             'column_currencies':currencies,'column_scales':scales,
             'rows':self._build_table_rows(literal.raw_cells,literal.page),

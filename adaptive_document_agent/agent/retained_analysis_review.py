@@ -59,6 +59,10 @@ class RetainedSlideVerdict(BaseModel):
     accepted: bool
     reason: str = Field(min_length=1, max_length=MAX_COPY_REVIEW_REASON_CHARACTERS)
     assurance_changes: list[AssuranceChange] | None = Field(default=None, max_length=40)
+    table_cell_refs: list[str] | None = Field(default=None, max_length=12, description=(
+        'On a rejected slide select the exact cell keys from table_note_choices for any missing '
+        'material table evidence. Only pages cited by this slide. Include a numeric cell from '
+        'the same row with a printed dash. Do not repeat these selections in source_note.'))
     source_note: ReviewSourceNote | None = Field(default=None, description=
         'For missing counterevidence or a precisely located incorrect attribution. Supply one complete '
         'original sentence from its cited pages that the audience could read verbatim. For an omitted '
@@ -255,7 +259,7 @@ def review_retained_analysis(gateway, result, *, progress=None, repair_copy=Fals
                 from .review_source_notes import apply_review_notes
                 from .retained_selection_feedback import retain_selection_feedback
                 feedback = (retain_selection_feedback(result,live_review=True) if any(v.source_note or
-                            v.additional_source_notes for v in review.verdicts if not v.accepted) else None)
+                    v.additional_source_notes or v.table_cell_refs for v in review.verdicts if not v.accepted) else None)
                 attached = review.omissions_accepted and apply_review_notes(result, review)
                 if attempt >= 2 and review.omissions_accepted and not focused and not attached:
                     # A complete recheck can identify a material defect on a
@@ -349,6 +353,20 @@ def _review_retained_analysis(gateway, result, *, progress=None, rejected_review
         wire_instructions += AXIS_INSTRUCTIONS
     if context['selection_record'].get('chart_interpretation'):
         from .brief_chart_scope import chart_review_questions
+        from .review_table_rows import table_note_choices
+        cited_pages = {n for slide in context['slides'] for n in slide['source_pages']}
+        if choices := table_note_choices(result, cited_pages):
+            packet['table_note_choices'] = choices
+            wire_instructions += (
+                ' For a rejected slide missing material table evidence, ALWAYS select the exact relevant '
+                'keys from table_note_choices in table_cell_refs when available. Each cells entry maps '
+                'a key to [period, printed value, assurance]. Include the conflicting period or category '
+                'and necessary comparison cells, at most four per row. Select only original pages cited '
+                'by that slide. A dash is a literal mark with no assumed value and requires another '
+                'numeric cell on that same row. Verify independently against the original headings, '
+                'row, scope and units. Keys are addresses only. Do not repeat these cells in source_note '
+                'or ask for amounts in qualitative text. Use source_note for other missing context. '
+                'A proposed addition still requires rejection of the current incomplete slide.')
         if questions := chart_review_questions(result):
             packet['earlier_chart_questions'] = questions
             wire_instructions += (
@@ -465,7 +483,12 @@ def _review_retained_analysis(gateway, result, *, progress=None, rejected_review
         'verbatim quotation. When the existing chart is correct but its summary loses a material '
         'qualification or adverse effect, supply one complete, self-contained original sentence '
         'with its physical page. For material related-table counterevidence, select its exact '
-        'introductory sentence and the raw row, period and amount of each material cell. Only use '
+        'introductory sentence and the raw row, period and amount of each material cell. A complete '
+        'colon-ended table subsection heading can introduce its immediately following data row. '
+        'Keep accounting parentheses on negative amounts. Never transfer the heading to a subtotal. For a chart '
+        'with a printed data grid, use the sentence immediately introducing that panel, exact row '
+        'and column labels including forecast suffixes, and raw value including any printed percent '
+        'sign. Never assign a plot label to an unrelated grid or another panel. Only use '
         'a source page already cited by this slide. The application rechecks the literal sentence, '
         'row and column before attaching a note. For numbered footnotes identify the marked row '
         'or column before assigning a qualification. Do not transfer a restriction to a sibling '

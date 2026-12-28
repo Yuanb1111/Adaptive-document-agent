@@ -1,9 +1,21 @@
 """Check alternate decision wording against the finding's own selected original blocks."""
 import json
+import re
 
 from adaptive_document_agent.models import ValidationIssue
 from adaptive_document_agent.models.executive_brief import BRIEF_LABEL_LIMIT, BriefQuote, ExecutiveBrief, ExecutiveBriefItem
 from adaptive_document_agent.services.executive_brief import validate_executive_brief
+
+
+def heading_lacks_year(proposal, blocks):
+    """Avoid trying to fix a missing year in an immutable heading by rewriting only its body."""
+    years = set(re.findall(r'(?<!\d)(?:19|20)\d{2}(?!\d)', proposal.heading))
+    if not years or any(ref not in blocks for ref in proposal.source_block_ids):
+        return False
+    from adaptive_document_agent.services.quantity_notation import literal_quantity_numbers
+    for ref in proposal.source_block_ids:
+        years.difference_update(literal_quantity_numbers(blocks[ref]['text'], source=True))
+    return bool(years)
 
 
 def record_numeric_rejection(result, point, index, attempt, errors):

@@ -22,6 +22,10 @@ PLAN_RULES = (
     "selection. Do not draft any reader text. For judgment and qualification, choose the supporting "
     "local passage IDs and role first. Name just the issue to test or the specific limitation in "
     "subject. Use one compact, complete noun phrase in each. Keep necessary scope qualifiers. "
+    "Ground the premises of the question as carefully as the answer. Use the fixed rows' measure, "
+    "population and geographic scope. A segment rate or share alone cannot establish a mechanism, "
+    "buyer, demand driver or cause, even as a hypothesis in a question. A whole-market statement "
+    "cannot explain an individual segment. Distinguish the historical and projected intervals. "
     "The program already prints the precise audit status for each supported period. Do not "
     "select a column's audit label as your qualification or as its subject. Choose a distinct "
     "limitation on the inference, supported by a substantive passage about this measure. "
@@ -149,7 +153,11 @@ QUOTATION_RULES = (
     " The historical display already contains the verified rows and dates. For each finding, "
     "prefer drivers={\"sentence_ids\":[...]} to print a material source explanation, definition "
     "or caveat unchanged. Read the entire original_passages paragraph. Each key in display_sentences "
-    "identifies one complete sentence in that paragraph, e.g. p12.3/2. Copy only an issued key. "
+    "identifies one self-contained excerpt in that paragraph, e.g. p12.3/2. Copy only an issued key. "
+    "A key in complete_change_paragraphs includes the dated change, its immediately following "
+    "explanation and any linked progression. Prefer that single key for this measure rather than "
+    "reconstructing a chain of causes or inventing a baseline for a closing level. Check that the "
+    "named measure is the one actually plotted, even if a neighboring row has the same values. "
     "Only sentence_ids accepts a key with a slash. In passages use the parent paragraph IDs "
     "from original_passages. For changes within a list of offsets, preserve the entire relationship "
     "to its parent. Do not borrow dates from another measure or describe a partial change as the "
@@ -185,8 +193,12 @@ WORDING_RULES = (
     "If revisiting a legacy reason, use graph_reason when supplied, "
     "otherwise preserve the via phrases in order before the exact anchor and end with punctuation. "
     "Keep a table component's movement distinct from its total. "
-    "Use a short, specific question about future feasibility or risk and a separate limitation "
-    "explaining what the evidence cannot establish. Prefer concrete nouns and plain non-directional "
+    "Ask a short question about the exact measure and population on display. When a forecast "
+    "is shown, test the feasibility of that forecast itself. For historical data alone, ask "
+    "about how representative the displayed measure is. Do not presuppose reasons, customers "
+    "or outcomes absent from its evidence. Keep a rate distinct from a level or share. "
+    "Give a separate limitation grounded in the cited scope or measurement basis. A period "
+    "outside the chart may still appear in the source. Prefer concrete nouns and plain non-directional "
     "predicates. Keep literal quotations out of the prose. Selected source sentences are already "
     "printed separately with attribution and must not be restated or strengthened. "
     "If anchor_parts are supplied, use these literal parts "
@@ -199,7 +211,10 @@ WORDING_RULES = (
     "for prospective benchmarks. Keep amounts, dates, assurance and historical comparisons out of the "
     "judgment and qualification. Leave audited and unaudited labels to the dated caption, "
     "including when the source mentions them. For non-movement drivers start with a reporting verb and keep all "
-    "reporting dates outside the text. Keep each claim faithful to its own supplied evidence. "
+    "reporting dates outside the text. Write a qualitative distinction only. Keep actual values, "
+    "units, percentages, counts and number words in the original proof, never in these explanations. "
+    "Even if a review mentions an amount, state the source-supported sign or distinction in words "
+    "without repeating the amount. Keep each claim faithful to its own supplied evidence. "
     "For the decision question prefer one concrete, qualitative test with no change term and "
     "arguments []. The chart and drivers already cover levels, comparisons and reported directions. "
     "Omit them and period lengths (including number words) from the question and limitation. "
@@ -331,6 +346,11 @@ def planned_exhibits(gateway, order, omissions, catalog, source, evidence, packe
             quote_options = sentence_menu(source, packet.get("original_passages") or {})
             if quote_options:
                 packet["display_sentences"] = {k: " ".join(q.text.split()) for k, q in quote_options.items()}
+                from .exhibit_quotations import dated_explanation
+                linked = {q.passage: k for k, q in quote_options.items()
+                          if q.text == source[q.passage].text and dated_explanation(source.pages[q.page], q.text)}
+                if linked:
+                    packet["complete_change_paragraphs"] = linked
         rules = PLAN_RULES + (QUOTATION_RULES if quote_options else "")
         if "owners" in packet:
             rules += (
@@ -351,9 +371,15 @@ def planned_exhibits(gateway, order, omissions, catalog, source, evidence, packe
             if correction:
                 packet = dict(packet, correction={ref: dict(problem=correction.problems[ref],
                     rejected_plan=submitted[ref].model_dump()) for ref in targets})
+                for ref, data in packet["correction"].items():
+                    offered = packet.get("complete_change_paragraphs", {})
+                    attached = [offered[p] for p in submitted[ref].citations() if p in offered]
+                    if attached:
+                        data["available_verbatim_alternatives"] = attached
                 rules += (" Correct only the findings in correction. Recheck the cited source, "
                           "including the measure, period and any offsets. If a causal synthesis "
                           "cannot be supported, use an appropriate complete issued source sentence "
+                          "from available_verbatim_alternatives in drivers.sentence_ids "
                           "when available. Keep all material limitations.")
             # Multi-page revision can spend the entire response on reasoning
             # before returning a single fact. Each page gets its own decision
@@ -406,6 +432,8 @@ def planned_exhibits(gateway, order, omissions, catalog, source, evidence, packe
     if "owners" in packet:
         for ref, item in locked.items():
             item["review"] = packet["owners"][ref]["issue"]
+            if notes := packet["owners"][ref].get("retained_disclosures"):
+                item["retained_disclosures"] = notes
     if retained is not None:
         for ref, item in locked.items():
             item["previous_wording"] = retained[ref].wording
@@ -424,6 +452,8 @@ def planned_exhibits(gateway, order, omissions, catalog, source, evidence, packe
     if "owners" in packet:
         rules += (
             " Address the original page review while preserving all fixed evidence and roles. "
+            "Read retained_disclosures as source notes already visible on this page. Do not "
+            "repeat them, contradict them or treat the review itself as source evidence. "
             "For each wording.body, copy wording.mention exactly once from that same sentence, "
             "including its capitalization and internal punctuation. If the opening word is capitalized, "
             "copy it that way. Do not put movement words in a scope limitation, even in a negative "

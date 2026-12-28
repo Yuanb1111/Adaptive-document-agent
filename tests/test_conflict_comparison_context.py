@@ -24,6 +24,50 @@ def _conflicts(observations):
             if issue.code == "conflicting_values"]
 
 
+def _breakdown(name, count, rest="2"):
+    return [[name, "10"], ["Grouped by", None], ["Area A", count], ["Area B", rest], [name, "10"]]
+
+
+def test_matching_rows_qualify_only_the_enclosed_breakdown():
+    table = _table("counts", 4, [
+        *_breakdown("Attempts", "8"), *_breakdown("Completions", "7", "3"), ["Outside", "15"]])
+    facts = ObservationExtractor()._table_observations(table)
+    components = [o for o in facts if o.metric_original == "Area A"]
+    assert [(o.source_section, o.raw_value) for o in components] == [
+        ("Attempts: Grouped by", "8"), ("Completions: Grouped by", "7")]
+    assert all(o.evidence[0].row_label == "Area A" for o in components)
+    assert all(o.source_section is None for o in facts if not o.metric_original.startswith("Area"))
+    assert not _conflicts(facts)
+
+
+@pytest.mark.parametrize("defect", ["page", "alignment", "label", "value", "period"])
+def test_unproven_parent_does_not_mask_disagreement(defect):
+    table = _table("counts", 4, _breakdown("Attempts", "8"))
+    last = table.rows[-1]
+    if defect == "page":
+        last.page += 1
+    elif defect == "alignment":
+        last.alignment_status = "ambiguous"
+    elif defect == "label":
+        last.cells[0] = "Completions"
+    elif defect == "value":
+        last.cells[1] = "12"
+    elif defect == "period":
+        last.column_periods = [None, "FY2024"]
+    facts = ObservationExtractor()._table_observations(table)
+    assert next(o for o in facts if o.metric_original == "Area A").source_section == "Grouped by"
+    if defect == "value":
+        assert _conflicts(facts)
+
+
+def test_same_framed_section_still_conflicts_across_pages():
+    facts = [o for page, count in [(1, "8"), (2, "7")]
+             for o in ObservationExtractor()._table_observations(
+                 _table(str(page), page, _breakdown("Attempts", count)))]
+    conflict, = _conflicts(facts)
+    assert {source.text for source in conflict.evidence} == {"7", "8"}
+
+
 def test_group_headings_and_named_subtotals_disambiguate_repeated_rows():
     table = _table("grouped", 4, [
         ["Laboratory A Sample 1", "10"], ["Others", "20"], ["Subtotal of Laboratory A", "30"],

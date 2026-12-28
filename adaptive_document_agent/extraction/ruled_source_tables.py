@@ -16,6 +16,10 @@ _VALUE=re.compile(r'^(?:(?=[-+\d,.()%/]*\d)[-+\d,.()%/]+|N/A|Nil|[—–-])$')
 def value_words(line,left):
     for index,word in enumerate(line.words):
         prior=line.words[index-1] if index else None
+        if (index == 0 and word.text in {"–", "—", "-"} and len(line.words) > 1
+                and any(c.isalpha() for c in line.words[1].text)):
+            # The indent marker before a row name is not a missing value.
+            continue
         if (_VALUE.fullmatch(word.text) and word.left>left+20
                 and (prior is None or word.left-prior.right>8)):
             return [w for w in line.words[index:] if _VALUE.fullmatch(w.text)]
@@ -262,6 +266,37 @@ def _body_start(lines, anchors, left):
     return body_start
 
 
+def _split_calendar_schedules(region):
+    """A new owner, dated columns and their own units start a separate grid."""
+    from .reporting_scope import literal_reporting_scope
+    from .source_period_groups import aligned_day_month_tier
+    from .source_header_scope import _UNIT_CELL
+
+    left, top, right, bottom, lines = region
+    cuts = [0]
+    for i in range(2, len(lines)-4):
+        if not literal_reporting_scope(lines[i].text):
+            continue
+        days, years, units = lines[i+1:i+4]
+        labels = [w.text for w in years.words]
+        if (not all(re.fullmatch(r'(?:19|20)\d{2}', label) for label in labels)
+                or len(labels) != len(units.words) or not all(_UNIT_CELL.fullmatch(w.text) for w in units.words)
+                or not aligned_day_month_tier(days, years, ['', *labels])
+                or not any(len(value_words(row, left)) == len(labels) for row in lines[i+4:i+9])):
+            continue
+        start = i
+        if re.fullmatch(r"\d+[.)]?\s+[A-Z][^.;:!?]{2,95}", lines[i-1].text):
+            start -= 1
+        if (not any(len(value_words(line, left)) >= 2 for line in lines[cuts[-1]:start])
+                or len(value_words(lines[start-1], left)) < 2):
+            continue
+        cuts.append(start)
+    cuts.append(len(lines))
+    return [(left, top if start == 0 else lines[start].top, right,
+             bottom if end == len(lines) else lines[end].top, lines[start:end])
+            for start, end in zip(cuts, cuts[1:])]
+
+
 def _split_repeated_headers(region):
     """Separate source grids when a later block repeats its column headings.
 
@@ -333,6 +368,70 @@ def _shared_hanging_indent(previous, line, following):
             and abs(end.size-line.size) < 2)
 
 
+def _wrapped_section_ends(body):
+    """Keep an indented continuation through its colon with the preceding heading."""
+    joined = []
+    for row, line in body:
+        label = row[0].strip()
+        if (joined and not any(row[1:]) and label.endswith((':', '：'))
+                and label[:1].islower()):
+            prior, first = joined[-1]
+            if (prior[0] and not any(prior[1:]) and not prior[0].endswith((':', '：', '.'))
+                    and line.words[0].left > first.words[0].left + 2
+                    and abs(line.size - first.size) < 2 and line.top - first.bottom < 10
+                    and first.words[-1].right > line.words[-1].right):
+                joined[-1] = ([prior[0] + ' ' + label, *prior[1:]], first)
+                continue
+        joined.append((row, line))
+    return joined
+
+
+def _after_column_rules(previous, line, guides):
+    """A new left-aligned heading after a ruled band can precede a wrapped row."""
+    if not previous or not any(previous[0][1:]):
+        return False
+    edge = previous[1].bottom
+    return len({round(x) for x,y,right in guides if edge <= y <= line.top
+                and x > line.words[-1].right and right - x > 12}) >= 2
+
+
+def _ruled_boundaries(rows, lines, guides, left):
+    """Locate a whole row between two sets of individual column rules."""
+    starts = [(line.text, i) for i,line in enumerate(lines)]
+    bands = []
+    for index, cells in enumerate(rows):
+        if not cells[0] or sum(bool(v) for v in cells[1:]) < 2:
+            continue
+        full = ' '.join(v for v in cells if v)
+        matches = [i for text,i in starts if full == text or full.startswith(text + ' ')]
+        if len(matches) != 1:
+            continue
+        start, = matches
+        if not start or abs(lines[start].words[0].left - left) > 3:
+            continue
+        for end in range(start, min(start + 4, len(lines)-1)):
+            if ' '.join(line.text for line in lines[start:end+1]) != full:
+                continue
+            values = value_words(lines[end], left)
+            if len(values) < 2:
+                break
+
+            def divided(lo, hi):
+                # A full-width border alone is not a per-column separator.
+                # Accounting parentheses can extend beyond the right rule.
+                centers = [(w.left + w.right) / 2 for w in values]
+                hits = [(y, [c for c in centers if x <= c <= right])
+                        for x,y,right in guides if lo <= y <= hi]
+                return any({cs[0] for y,cs in hits if len(cs) == 1 and abs(y-base) < 1} == set(centers)
+                           for base,_ in hits)
+
+            if (divided(lines[start-1].bottom,lines[start].top)
+                    and divided(lines[end].bottom,lines[end+1].top)):
+                bands.append(index)
+            break
+    return bands
+
+
 def _grid(lines,left,right,guides):
     anchors=_anchors(lines,left)
     if not anchors:
@@ -346,6 +445,11 @@ def _grid(lines,left,right,guides):
     for index,line in enumerate(lines):
         if index<body_start:
             row,merges=_header(line,anchors,guides,left,right,period_bands)
+            if headers and not merges and not any(r == index-1 for r, _, _ in spans):
+                from .source_period_groups import aligned_day_month_tier
+                aligned = aligned_day_month_tier(lines[index-1], line, row)
+                if aligned:
+                    headers[-1] = aligned
             headers.append(row)
             spans.extend((index,a,b) for a,b in merges)
             if len(merges) >= 2:
@@ -370,6 +474,7 @@ def _grid(lines,left,right,guides):
                 headers.append(row)
                 continue
         body.append((row,line))
+    body = _wrapped_section_ends(body)
     merged=[]
     for i,(row,line) in enumerate(body):
         values=any(row[1:])
@@ -382,6 +487,12 @@ def _grid(lines,left,right,guides):
             # that binds that label to its numeric continuation.
             if (not any(prior[1:]) and prior[0].strip(' .…·') and row[0].strip(' .…·')
                     and not prior[0].endswith((':','：')) and line.top-previous.bottom<10
+                    and not (i > 1 and i+1 < len(body)
+                        and abs(previous.words[0].left-line.words[0].left) < 2
+                        and line.words[-1].right > previous.words[-1].right
+                        and any(body[i+1][0][1:])
+                        and body[i+1][1].words[0].left > line.words[0].left+2
+                        and _after_column_rules(body[i-2], previous, guides))
                     and (abs(previous.size-line.size)<2
                          or _shared_hanging_indent(previous,line,body[i+1] if i+1<len(body) else None))):
                 prior[0]+=' '+row[0]
@@ -442,20 +553,28 @@ def extract_ruled_source_tables(textpage,page,page_number):
             guides.append((box[0],(box[1]+box[3])/2,box[2]))
     rules = _band_boundaries(lines, rules, guides, height)
     regions=[part for region in table_regions(lines,rules,height)
-             for part in _split_repeated_headers(region)]
+             for block in _split_repeated_headers(region) for part in _split_calendar_schedules(block)]
     tables=[]
+    region_count = len(regions)
+    reading_width=page.rect.height if rotation in (90,270) else page.rect.width
+    from .ruled_chart_grids import chart_grids
     from .ruled_header_bands import recover_band, scoped_caption
     for region in regions:
+        panels = chart_grids(region, lines, rules, page_number, reading_width, height, rotation)
+        if panels:
+            tables.extend(panels)
+            region_count += len(panels) - 1
+            continue
         recovered, record_grid = recover_band(region, lines, rules, guides)
         left,top,right,bottom,content = recovered
         headers,rows,spans=record_grid or _grid(content,left,right,guides)
         if not rows:
             continue
         reading_bbox=(left,top,right,bottom)
-        reading_width=page.rect.height if rotation in (90,270) else page.rect.width
         bbox=rotate_box(reading_bbox,reading_width,height,(-rotation)%360)
         table=ExtractedTable(table_id=stable_id('ruled_source',page_number,reading_bbox),page=page_number,
             raw_cells=rows,raw_header_cells=headers,raw_header_lines=[l.text for l in content[:len(headers)]],
+            ruled_row_boundaries=_ruled_boundaries(rows,content,guides,left) if not record_grid else [],
             raw_header_spans=spans,source_record_grid=record_grid is not None,
             raw_body_lines=[l.text for l in content[len(headers):]],bbox=bbox,confidence=.9,
             reading_bbox=reading_bbox,source_rotation=rotation,source_layout_status='checked')
@@ -481,4 +600,4 @@ def extract_ruled_source_tables(textpage,page,page_number):
                    'rotation':rotation,'table_ids':[t.table_id for t in tables],
                    'table_digests':{t.table_id:table_digest(t) for t in tables},
                    'outside_aligned_rows':len(outside) if len(outside)>=2 else 0,
-                   'region_count':len(regions),'unresolved_regions':len(regions)-len(tables)}
+                   'region_count':region_count,'unresolved_regions':region_count-len(tables)}

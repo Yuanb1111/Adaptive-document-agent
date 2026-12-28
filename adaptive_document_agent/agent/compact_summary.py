@@ -14,7 +14,8 @@ from adaptive_document_agent.services.compact_summary import compact_digest, com
 from adaptive_document_agent.services.summary_validation import presentation_errors
 from adaptive_document_agent.utils.timing import record_timing
 from .prompting import untrusted_document_message, with_presentation_limits
-from .compact_summary_review import CompactReviewProtocolError, review_compact, validate_review_target
+from .compact_summary_review import (
+    CompactReviewProtocolError, complete_identity_review, review_compact, validate_review_target)
 from .summary_draft_protocol import SummaryDraftProtocolError, author_draft
 from .summary_authored_coverage import (
     AuthoredMeaningRef, authored_coverage_errors, meaning_inventory,
@@ -79,7 +80,10 @@ class CompactPartVerdict(BaseModel):
 
 class CompactSummaryReview(BaseModel):
     parts: list[CompactPartVerdict]
-    identity_accepted: bool | None = None
+    identity_accepted: bool | None = Field(default=None, description=(
+        'Independent verdict for the proposed identity. True only if all proposed name/code fields '
+        'belong to the document subject and match the cited sources. False for uncertainty or '
+        'rejection. Null is permitted only if neither name nor stock_code is proposed.'))
     opening_accepted: bool
     opening_reason: str = Field(min_length=1, max_length=2000)
     opening_slide_id: str | None = None
@@ -540,7 +544,11 @@ def generate_compact_summary(gateway,result,review,company,*,cancelled=None,
                         if review.audience_part_ids is not None else '')
                      + 'Reject mere ID attachment, broad labels, missing qualifications, unsupported '
                      'interpretation or source fragments presented as a coherent summary. '
-                     'If identity fields are proposed, return identity_accepted explicitly. Accept only '
+                     + ('The identity object contains a proposed name or code. You MUST decide '
+                        'identity_accepted=true or false, never null. Check EVERY nonempty field '
+                        'against its cited page in identity_source_pdf_pages. '
+                        if draft.name or draft.stock_code else 'No identity is proposed in this draft. ')
+                     + 'Accept only '
                      'the document issuer/main subject with literal source quotations, not an advisor '
                      'or another entity. Return opening_accepted and opening_reason explicitly. '
                      'The ONLY opening review target is opening_target, the first GENERATED introduction slide '
@@ -588,13 +596,6 @@ def generate_compact_summary(gateway,result,review,company,*,cancelled=None,
                 rejected = [v.part_id+': '+v.reason for v in response.parts if not v.accepted]
                 if rejected:
                     raise ValueError('; '.join(rejected))
-                if (draft.name or draft.stock_code) and response.identity_accepted is not True:
-                    can_patch = False
-                    raise ValueError('Compact document identity was not independently accepted')
-                audit['compact_digest'] = compact_digest(pages)
-                if review.audience_part_ids is not None:
-                    from adaptive_document_agent.services.introduction_audience import meanings_digest
-                    audit['required_meanings_digest'] = meanings_digest(review)
                 phase = 'source'
                 can_patch = False
                 identity_updates={}
@@ -607,6 +608,17 @@ def generate_compact_summary(gateway,result,review,company,*,cancelled=None,
                     source = next((p.text for p in result.document.pages if p.page_number==page),'')
                     _identity_evidence(field, value, quote, source)
                     identity_updates[field]=(value,page)
+                phase = 'meaning'
+                response = complete_identity_review(gateway, response, draft, payload['identity_pages'],
+                                                    audit, cancelled=cancelled)
+                audit['compact_semantic_review'] = response.model_dump(mode='json')
+                if identity_updates and response.identity_accepted is not True:
+                    raise ValueError('Compact document identity was not independently accepted')
+                audit['compact_digest'] = compact_digest(pages)
+                if review.audience_part_ids is not None:
+                    from adaptive_document_agent.services.introduction_audience import meanings_digest
+                    audit['required_meanings_digest'] = meanings_digest(review)
+                phase = 'source'
                 for field,(value,page) in identity_updates.items():
                     setattr(company,field,value)
                     company.field_source_pages[field]=[page]

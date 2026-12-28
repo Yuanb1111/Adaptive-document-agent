@@ -71,16 +71,75 @@ def _label_pattern(label):
     return re.compile(r'(?<![\w-])' + body + r'(?![\w-])')
 
 
-def category_passages(context):
+def _only_table_rows(table, paragraph, label, parents, source):
+    """A PDF paragraph break can group a whole grid as one apparent footnote."""
+    from adaptive_document_agent.extraction.numeric_parser import parse_number
+
+    if (not table or table.source_layout_status != 'checked' or not table.rows
+            or not table.raw_body_lines or not table.raw_cells):
+        return False
+    lines = [' '.join(line.split()) for line in paragraph.splitlines() if line.strip()]
+    if len(lines) < 2 or not any(label == row.cells[0] for row in table.rows if row.cells):
+        return False
+    header = [' '.join(line.split()) for line in table.raw_header_lines]
+    body = [' '.join(line.split()) for line in table.raw_body_lines]
+    grid = '\n' + '\n'.join([*header, *body]) + '\n'
+    block = '\n' + '\n'.join(lines) + '\n'
+    original = '\n' + '\n'.join(' '.join(line.split()) for line in source.splitlines() if line.strip()) + '\n'
+    # Adjacent repeated grids can share the newline at the block boundary.
+    def unique(text, part):
+        return part in text and text.find(part) == text.rfind(part)
+
+    if not unique(original, block) or not unique(original, grid) or not unique(grid, block):
+        return False
+    # Only an exact repeated unit tier can accompany the body. Any annotation,
+    # intervening prose, extra field or unresolved wrap retains the reading task.
+    columns = [j for j,t in enumerate(table.column_types) if t == 'amount']
+    if len(columns) < 2:
+        return False
+    if (table.default_raw_unit and lines[0] in header and
+            lines[0] == ' '.join([table.default_raw_unit] * len(columns))):
+        lines = lines[1:]
+    if ('\n' + '\n'.join(lines) + '\n') not in ('\n' + '\n'.join(body) + '\n'):
+        return False
+    rows = {}
+    for i,row in enumerate(table.rows):
+        if (row.page != table.page or not row.cells or row.alignment_status != 'resolved'
+                or i >= len(table.raw_cells) or row.cells != table.raw_cells[i]):
+            continue
+        text = ' '.join(v for v in row.cells if v)
+        rows[text] = row if text not in rows else None
+    matched = 0
+    for line in lines:
+        row = rows.get(line)
+        if not row:
+            return False
+        if row.is_section_header:
+            if any(row.cells[1:]) or (row.cells[0] or '').rstrip(':：') not in parents:
+                return False
+            continue
+        if (max(columns) >= len(row.cells) or not all(
+                row.cells[j] in {'–','—','-'} or row.cells[j] and parse_number(row.cells[j])
+                for j in columns)):
+            return False
+        matched += row.cells[0] == label
+    return matched == 1
+
+
+def category_passages(context, *, result=None):
     """Index exact, whole paragraphs only. No inferred meaning or row eligibility."""
     groups = _category_owners(context)
     if not groups:
         return []
     pages = {p['page']: p['text'] for p in context.get('source_pages', ())}
+    tables = {(p.page_number,t.table_id): t for p in result.document.pages
+              if pages.get(p.page_number) == p.text for t in p.tables if t.page == p.page_number} if result else {}
     options = []
     for (page, table, axis, label), ids in sorted(groups.items()):
         pattern = _label_pattern(label)
         source = pages.get(page, '')
+        parents = {row['parent'] for row in context.get('source_rows', ()) if row.get('table_id') == table
+                   and row.get('parent') and (row.get('categories') or {}).get(axis) == label}
         for start, end in _paragraph_spans(source):
             # Longer discussions retain the ordinary multi-quote authoring path.
             if not 8 <= end - start <= 1800:
@@ -88,6 +147,8 @@ def category_passages(context):
             text = source[start:end]
             match = pattern.search(text)
             if not match or not any(c.isalpha() for c in text[:match.start()] + text[match.end():]):
+                continue
+            if _only_table_rows(tables.get((page,table)), text, label, parents, source):
                 continue
             scope = ' '.join(match[0].split())
             if len(scope) <= 220:
@@ -104,10 +165,8 @@ def scope_passages(options, ids):
             if (owners := [iid for iid in option['insight_ids'] if iid in targets])]
 
 
-class CategoryCheck(BaseModel):
+class CategoryDisposition(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    option_id: str
-    insight_ids: list[str] = Field(min_length=1, max_length=MAX_RETAINED_FINDINGS)
     description: str | None = Field(min_length=10, max_length=700,
         description='For a material limitation, the visible verb-led qualitative statement.')
     exclusion_reason: str | None = Field(min_length=1, max_length=600,
@@ -119,6 +178,15 @@ class CategoryCheck(BaseModel):
                 or not (self.description or self.exclusion_reason or '').strip()):
             raise ValueError('Supply either a visible category description or an explicit exclusion reason')
         return self
+
+
+class CategoryCheck(CategoryDisposition):
+    option_id: str
+    insight_ids: list[str] = Field(min_length=1, max_length=MAX_RETAINED_FINDINGS)
+
+
+class CategoryBindingError(ValueError):
+    """An original paragraph and its selected owners were not paired exactly once."""
 
 
 def checked_schema(base):
@@ -136,12 +204,12 @@ def bind_category_checks(pages, options, checks, *, result=None):
         for iid in check.insight_ids:
             option = remaining.pop((check.option_id, iid), None)
             if option is None:
-                raise ValueError(f'Unknown, unrelated, omitted or duplicate category check: {check.option_id}, {iid}')
+                raise CategoryBindingError(f'Unknown, unrelated, omitted or duplicate category check: {check.option_id}, {iid}')
             if check.description is not None:
                 additions[iid].append(QualifiedSourceCopy(scope=option['scope'], description=check.description,
                     quote=dict(page=option['page'], text=option['text'])))
     if remaining:
-        raise ValueError(f'Missing category decisions for included pages: {sorted(remaining)}')
+        raise CategoryBindingError(f'Missing category decisions for included pages: {sorted(remaining)}')
     bound = {}
     for iid, page in pages.items():
         fields = page.model_dump(mode='json', exclude={'category_checks'})

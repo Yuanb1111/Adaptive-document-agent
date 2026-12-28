@@ -121,7 +121,8 @@ def _review_selection_coverage(gateway, context, selection, result,*,priority_on
     wire_payload = copy_review_payload(payload)
     from .retained_category_scope import category_passages, scope_passages
     if not priority_only:
-        options = scope_passages(category_passages(context), copy_review_ids or selection.ordered_insight_ids)
+        options = scope_passages(category_passages(context, result=result),
+                                 copy_review_ids or selection.ordered_insight_ids)
         if options:
             wire_payload = {**wire_payload, 'category_passages': options}
     if copy_review_ids:

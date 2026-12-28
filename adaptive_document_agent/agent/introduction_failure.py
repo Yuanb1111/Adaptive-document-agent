@@ -32,6 +32,11 @@ def introduction_failure_details(result, failure):
                 stage = 'introduction_content_repair'
                 details.update(operation='SummarySynthesisRevision', kind='no_progress'
                     if 'repeated the rejected draft' in str(latest['errors']) else 'content_repair')
+            elif latest.get('supplemental_identity_review'):
+                identity = latest['supplemental_identity_review']
+                stage = 'introduction_review'
+                details.update(operation='CompactIdentityReview', source_pages=identity['source_pages'],
+                               kind='meaning' if identity.get('status') == 'success' else 'review_protocol')
             elif latest.get('compact_review_attempts'):
                 stage = 'introduction_review'
                 details.update(operation='SummaryCoverageReview', kind='review_protocol'

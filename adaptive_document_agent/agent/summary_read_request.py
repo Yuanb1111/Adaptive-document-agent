@@ -3,6 +3,10 @@ from adaptive_document_agent.services.llm.exceptions import LLMStructuredOutputE
 from .summary_protocol import compile_ranges, schema_for, uses_scopes
 
 
+class SummarySourceBindingError(ValueError):
+    """A typed response failed the physical source checks, before fact validation."""
+
+
 def reading_failure_kind(error, audit):
     if isinstance(error, LLMTransportError):
         return 'provider'
@@ -37,7 +41,10 @@ def reading_request(gateway, messages, schema, blocks, cancelled, record, *, who
         if getattr(getattr(gateway, 'settings', None), 'stop_on_first_error', False):
             gateway.record_validation_failure(dict(validation='summary_reading',
                 source_pages=sorted({b.page for b in blocks}), errors=record['errors']))
-        raise
+            raise
+        if not whole_batch:
+            raise
+        raise SummarySourceBindingError(str(exc)) from exc
 
 
 def _request(gateway, messages, schema, blocks, cancelled, record):

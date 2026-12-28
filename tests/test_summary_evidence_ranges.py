@@ -61,6 +61,76 @@ def bind(case):
     return parts[0].facts[0]
 
 
+@pytest.mark.parametrize("native", [True, False])
+def test_owned_quote_error_uses_one_semantic_reread_without_completing_the_page(native):
+    source = "The reported balance fell at the end of"
+    quote = source + " the next quarter."
+    result, blocks, bad = fixture(source, quote, quote, [])
+    bad["parts"][0]["last_ref"] = "before_next"
+    corrected = deepcopy(bad)
+    corrected["parts"][0].update(facts=[], reading_note="The statement continues outside this excerpt.")
+    gateway = strict_gateway(bad, corrected)
+    gateway.settings = gateway.settings.model_copy(update={"stop_on_first_error": False})
+    with (patch.object(LLMGateway, "replays_responses", False),
+          patch.object(gateway, "supports_strict_schema", return_value=native)):
+        outcome = _read_batch(gateway, result, blocks, Event())
+    assert not outcome.error and len(gateway.client.calls) == 2
+    first, second = outcome.audit["attempts"]
+    assert first["submitted"] == bad and first["source_reread_requested"]
+    assert "literal location" in first["errors"][0]
+    assert second["submitted"] == corrected and not second["errors"]
+    part, = outcome.parts
+    fact, = part.facts
+    assert fact.evidence_only and fact.source_quote == part.source_text == source
+    assert "next quarter" not in fact.text
+
+
+@pytest.mark.parametrize("stop", [False, True])
+@pytest.mark.parametrize("source,quote", [
+    ("The report covers multiple locations.", "The report covers every location."),
+    ("Sites closed. Sites closed.", "Sites closed."),
+])
+def test_repeatedly_unlocatable_or_nonunique_quotes_cannot_become_evidence(stop, source, quote):
+    result, blocks, bad = fixture(source, quote, quote, [])
+    gateway = strict_gateway(bad, bad, bad)
+    gateway.settings = gateway.settings.model_copy(update={"stop_on_first_error": stop})
+    with patch.object(LLMGateway, "replays_responses", False):
+        outcome = _read_batch(gateway, result, blocks, Event())
+    assert outcome.error and not outcome.parts
+    assert len(outcome.audit["attempts"]) == len(gateway.client.calls) == (1 if stop else 2)
+    assert all("literal location" in a["errors"][0] for a in outcome.audit["attempts"])
+
+
+@pytest.mark.parametrize("gap", ["\n", "\r\n", "  \n   ", "\t\r\n  "])
+def test_hyphenated_word_wrap_preserves_the_entire_original_range(gap):
+    from adaptive_document_agent.services.summary_ranges import locate_range, line_bounds
+    quote = 'Evidence-based checks use source-bound claims.'
+    literal = quote.replace('-', '-' + gap)
+    source = 'Prior text. ' + literal + '\nNext sentence.'
+    scope = locate_range(source, quote)
+    assert scope.text == source[scope.start:scope.end] == literal
+    assert line_bounds(source, 4, scope) == (4, 6)
+    assert bind(fixture(literal, quote, quote, [])).source_quote == literal
+
+
+@pytest.mark.parametrize("source,claim", [
+    ('Evidence- based', 'Evidence-based'),
+    ('Evidence-\n\nbased', 'Evidence-based'),
+    ('Evidence-\nbased', 'Evidencebased'),
+    ('Evidence–\nbased', 'Evidence-based'),
+    ('Evidence-\nbased Evidence-based', 'Evidence-based'),
+    ('Evidence-\nbased Evidence-\nbased', 'Evidence-based'),
+    ('The 2023-\n2024 results', 'The 2023-2024 results'),
+    ('Reported -\n452', 'Reported -452'),
+    ('Output y-\n2', 'Output y-2'),
+    ('Evidence-\nbased.', 'Evidence-base'),
+])
+def test_hyphen_wrap_never_fuses_digits_changes_punctuation_or_picks_duplicate_text(source, claim):
+    from adaptive_document_agent.services.summary_ranges import locate_range
+    with pytest.raises(ValueError):
+        locate_range(source, claim)
+
+
 def test_only_physical_reader_may_introduce_positions():
     schema = SummaryReadBatch.wire_schema()
     assert schema == TextBatch.model_json_schema()

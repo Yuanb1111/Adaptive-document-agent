@@ -229,13 +229,13 @@ def _select_retained_analysis(gateway, result):
     )
     from .retained_calculation_scope import CALCULATION_SCOPE_RULES, with_calculation_scope
     from .retained_category_scope import (
-        CATEGORY_SCOPE_RULES, CHECK_RULES, bind_category_checks, category_passages, checked_schema,
+        CATEGORY_SCOPE_RULES, CHECK_RULES, category_passages, checked_schema,
     )
     packet, aliases = writer_context(context) if source_authoring else (context, {})
     if source_authoring:
         packet = with_calculation_scope(packet, result)
         packet['source_row_assurance'] = source_row_assurance(result, aliases)
-        if options := category_passages(context):
+        if options := category_passages(context, result=result):
             packet['category_passages'] = options
     from .audit_source_layout import LAYOUT_INSTRUCTIONS
     authoring = (
@@ -399,8 +399,8 @@ def _select_retained_analysis(gateway, result):
                 max_tokens=SELECTION_TOKEN_LIMITS[0] if source_authoring else 8000,
                 capacity_tokens=SELECTION_TOKEN_LIMITS[1] if source_authoring else 16000, **missing_pages)
             if checks:
-                pages = bind_category_checks({d.insight_id: d.page for d in selection.decisions if d.page},
-                                             checks, selection.category_checks, result=result)
+                from .retained_category_repair import bind_joint_checks
+                pages = bind_joint_checks(gateway, result, selection, checks)
                 selection = schema(decisions=[d.model_copy(update={'page': pages[d.insight_id]})
                     if d.page else d for d in selection.decisions], ordered_insight_ids=selection.ordered_insight_ids)
         repair_omission_ids(selection, context)

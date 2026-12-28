@@ -35,6 +35,8 @@ def test_reviewed_facts_have_separate_owners_and_a_complete_source_index(strict)
     llm.settings.stop_on_first_error = strict
     payload = args[6]
     payload['owners'] = {k:dict(finding=v, issue='Recheck ' + k) for k,v in payload.pop('findings').items()}
+    note = dict(page=1, sentence="The figures exclude fees.")
+    payload['owners']['b']['retained_disclosures'] = [note]
     # Keep the mock client local. Only the authoring policy sees the funded route.
     from types import SimpleNamespace
     wrapper = SimpleNamespace(settings=SimpleNamespace(stop_on_first_error=strict, sponsored=True),
@@ -48,7 +50,10 @@ def test_reviewed_facts_have_separate_owners_and_a_complete_source_index(strict)
         body = packet(call)
         assert set(body['owners']) == set(expected) == set(body['table_contrasts'])
         assert body['original_passages'] == payload['original_passages']
-    assert set(packet(llm.client.calls[-1])) == {'a','b'}
+    writing = packet(llm.client.calls[-1])
+    assert set(writing) == {'a','b'}
+    assert 'retained_disclosures' not in writing['a']
+    assert writing['b']['retained_disclosures'] == [note]
 
 
 @pytest.mark.parametrize("native", [True, False])

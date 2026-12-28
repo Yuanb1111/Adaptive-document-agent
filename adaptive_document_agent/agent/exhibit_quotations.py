@@ -35,7 +35,7 @@ def selection_schema(choices):
            else Annotated[str, Field(pattern=r"^p[0-9]+\.[0-9]+/[0-9]+$")])
     return create_model("QuotedEvidence", __base__=SentenceSelection, sentence_ids=(
         list[key], Field(min_length=1, max_length=2, description=(
-            "One or two distinct, self-contained sentences to publish verbatim. "
+            "One or two distinct, self-contained source excerpts to publish verbatim. "
             "Copy their exact keys from display_sentences. Do not supply text or infer causality."
         ))))
 
@@ -47,6 +47,44 @@ _DEPENDENT = re.compile(
     r"but|and|in contrast|by contrast|on the other hand|the (?:change|increase|decrease) (?:was|is))\b",
     re.I,
 )
+
+
+def dated_explanation(page_text, text):
+    """Quote an entire paragraph of dated changes with their dependent explanations.
+
+    The source itself owns all attribution. Never extract a reason on its own,
+    split a progression at 'further', or paraphrase an incidental clause as a cause.
+    """
+    raw = ' '.join(text.split())
+    if (not 12 <= len(raw) <= 580 or not raw[0].isupper() or _DEPENDENT.match(raw)
+            or not re.search(r'\. (?:The|This) (?:increase|decrease) ', raw)
+            or re.search(r'\.{3,}|\t|\n\s*\n', text)):
+        return None
+    paragraphs = [' '.join(s.split()) for s in re.split(r'\n\s*\n', page_text)]
+    if paragraphs.count(raw) != 1 or ' '.join(page_text.split()).count(raw) != 1:
+        return None
+    index = paragraphs.index(raw)
+    if index+1 < len(paragraphs) and _DEPENDENT.match(paragraphs[index+1]):
+        return None
+    parts = [s.text for s in _statements(Reference(0, 0, len(raw), raw))]
+    if len(parts) not in (2, 4) or ' '.join(parts) != raw:
+        return None
+    topic = None
+    for event, follow in zip(parts[::2], parts[1::2], strict=True):
+        change = re.fullmatch(r'(?P<name>[^.,;:!?]{2,140}?) (?P<again>further )?'
+                              r'(?P<verb>increased|rose|grew|decreased|declined|fell) '
+                              r'(?:from|to) .*\b(?:19|20)\d{2}\.', event)
+        if not change or change['again'] and topic is None:
+            return None
+        if topic is not None and change['name'] != topic:
+            return None
+        topic = change['name']
+        direction = 'increase' if change['verb'] in {'increased', 'rose', 'grew'} else 'decrease'
+        if not re.fullmatch(r'(?:The|This) ' + direction + r' (?:was|is) '
+                            r'(?:(?:mainly|primarily|largely|principally) )?'
+                            r'(?:due to|attributable to|driven by|explained by) .+\.', follow):
+            return None
+    return raw
 
 
 def sentence_menu(source, passages):
@@ -61,6 +99,11 @@ def sentence_menu(source, passages):
                 or original[start:stop] != text):
             raise ValueError("Stale source coordinates for an exhibit quotation")
         paragraph = Reference(page, start, stop, text)
+        if dated_explanation(original, text):
+            identifier = f"{key}/1"
+            options[identifier] = Quotation(sentence_id=identifier, passage=key, page=page,
+                                              start=start, end=stop, text=text)
+            continue
         for number, sentence in enumerate(_statements(paragraph), 1):
             raw = sentence.text
             if (not 12 <= len(raw) <= 580 or not raw[0].isupper()

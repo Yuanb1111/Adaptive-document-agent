@@ -15,7 +15,7 @@ from adaptive_document_agent.services.llm.exceptions import PrivacyViolationErro
 from .summary_read_binding import bind_reading, line_coverage, missing_ranges, reconcile_layout
 from .prompting import untrusted_document_message
 from adaptive_document_agent.services.llm.exceptions import LLMStructuredOutputError, LLMResponseError, LLMTransportError
-from .summary_read_request import reading_failure_kind, reading_request
+from .summary_read_request import SummarySourceBindingError, reading_failure_kind, reading_request
 from .summary_protocol import source_payload, uses_scopes
 
 
@@ -174,6 +174,9 @@ _EVIDENCE = (
     'Keep blank padding within a neighbouring range where possible. Do not mistake the preceding '
     'blank line for a heading or reference. Include the actual fragment containing the text. '
     'When a sentence wraps, include the fragment containing its end in the same part. '
+    'If a sentence starts or ends outside this block, retain the fragment as content with '
+    'facts=[] and flag the incomplete sentence in reading_note. Never complete it using another '
+    'page, a nearby table or a guessed date, even when the continuation seems obvious. '
     'Keep a table with its introduction, headers and notes where they form one subsection. '
     'Never calculate positions or copy the refs into evidence. Each fact declares its own evidence, '
     'one continuous, unambiguous verbatim passage inside the part. Include the complete statements '
@@ -246,6 +249,21 @@ def _read_batch_impl(gateway, result, blocks, cancelled: Event) -> ReadOutcome:
             try:
                 response = reading_request(gateway, messages, SummaryReadBatch, blocks, cancelled, record,
                                            whole_batch=True, result=result)
+            except SummarySourceBindingError:
+                # Physical quote/partition errors arise before bind_reading.
+                # Use the same single reread as semantic failures. No partial
+                # proposal, inferred endpoint or adjacent source is accepted.
+                if attempt:
+                    raise
+                record['source_reread_requested'] = True
+                feedback = dict(errors=record['errors'], submitted=record['submitted'])
+                messages = messages[:2] + [untrusted_document_message(json.dumps(feedback, ensure_ascii=False)),
+                    dict(role='user', content='Re-read the original supplied fragments and return the entire '
+                         'partition in source order. Use only issued starts within their own block. '
+                         'An evidence quote must occur exactly once inside its assigned part, including '
+                         'punctuation. For a repeated, incomplete or uncertain passage, use content with '
+                         'facts=[] and describe its limits. Do not complete a sentence across blocks.')]
+                continue
             except LLMResponseError as exc:
                 failure = record.get('format_repair', {})
                 if (attempt or failure.get('status') != 'failed' or isinstance(exc, LLMTransportError)

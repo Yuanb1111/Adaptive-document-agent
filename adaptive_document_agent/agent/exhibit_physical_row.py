@@ -52,6 +52,21 @@ def _body_row(page, table, printed):
         raise ValueError("The entire row must be uniquely identifiable inside the original table")
 
 
+def _literal_line(page, source, printed):
+    """Match the entire row. A dot leader may only separate its label from its first value."""
+    label = ' '.join(printed[0].split())
+    values = ' '.join(' '.join(cell or '' for cell in printed[1:]).split())
+    pattern = re.compile(re.escape(label) + r' (?:(?:\. ){3,})?' + re.escape(values))
+    def matches(lines):
+        return [line for raw in lines if pattern.fullmatch(line := ' '.join(raw.split()))]
+    hits = matches(page.text.splitlines())
+    if len(hits) != 1:
+        return False
+    if source.raw_body_lines:
+        return hits == matches(source.raw_body_lines)
+    return hits == [label + ' ' + values]
+
+
 def verify_printed_row(page, table, index, *, wrapped=False, full_table=False):
     """Keep raw and reconstructed cells, dates and labels on one physical source row."""
     copies = [table]
@@ -81,9 +96,7 @@ def verify_printed_row(page, table, index, *, wrapped=False, full_table=False):
         if wrapped:
             _wrapped_line(page, source, printed)
             continue
-        tokens = " ".join(c or "" for c in printed).split()
-        if (sum(line.split() == tokens for line in page.text.splitlines()) != 1
-                or source.raw_body_lines and sum(line.split() == tokens for line in source.raw_body_lines) != 1):
+        if not _literal_line(page, source, printed):
             raise ValueError("Missing or ambiguous literal comparison row on the cited page")
 
 

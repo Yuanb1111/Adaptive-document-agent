@@ -24,7 +24,8 @@ from .numeric_parser import parse_number
 from .column_roles import explicit_percentage, intrinsic_percentage
 from .normalizer import infer_unit_defaults
 from .unit_evidence import cell_unit_defaults
-from .comparison_context import table_comparison_contexts, with_comparison_context
+from .comparison_context import (framed_sections, nested_section_rows, section_boundaries,
+                                 table_comparison_contexts, with_comparison_context)
 
 _PERIOD = re.compile(r"(?i)^(?:FY\s*)?(?:19|20)\d{2}$|^Q[1-4]\s*(?:19|20)?\d{2}$")
 _GENERIC_LABELS = {"total", "current", "deferred", "other", "net", "subtotal", "amount", "value"}
@@ -69,6 +70,10 @@ class ObservationExtractor:
         ]
         column_metric_mode = len(set(meaningful_header_list)) >= 2
         comparison_contexts = table_comparison_contexts(table)
+        frames = framed_sections(table)
+        nested = nested_section_rows(table)
+        frames.update(nested)
+        boundaries = section_boundaries(table)
         from .source_axes import row_axes
         from .source_measures import record_labels, summary_fields
         wrapped = record_labels(table)
@@ -76,6 +81,8 @@ class ObservationExtractor:
         axes = row_axes(table)
         current_section: str | None = None
         for row_index, row in enumerate(table.rows):
+            if row_index in boundaries or (row_index in frames and frames[row_index] is None):
+                current_section = None
             if row.alignment_status == "ambiguous":
                 # Preserve unresolved cells in the source table. Never shift
                 # them into year/percentage slots merely to emit observations.
@@ -112,6 +119,7 @@ class ObservationExtractor:
                     continue
                 # Operators are not semantic parent metrics. Keep their raw
                 # source row without prefixing all subsequent results with Add.
+                label = re.sub(r"(?:\s*\.){2,}$", "", label).rstrip()
                 current_section = None if re.fullmatch(r"(?i)(?:add|less|adjustments?(?: for)?|加|减|调整)[:：]?", label.strip()) else label.rstrip(":")
                 continue
             if not label:
@@ -135,11 +143,14 @@ class ObservationExtractor:
 
             # Category / hierarchy detection
             is_category_under_metric = False
-            if current_section:
+            if current_section and row_index not in nested:
                 sec_sem = classify_metric(current_section)
                 if (sec_sem.is_currency or sec_sem.is_percentage) and not re.search(r"(?i)\b(?:related to|for|from|by)\s*$", current_section):
                     is_category_under_metric = True
 
+            # Preserve the literal child label and semantic role. A repeated
+            # parent qualifies the source scope without renaming the metric.
+            source_section = frames.get(row_index, current_section)
             for column in numeric_columns:
                 header = table.headers[column] if column < len(table.headers) else f"column_{column + 1}"
                 row_period = row.column_periods[column] if column < len(row.column_periods) else None
@@ -155,7 +166,14 @@ class ObservationExtractor:
                 dimensions.update(axes.get(row_index, {}))
                 cat_dims.update(axes.get(row_index, {}))
 
-                if column in summaries:
+                if (table.headers[0].casefold() == "cagr" and is_pct_col and period
+                        and re.fullmatch(r"(?:19|20)\d{2}E?[-–—](?:19|20)\d{2}E?", period, re.I)
+                        and any(len(tier) > column and (tier[0] or "").casefold() == "cagr"
+                                and tier[column] == period for tier in table.raw_header_cells)):
+                    metric = f"{clean_label} CAGR"
+                    dimensions.update(column_role="percentage", chart_reported_cagr=clean_label)
+                    header = f"CAGR {period}"
+                elif column in summaries:
                     metric = f"{clean_label}: {summaries[column]}"
                     dimensions["column_role"] = table.column_types[column]
                 elif column_metric_mode and self._meaningful_header(header):
@@ -194,8 +212,8 @@ class ObservationExtractor:
                     else:
                         metric = f"{clean_label}: {header}" if self._meaningful_header(header) else clean_label
                         dimensions["column_role"] = "amount"
-                    if current_section:
-                        dimensions["section"] = current_section
+                    if source_section:
+                        dimensions["section"] = source_section
 
                 if is_deduction:
                     dimensions["row_operator"] = "subtractive"
@@ -204,6 +222,9 @@ class ObservationExtractor:
                     dimensions["period_basis"] = basis
                 if table.context_label:
                     dimensions["table_context"] = table.context_label
+                if group := table.positioned_column_groups.get(column):
+                    dimensions["column_group"] = cat_dims["column_group"] = group
+                    header = " ".join(part for part in (group, period, header) if part)
 
                 item = self._make(
                     table,
@@ -216,7 +237,7 @@ class ObservationExtractor:
                     column_label=header,
                     column=column,
                     is_deduction=is_deduction,
-                    current_section=current_section,
+                    current_section=source_section,
                 )
                 if item:
                     output.append(with_comparison_context(item, comparison_contexts))
@@ -253,8 +274,15 @@ class ObservationExtractor:
         value = number.value
         col_type = table.column_types[column] if (column is not None and column < len(table.column_types)) else "unknown"
         source_units = cell_unit_defaults(table, row_index, column_label, column)
-        row_units = infer_unit_defaults(table.rows[row_index].cells[0] or "")
+        row_label = table.rows[row_index].cells[0] or ""
+        row_units = infer_unit_defaults(row_label)
         column_units = infer_unit_defaults(column_label or "")
+        if source_units.unit == "count" and col_type == "count":
+            from .unit_evidence import MONEY_BAND
+            # An amount range describes who is counted. Its currency and
+            # thresholds are neither the measure nor a scale on the count.
+            if MONEY_BAND.fullmatch(row_label) and not number.currency and not column_units.currency:
+                row_units = infer_unit_defaults("")
         local_currency = number.currency or row_units.currency or column_units.currency
         column_currency = (
             table.column_currencies[column]
@@ -284,6 +312,11 @@ class ObservationExtractor:
         # a table's monetary default, while a conflicting cell/row unit is kept.
         count_metric = is_explicit_count_metric(metric) or classify_metric(metric).unit_family == "count"
         is_count = count_metric or (col_type == "count" and not is_monetary_item)
+        if (is_count and not local_currency and row_units.scale
+                and (declared := re.search(r"(?i)\(in (?:thousands?|millions?|billions?)\)$", row_label))):
+            from .unit_evidence import CellUnitDefaults
+            source_units = CellUnitDefaults(unit="count", scale=row_units.scale, raw_unit=declared[0],
+                                            allow_column_defaults=False)
         monetary_evidence = is_monetary_item or bool(local_currency or column_currency or source_units.currency) or unit == "currency" or source_units.unit == "currency"
 
         if source_units.unit == "compound":
@@ -410,7 +443,7 @@ class ObservationExtractor:
             table_id=table.table_id,
             row_label=table.rows[row_index].cells[0],
             column_label=column_label,
-            extraction_method="digital_table",
+            extraction_method="digital_chart_cell" if dimensions and "chart_reported_cagr" in dimensions else "digital_table",
             confidence=confidence,
         )
 

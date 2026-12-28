@@ -4,6 +4,19 @@ import re
 _SCOPE = re.compile(r'(?i)(?<!\w)(?:the\s+)?(?P<label>group|company|consolidated|standalone)(?!\w)|集团|集團|本公司|母公司|合并|合併')
 
 
+def unit_qualified_title(lines):
+    """Retain a literal heading directly above a parenthesized unit declaration."""
+    if (len(lines) < 3 or not re.fullmatch(r'(?i)\(expressed in [\w$£€¥ ,.-]{1,60}\)', lines[1])
+            or not re.fullmatch(r'[^\W\d_][\w &/–-]{2,110}', lines[0])
+            or not any(len(re.findall(r'\b(?:19|20)\d{2}\b', line)) >= 2 for line in lines[2:])):
+        return None
+    # Do not treat a reference to another entity in a sentence as the owner.
+    scopes = list(_SCOPE.finditer(lines[0]))
+    if scopes and (len(scopes) != 1 or scopes[0].start() != 0):
+        return None
+    return lines[0]
+
+
 def literal_reporting_scope(text):
     matches = list(_SCOPE.finditer(text or ''))
     if len(matches) != 1:
@@ -31,6 +44,13 @@ def table_reporting_scope(table, row_index, column, section=None):
     if 0 <= row_index < len(table.rows) and table.rows[row_index].cells:
         candidates.append(table.rows[row_index].cells[0])
     candidates.append(section)
+    if table.source_layout_status == 'checked':
+        # An isolated ownership heading in the stub spans the schedule, not
+        # just its first value column. Never project a sibling's owner.
+        owners = {row[0] for row in table.raw_header_cells if row and not any(row[1:])
+                  and row[0] in table.raw_header_lines and literal_reporting_scope(row[0])}
+        if len(owners) == 1:
+            candidates.extend(owners)
     candidates.extend([table.table_title, table.context_label])
     for text in candidates:
         scope = literal_reporting_scope(text)

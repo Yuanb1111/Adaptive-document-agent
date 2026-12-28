@@ -38,6 +38,11 @@ class ExtractedTable(BaseModel):
     # For a positioned unit tier, only these columns have their own % marker.
     # An empty mapping means that the tier exists but no placement was certain.
     positioned_percent_headers: dict[int, str] | None = None
+    # Complete, literal group names above independently ruled date columns.
+    positioned_column_groups: dict[int, str] = Field(default_factory=dict)
+    positioned_column_units: dict[int, str] = Field(default_factory=dict)
+    # Raw row offsets with separate upper and lower rules on each value column.
+    ruled_row_boundaries: list[int] = Field(default_factory=list)
     raw_header_spans: list[tuple[int, int, int]] = Field(default_factory=list)
     raw_body_lines: list[str] = Field(default_factory=list)
     raw_context_lines: list[str] = Field(default_factory=list)

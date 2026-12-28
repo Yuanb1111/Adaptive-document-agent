@@ -199,8 +199,9 @@ def repair_retained_source_copy(gateway, result, previous=None, *, driver_wordin
         validate_authored_pages(selection, context, result, judgments=judgments)
     except AuthoredPageErrors as failure:
         if planned:
-            if (driver_wording_only or not failure.message_directions
-                    or failure.message_directions.keys() != failure.by_insight.keys()
+            editable = failure.message_directions.keys() | failure.source_context_errors.keys()
+            if ((driver_wording_only and failure.message_directions) or not editable
+                    or editable != failure.by_insight.keys()
                     or not failure.by_insight.keys() <= revised.keys()
                     or getattr(getattr(gateway, "settings", None), "stop_on_first_error", False)):
                 raise
