@@ -68,12 +68,18 @@ def upload(st, readiness):
             source_only = st.radio(
                 "输出方式", ["研究报告与 PPT", "仅生成原文幻灯片"], horizontal=True,
                 help="仅生成原文幻灯片时，PDF 仍会上传至本站，但不会发送给模型。") == "仅生成原文幻灯片"
+            structure = st.radio("报告结构", ["16 页投资研究（中文）", "自动选题"], horizontal=True,
+                                 disabled=source_only, help="投资研究按业务问题定位原文，自动选题按文件内容安排结构。")
             focus = st.text_area("研究重点与输出要求", height=88, max_chars=6000, disabled=source_only,
                                  placeholder="例如，用中文分析收入质量、现金流和主要风险。",
                                  help="请在上传前设置。上传后修改研究要求会启动新的分析。")
             review = st.toggle("先确认分析页码", value=False, disabled=source_only,
                                help="开启后需手动确认页码，默认上传后立即分析。")
-            st.caption("Luna 提取原文，Terra 核对指标和争议，Sol 规划报告并复核关键结论。")
+            guided = structure == "16 页投资研究（中文）" and not source_only
+            if guided:
+                st.caption("Luna 定位原文和检查遗漏，Terra 核对财务口径，Sol 复核投资判断和反证。")
+            else:
+                st.caption("Luna 提取原文，Terra 核对指标和争议，Sol 规划报告并复核关键结论。")
             st.caption(f"每份 PDF 由站点承担最多 US$5，含重试和修改。分析限时 {analysis_limit_seconds() / 60:g} 分钟，"
                        "超时后保留已有结果，已发送的请求仍可能计费。PPT 最多 20 页。")
             render_settings(st)
@@ -93,7 +99,7 @@ def upload(st, readiness):
                 st.info("文档内容将发送至 OpenAI，请只上传可分享的文件。")
             uploaded = st.file_uploader("上传一份 PDF", type=["pdf"], key=FILE_KEY,
                                         label_visibility="collapsed", accept_multiple_files=False)
-    return uploaded, focus, review, source_only
+    return uploaded, focus, review, source_only, "investment-review" if guided else None
 
 
 def failure_message(result, message):
@@ -105,6 +111,8 @@ def failure_message(result, message):
         return "本轮分析已超时，已保留现有数据。"
     if stage == 'executive_brief':
         return "研究摘要未通过核验，已保留原文和分析数据。"
+    if stage == 'research_review':
+        return "研究稿未通过全部审阅，已保留原文、草稿和审阅记录。"
     if stage == 'extraction':
         details = result.failure_details or {}
         pages = details.get("source_pages") or details.get("pages") or []

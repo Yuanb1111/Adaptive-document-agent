@@ -10,7 +10,7 @@ from adaptive_document_agent.utils.ids import stable_id
 from .normalizer import infer_unit_defaults
 from .column_roles import explicit_percentage
 from .borderless_layout import source_lines, column_anchors, header_supported_anchors, align_sparse_values, geometric_headers, is_wrapped_label, geometric_audit_statuses
-from .period_header_geometry import crossed_snapshot_periods, geometric_periods, MONTH_DURATION, month_count
+from .period_header_geometry import crossed_snapshot_periods, geometric_periods, MONTH_DURATION, month_count, period_header_start
 from .table_footnotes import starts_numbered_notes
 from .borderless_header_bands import (
     calendar_row, captioned_fields, dated_column_groups, dated_measure_units, ruled_field_labels,
@@ -80,8 +80,9 @@ class BorderlessTableExtractor:
                          and re.match(r"(?i)^(notes?|references?|refs?\.?|附注|附註)\s+(?=(?:19|20)\d{2})", lines[year_index]))
             measure_count = maximum_values - int(bool(reference))
             periods = self._expand_periods(years, measure_count, lines, year_index)
+            start = period_header_start(lines, year_index) if year_index is not None else 0
             if year_index is not None and all(_YEAR.fullmatch(year) for year in years):
-                resolved = geometric_periods(sources[max(0, year_index-4):year_index], sources[year_index], measure_count)
+                resolved = geometric_periods(sources[start:year_index], sources[year_index], measure_count)
                 if resolved:
                     periods = resolved
             headers = self._headers(lines, year_index, group[0].line_index, maximum_values)
@@ -138,7 +139,8 @@ class BorderlessTableExtractor:
             if year_index is not None:
                 from .grouped_unit_headers import qualified_year_periods
                 periods = qualified_year_periods(sources[year_index], sources[max(0,year_index-3):year_index], periods)
-            audit_statuses = (geometric_audit_statuses(header_sources, sources[year_index], measure_count)
+            audit_statuses = (geometric_audit_statuses(header_sources, sources[year_index], measure_count,
+                                                       crossed_anchors=anchors if crossed else None)
                               if year_index is not None else ["unknown"] * maximum_values)
             if reference:
                 periods = [None, *periods]
@@ -152,13 +154,13 @@ class BorderlessTableExtractor:
             raw_rows = [list(cells) for cells, _, _ in raw_specs]
             if vertical_header is not None:
                 raw_rows.insert(0, [sources[vertical_header].text, *([None] * maximum_values)])
-            raw_header_sources = (sources[max(0, year_index-4):group[0].line_index] if year_index is not None
+            raw_header_sources = (sources[start:group[0].line_index] if year_index is not None
                                   else header_sources)
             from .comparison_context import movement_subject
             title_lines = []
             if year_index is not None and year_index >= 5:
                 # A two-line title can straddle the retained header window.
-                extra = lines[max(0,year_index-6):year_index-4]
+                extra = lines[max(0,year_index-6):start]
                 current = " ".join(s.text for s in raw_header_sources)
                 if not movement_subject(current) and movement_subject(" ".join([*extra, current])):
                     title_lines = extra
@@ -416,6 +418,10 @@ class BorderlessTableExtractor:
         duplicate_at = next((index for index, year in enumerate(years) if year in years[:index]), None)
         dates = BorderlessTableExtractor._date_labels(context)
         month_match = re.search(MONTH_DURATION, context, re.I)
+        if year_index is not None and any(re.fullmatch(r'\s*months?(?:\s+ended)?\s*', line, re.I)
+                                          for line in lines[max(0, year_index-4):year_index]):
+            # The count on a separate tier needs geometric ownership.
+            return [None] * width
         if re.search(r"\byears\s*ended\b", context) and month_match:
             # A repeated year alone cannot locate a boundary between two
             # year groups. Require the positions of both printed superheaders.

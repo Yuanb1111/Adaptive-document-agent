@@ -338,7 +338,14 @@ def validate_executive_brief(brief: ExecutiveBrief, result: PipelineResult, *,
         # cannot repeat.  Add only the exact resolved values, not every number
         # from a percentage-bearing page.
         allowed.update(value + '%' for value in source_percentages)
-        claimed = literal_quantity_numbers(table_context.numeric_claim_text(claim_text))
+        numeric_text = claim_text
+        if "月" in claim_text and getattr(result, "guided_report", None):
+            from adaptive_document_agent.agent.guided.reading import quoted_calendar_text
+            try:
+                numeric_text = quoted_calendar_text(claim_text, item.evidence, result)
+            except ValueError as exc:
+                errors.append(f"{item.label}: {exc}")
+        claimed = literal_quantity_numbers(table_context.numeric_claim_text(numeric_text))
         if claimed - allowed:
             errors.append(f'{item.label}: unsupported numeric claims {sorted(claimed - allowed)}.')
         for currency, value, unit in sorted(_quantities(claim_text)):

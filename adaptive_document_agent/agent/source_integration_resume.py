@@ -44,6 +44,21 @@ def editable_rejected_sections(draft, verdicts, original_count, *, allow_full_ca
     return sorted(rejected)
 
 
+def first_addition_repair(previous, draft, verdicts, original_count):
+    """Allow a first edit of newly included copy after the last spare slot fills."""
+    if not previous or len(draft.additions) != min(4, 7 - original_count):
+        return []
+    prior, old_verdicts = previous
+    newly_written = {d.section_id for d in prior.decisions if d.disposition != 'include'
+                      and not old_verdicts[d.section_id].accepted}
+    if not newly_written:
+        return []
+    # All affected items must be editable together without touching a single
+    # accepted sibling. Reassignment of an existing inclusion is not progress.
+    editable = editable_rejected_sections(draft, verdicts, original_count, allow_full_capacity=True)
+    return editable if newly_written.intersection(editable) else []
+
+
 def rejected_addition_sections(previous, retained, checks, original_count):
     """Return edit scopes only after the caller matched and validated the draft.
 

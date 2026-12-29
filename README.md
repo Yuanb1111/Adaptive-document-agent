@@ -14,7 +14,7 @@ python -m streamlit run app.py
 ```
 
 1. On [IPO Insight](https://ipo-insight.streamlit.app/), click **Upload** or drop one PDF to start. No login or API key is required for sponsored uploads. Document content goes to OpenAI. Upload only material you may share. On a self-managed installation, configure the provider in the sidebar.
-2. To set a focus, output language or page review, open **分析设置** before uploading. Otherwise analysis starts automatically.
+2. Open **分析设置** before uploading to choose the report structure, set a focus or review the proposed pages. Sponsored uploads default to **16 页投资研究（中文）**. Choose **自动选题** for an outline based on the document and your language instructions.
 3. Download the editable deck and generate the PDF report. Open **分析数据与其他格式** for Markdown, CSV and JSON. The **模型用量** table shows per-model input and output tokens and estimated costs, including when analysis stops. Verified PowerPoint export requires a local slide renderer such as LibreOffice Impress.
 
 [零基础上手手册 (中文 PDF)](static/IPO_Insight_Quick_Start_CN.pdf) · [Report customization](docs/REPORT_CUSTOMIZATION.md)
@@ -34,6 +34,8 @@ Click the lightning bolt beside **Model** to turn Fast on for supported OpenAI m
 Set `LOCAL_ONLY=true` for either local configuration. Model requests are restricted to loopback endpoints, and a local failure stops the run. Keep API keys out of Git. Public deployments use visitor keys by default with `PUBLIC_DEPLOYMENT=true`. Operators can [enable sponsored uploads](docs/FOURIER_STREAMLIT_UI.md#deployment) with a private Streamlit secret. This fixes the OpenAI routes and shares a US$5 ceiling across requests for the same PDF.
 
 ## How analysis works
+
+The [16-page investment review](docs/GUIDED_RESEARCH.md) uses a configurable set of research questions. The agent locates relevant sections in each PDF, reads the surrounding explanations and selects rows from the original tables. For sponsored uploads, Luna drafts the 12 research pages. Sol writes the investment summary and conclusion using the cited passages and original rows. Terra independently checks financial evidence and challenges both decisions. Luna, Terra and Sol must approve the same version of every slide. The deck uses the Fourier template, editable exhibits and page references. Speaker notes include original excerpts and cell coordinates.
 
 The parser extracts page text and tables into observations that retain raw values, units, periods and source locations. The model uses the shared `LLMGateway` to select and explain useful analyses. Python performs the calculations and checks units, periods and evidence. Before export, PowerPoint checks the slide contents and renders each page to check layout. [Architecture and data model](docs/MASTER_PROMPT.md)
 

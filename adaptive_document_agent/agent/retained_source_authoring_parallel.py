@@ -15,7 +15,8 @@ from adaptive_document_agent.utils.record_encoding import encode_records,INSTRUC
 from .prompting import untrusted_document_message
 from .retained_page_sources import RetainedPage, authored_copy_limit
 from .retained_selection_request import selection_request
-from .retained_category_scope import CHECK_RULES, bind_category_checks, checked_schema, scope_passages
+from .retained_category_repair import bind_writer_checks
+from .retained_category_scope import CHECK_RULES, checked_schema, scope_passages
 
 
 _ReadingPage = Annotated[int, Field(gt=0, strict=True)]
@@ -347,7 +348,7 @@ def author_selected_pages(gateway, result, packet, aliases, requirements, author
             page=selection_request(gateway,own_messages,schema,current,0,
                                    max_tokens=12000,capacity_tokens=20000)
             if options:
-                page=bind_category_checks({iid: page}, options, page.category_checks, result=current)[iid]
+                page=bind_writer_checks(gateway, current, {iid: page}, options, page.category_checks)[iid]
         except Exception as exc:error=exc
         return iid,page,current.validation_warnings,error
     with ThreadPoolExecutor(max_workers=min(8, getattr(gateway, 'discovery_workers', 8), len(order))) as pool:

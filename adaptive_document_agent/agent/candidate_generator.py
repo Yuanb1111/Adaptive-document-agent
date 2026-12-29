@@ -83,7 +83,8 @@ class AnalysisCandidateGenerator:
             support = min(len(valid), 30)
             return relevance, confidence, periods, support, candidate.id
 
-        return sorted(candidates, key=priority, reverse=True)[:maximum]
+        from .candidate_review import review_window
+        return review_window(candidates, index, priority, maximum)
 
     def _period_candidates(self, metric: str, observations: list[Observation]) -> list[AnalysisCandidate]:
         observations = sorted(observations, key=lambda item: period_sort_key(item.period))

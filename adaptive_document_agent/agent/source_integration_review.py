@@ -352,7 +352,7 @@ def review_supplementary_sources(gateway, result, brief, *, progress=None, previ
         audit['corrections_used'] = budget
         prior_review = None
         retained = _retry_draft(previous, result, brief, checks, pages)
-        from .source_integration_resume import (editable_rejected_sections, rejected_addition_sections,
+        from .source_integration_resume import (editable_rejected_sections, first_addition_repair, rejected_addition_sections,
                                                 rejected_matching_proposal, retry_unreviewed_source_table)
         scoped_retry = rejected_addition_sections(previous, retained, checks, len(brief.items))
         notes = _revision_notes(previous, context)
@@ -390,7 +390,7 @@ def review_supplementary_sources(gateway, result, brief, *, progress=None, previ
                         entry['recovered_writer_table'] = True
                     else:
                         draft = revise_reopened_additions(gateway, messages, prior_review[0], scoped_retry[1],
-                                                          len(brief.items), entry)
+                                                          len(brief.items), entry, verdicts=prior_review[1])
                 elif attempt and (append_sections := audit['attempts'][-2].get('append_only_sections')):
                     from .source_integration_append import append_reviewed_findings
                     draft = append_reviewed_findings(gateway, prior_review[0], prior_review[1], append_sections,
@@ -398,7 +398,7 @@ def review_supplementary_sources(gateway, result, brief, *, progress=None, previ
                 elif attempt and (edit_sections := audit['attempts'][-2].get('reopened_sections')
                                   or audit['attempts'][-2].get('capacity_repair_sections')):
                     draft = revise_reopened_additions(gateway, messages, prior_review[0], edit_sections,
-                                                      len(brief.items), entry)
+                                                      len(brief.items), entry, verdicts=prior_review[1])
                 elif pending_copy is not None:
                     draft = shorten_additions(gateway, messages, SourceIntegrationDraft, pending_copy,
                         entry, len(brief.items), sentence_compress=length_progress_used,
@@ -411,7 +411,7 @@ def review_supplementary_sources(gateway, result, brief, *, progress=None, previ
                     # instead of regenerating a larger, overflowing brief.
                     rejected = sorted(sid for sid, verdict in prior_review[1].items() if not verdict.accepted)
                     draft = revise_reopened_additions(gateway, messages, prior_review[0], rejected,
-                                                      len(brief.items), entry)
+                                                      len(brief.items), entry, verdicts=prior_review[1])
                 elif attempt == 0 and retained is not None:
                     draft = retained
                     entry['recovered_proposal'] = True
@@ -502,6 +502,13 @@ def review_supplementary_sources(gateway, result, brief, *, progress=None, previ
                         # A strict decrease in rejected sections earns one
                         # targeted final edit. Keep the accepted additions locked.
                         entry['reopened_sections'] = sorted(rejected)
+                    elif (semantic_corrections == 1
+                          and not getattr(getattr(gateway, 'settings', None), 'stop_on_first_error', False)
+                          and (fresh := first_addition_repair(prior_review, draft, verdicts, len(brief.items)))):
+                        # A previously covered/omitted section now has its first
+                        # audience copy. A length fix did not address its meaning.
+                        entry['reopened_sections'] = fresh
+                        entry['first_inclusion_repair'] = True
                     elif semantic_corrections == 1 and prior_review is not None and entry.get('capacity_repair_sections'):
                         from .source_integration_append import can_append_after_review
                         if can_append_after_review(prior_review, draft, verdicts, rejected, len(brief.items)):

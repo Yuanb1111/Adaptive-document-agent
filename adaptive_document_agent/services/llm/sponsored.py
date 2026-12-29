@@ -12,7 +12,7 @@ from .document_budget import LUNA, SOL, TERRA, USD, Ledger
 from .exceptions import LLMConfigurationError
 
 
-# Only evidence subsets and already selected conclusions go to review models.
+# Bounded evidence subsets feed the decision writers and review models.
 # An upload, optional instructions and PDF text cannot set a stage or operation.
 _REVIEW = {
     ("semantic", "SemanticResolution"): TERRA,
@@ -20,6 +20,10 @@ _REVIEW = {
     ("presentation", "TargetedMeaningResolution"): TERRA,
     ("report", "BriefClaimDirectionReview"): TERRA,
     ("report", "SourceIntegrationReview"): TERRA,
+    ("report", "OutlineSynthesis"): SOL,
+    ("report", "OutlineConclusion"): SOL,
+    ("report", "OutlineSourceReview"): TERRA,
+    ("report", "OutlineDecisionReview"): SOL,
     ("report", "DecisionComparisonRevision"): TERRA,
     ("report", "DecisionComparisonCopy"): TERRA,
     ("report", "ReportPlan"): SOL,

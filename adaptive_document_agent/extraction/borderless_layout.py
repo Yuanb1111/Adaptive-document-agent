@@ -205,7 +205,8 @@ def geometric_headers(lines: list[SourceLine], anchors, fallback: list[str], *,
     return output
 
 
-def geometric_audit_statuses(lines: list[SourceLine], year_line: SourceLine, width: int) -> list[str]:
+def geometric_audit_statuses(lines: list[SourceLine], year_line: SourceLine, width: int, *,
+                             crossed_anchors=None) -> list[str]:
     """Bind explicit assurance labels to year-column geometry, never to dates.
 
     Unmarked columns remain unknown: an adjacent unaudited label does not
@@ -215,20 +216,27 @@ def geometric_audit_statuses(lines: list[SourceLine], year_line: SourceLine, wid
     years = list(re.finditer(r"\b(?:19|20)\d{2}\b", year_line.text))
     boxes = [year_line.bounds(m.start(), m.end()) for m in years]
     result = ["unknown"] * width
-    if not years or width % len(years) or not all(boxes):
-        return result
-    centers = [(b[0] + b[1]) / 2 for b in boxes]
+    if crossed_anchors is not None:
+        # A proven pair of intersecting date/year bands may have more
+        # columns than printed years. Use only the resolved leaf geometry.
+        centers = crossed_anchors[1]
+        if len(centers) != width:
+            return result
+    else:
+        if not years or width % len(years) or not all(boxes):
+            return result
+        centers = [(b[0] + b[1]) / 2 for b in boxes]
     if len(centers) < 2:
         return result
     gap = min(b - a for a, b in zip(centers, centers[1:]))
     if gap <= 0:
         return result
-    repeat = width // len(years)
-    statuses = [set() for _ in years]
+    repeat = width // len(centers)
+    statuses = [set() for _ in centers]
     for line in lines:
         for match in re.finditer(r"\b(?:unaudited|audited)\b", line.text, re.I):
             bounds = line.bounds(match.start(), match.end())
-            if not bounds:
+            if not bounds or (crossed_anchors is not None and bounds[1] - bounds[0] >= gap):
                 continue
             center = sum(bounds) / 2
             near = [i for i, x in enumerate(centers) if abs(x - center) < gap * .4]

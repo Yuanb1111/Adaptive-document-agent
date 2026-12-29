@@ -13,6 +13,7 @@ from .observation import Observation
 from .presentation import PresentationPlan, PresentationTopicSelection
 from .validation import ValidationIssue
 from .customization import RequirementCheck
+from .outline import GuidedReport
 
 
 class Insight(BaseModel):
@@ -65,6 +66,7 @@ class PipelineResult(BaseModel):
     executive_brief: ExecutiveBrief | None = None
     # Approved alternative publication, kept separate from immutable upstream reviews.
     decision_edition: dict[str, object] | None = Field(default=None, exclude_if=lambda v: v is None)
+    guided_report: GuidedReport | None = Field(default=None, exclude_if=lambda v: v is None)
     report_markdown: str = ""
     charts: list[ChartPlan] = Field(default_factory=list)
     validation_warnings: list[ValidationIssue] = Field(default_factory=list)

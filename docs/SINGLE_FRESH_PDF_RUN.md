@@ -7,7 +7,57 @@ Diagnostics record `checkpoint: null`, `resume_supplied: false`, and
 `request_cache_enabled: false` so a reporting continuation cannot be mistaken
 for a new extraction run.
 
+For sponsored runs the local driver writes a separate provider_receipts.json
+after verified responses. It records the request ID and last five project
+characters when available, along with the model, operation, status and token
+counts. Unrecognized or missing IDs stay null. These references stay out of
+the public usage records. They help reconcile requests with platform logs.
+Token-based estimates and pending reservations cannot establish billed spend.
+
+Use `--report-outline investment-review --workers 3` on a new sponsored
+invocation to run the [16-page Chinese brief](GUIDED_RESEARCH.md).
+The same document budget, original-input checks and rendered export gate apply.
+Check `OutlineCopy` for Luna's research drafts and `OutlineSynthesis` and
+`OutlineConclusion` for Sol's writing. Check the timestamps on
+`OutlineCoverageReview`, `OutlineSourceReview` and `OutlineDecisionReview`
+to verify three concurrent readers. A failure before the review stage may
+have Luna and Sol receipts without Terra. The active outline is recorded
+in `run_summary.json`. The per-question decisions and rejected drafts are in
+`analysis_data.json` under `guided_report` when the analysis is available.
+
 ## Bounded corrections within the same invocation
+
+For chart-linked findings, a short excerpt can include a row but omit its
+column headings. The writer and reviewer receive the unique original header
+when the complete row, checked grid and plotted observation match the same
+page. A separate period outside the chart can share the header only when
+each named period has its own verified cell on that same cited row. The
+plotted series, cited row and independent review remain unchanged.
+
+When several findings share a printed category, the writer must explicitly
+account for each eligible passage on each included page. A joint writer or an
+individual page writer can correct a missing, duplicate or misplaced assignment
+once. The correction receives fixed passage/page pairs. A statement with mixed
+valid and invalid owners is reconsidered as a whole. Other independent decisions
+stay fixed even if they refer to the same paragraph. The correction cannot
+select findings, edit the page copy, or grant approval. Refusal, an incomplete
+answer or an invalid merged page still blocks delivery. Stop-on-first-error
+mode preserves the original rejection without a correction request.
+
+The category index excludes a block of table rows only when it can verify the
+unique original grid, exact body, row values and section alignment. The rows,
+source pages and observations remain available to both writer and reviewer.
+Any surrounding prose or uncertain match still requires a model decision.
+
+When an independent review changes a supplementary section from covered or
+omitted to an explicit addition, that new text gets its own first reading.
+If the last available slot is now occupied and the reviewer rejects the new
+text, the writer can make one final edit at the rejected item addresses.
+Each item carries the objections of its own sections. Untouched original
+items, approved additions and the disposition indexes stay fixed. The merged
+brief still requires literal evidence checks and fresh independent verdicts
+for every section. Another rejection blocks delivery. An unchanged set of
+existing inclusions cannot use this correction.
 
 An introductory source read with an overflowing fact list uses its existing
 single format-correction allowance to consolidate only the invalid lists.

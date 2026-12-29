@@ -115,3 +115,61 @@ def test_unresolved_owner_stays_rejected_and_strict_mode_does_not_retry(strict):
         retained_analysis.select_retained_analysis(mock, result)
     assert len(mock.client.calls) == (1 if strict else 2)
     assert retained_analysis.selected_record(result) is None
+
+
+def test_repair_freezes_other_decisions_for_the_same_source_passage():
+    result, _, draft = joint_draft()
+    first, second, third = draft.ordered_insight_ids
+    frozen = check([first], description=None, exclusion_reason='This page already explains shared tickets.')
+    mixed = check([third, 'omitted'])
+    proposal = dict(draft.model_dump(), category_checks=[frozen.model_dump(), mixed.model_dump()])
+    correction = dict(withdraw_invalid_assignments=True, pair_1=dict(description=COPY, exclusion_reason=None),
+                      pair_2=dict(description=COPY, exclusion_reason=None))
+    mock = gateway([proposal, correction, dict(accepted=True, reason='Synthetic source check.')])
+    retained_analysis.select_retained_analysis(mock, result)
+    repair = payload(mock.client.calls[1])
+    assert set(repair['selected_pages']) == {second, third}
+    assert set(repair['category_passages'][0]['insight_ids']) == {second, third}
+    assert repair['rejected_assignments'] == [mixed.model_dump()]
+    audit, = [json.loads(w.message) for w in result.validation_warnings if w.code == 'retained_category_reading']
+    assert audit['decisions'][0] == frozen.model_dump()
+    assert not audit['final_presentation_approval']
+    reviewed = payload(mock.client.calls[2])['proposed_selection']
+    assert reviewed['ordered_insight_ids'] == draft.ordered_insight_ids
+    pages = {d['insight_id']: d['page'] for d in reviewed['decisions'] if d['decision'] == 'include'}
+    assert not pages[first].get('source_context')
+    assert all(pages[iid]['source_context'][0]['description'] == COPY for iid in (second, third))
+
+
+@pytest.mark.parametrize('approved', [True, False])
+def test_owned_author_rechecks_only_its_own_passage_without_rewriting_the_page(approved):
+    from adaptive_document_agent.agent.retained_page_sources import writer_context
+    from adaptive_document_agent.agent.retained_source_authoring_parallel import author_selected_pages
+    result, context, draft = joint_draft()
+    owner, other, _ = draft.ordered_insight_ids
+    decision = next(d for d in draft.decisions if d.insight_id == owner)
+    draft = draft.model_copy(update=dict(ordered_insight_ids=[owner], decisions=[decision]))
+    packet, aliases = writer_context(context)
+    packet.update(category_passages=category_passages(context), source_row_assurance={})
+    original = decision.page.model_dump(mode='json')
+    wrong = dict(original, category_checks=[check([other]).model_dump()])
+    answer = dict(withdraw_invalid_assignments=approved, pair_1=dict(description=COPY, exclusion_reason=None))
+    mock = gateway([wrong, answer])
+
+    def author():
+        return author_selected_pages(mock, result, packet, aliases, [], '', draft, {})
+
+    if approved:
+        bound = author().decisions[0].page
+        assert bound.source_context[0].description == COPY and bound.source_context[0].quote.text == NOTE
+        assert bound.model_dump(exclude={'source_context'}) == {
+            k: v for k, v in original.items() if k != 'source_context'}
+    else:
+        with pytest.raises(CategoryBindingError, match='unrelated'):
+            author()
+    assert [u['operation'] for u in mock.usage] == ['OwnedSourcePage', 'CategoryAssignmentRepair']
+    repair = payload(mock.client.calls[1])
+    assert repair['required_pairs'] == {'pair_1': dict(option_id='category-1', insight_id=owner)}
+    assert repair['selected_pages'] == {owner: original}
+    assert repair['category_passages'][0]['insight_ids'] == [owner]
+    assert not retained_analysis.selected_record(result)

@@ -113,10 +113,10 @@ def export_pptx_with_report(
     prepare_cached_source_scopes(result)
     from .presentation_claim_evidence import prepare_presentation_claims
     prepare_presentation_claims(result)
-    qa = run_comprehensive_qa(result, auto_repair=result.finalization is None)
+    qa = run_comprehensive_qa(result, auto_repair=result.finalization is None and not result.guided_report)
     assert_stable(result)
     qa_finished = perf_counter()
-    if (not force or result.finalization is not None) and qa.has_critical_errors:
+    if (not force or result.finalization is not None or result.guided_report) and qa.has_critical_errors:
         reasons = "\n - ".join(e.message for e in qa.critical_errors)
         raise CriticalQAError(f"PowerPoint export blocked due to critical QA errors:\n - {reasons}", financial_report=qa)
 

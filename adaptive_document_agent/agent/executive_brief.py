@@ -198,6 +198,11 @@ class ExecutiveBriefWriter:
             # policy or condition cited in its interpretation is still absent.
             from .brief_companion_context import add_exhibit_evidence
             add_exhibit_evidence(excerpts, pages, result.presentation_plan.slides, record.get('selection'))
+        from .brief_evidence_blocks import evidence_blocks
+        blocks = evidence_blocks(excerpts)
+        if chart_brief and result.presentation_plan:
+            from .brief_plotted_headers import supply_plotted_headers
+            supply_plotted_headers(excerpts, blocks, result)
         included_topics = [(title, [page for page in source_pages if page in excerpts])
                            for title, source_pages in topic_pages]
         included_topics = [(title, source_pages) for title, source_pages in included_topics if source_pages]
@@ -225,8 +230,6 @@ class ExecutiveBriefWriter:
                    'companion_context_pages': list(companions),
                    'source_excerpts': [{'page': p, 'text': text, 'truncated': len(pages[p]) > len(text)}
                                        for p, text in excerpts.items()]}
-        from .brief_evidence_blocks import evidence_blocks
-        blocks = evidence_blocks(excerpts)
         payload['source_excerpt_scope'] = [
             {'page': row['page'], 'truncated': row['truncated']}
             for row in payload.pop('source_excerpts')]

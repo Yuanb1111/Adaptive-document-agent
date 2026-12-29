@@ -16,6 +16,7 @@ from adaptive_document_agent.extraction.vision_adapter import VisionAdapter
 from adaptive_document_agent.models import AnalysisResult, AnalysisScopePreview, AnalysisTask, DocumentProfile, Observation, ParsedDocument, PipelineResult, ValidationIssue
 from adaptive_document_agent.services.llm import LLMGateway
 from adaptive_document_agent.models.customization import PresentationBudget
+from adaptive_document_agent.models.outline import ReportOutline
 from adaptive_document_agent.services.llm.exceptions import DocumentBudgetExceeded, LLMResponseError, PrivacyViolationError
 from adaptive_document_agent.utils.caching import DiskCache
 from adaptive_document_agent.utils.hashing import sha256_bytes
@@ -62,6 +63,7 @@ class DocumentOrchestrator:
         scope: AnalysisScopePreview | None = None,
         resume: PipelineResult | None = None,
         presentation_budget: PresentationBudget | None = None,
+        report_outline: ReportOutline | None = None,
     ) -> PipelineResult:
         # All background work belongs to this invocation, never to the reusable
         # orchestrator/session. ExitStack also drains it on any primary failure.
@@ -87,15 +89,22 @@ class DocumentOrchestrator:
                 if isinstance(self.gateway, LLMGateway):
                     from .native_preflight import preflight_native_requests
                     preflight_native_requests(self.gateway)
-                result = self._analyse_pdf(
-                    file, settings, progress=timed_progress, analysis_focus=analysis_focus,
-                    scope=scope, resume=resume, presentation_budget=presentation_budget,
-                    resources=resources, run_state=state)
+                if report_outline is not None:
+                    if resume is not None:
+                        raise ValueError("A guided research outline requires a fresh analysis")
+                    from .guided.pipeline import analyse
+                    result = analyse(self, file, outline=report_outline, focus=analysis_focus, scope=scope,
+                                     budget=presentation_budget, progress=timed_progress, state=state)
+                else:
+                    result = self._analyse_pdf(
+                        file, settings, progress=timed_progress, analysis_focus=analysis_focus,
+                        scope=scope, resume=resume, presentation_budget=presentation_budget,
+                        resources=resources, run_state=state)
                 state['result'] = result
                 from adaptive_document_agent.services.pipeline_completion import retain_validation_failure
                 if result.pipeline_state == 'complete':
                     retain_validation_failure(result)
-                if (isinstance(self.gateway, LLMGateway) and result.pipeline_state == 'complete'
+                if (report_outline is None and isinstance(self.gateway, LLMGateway) and result.pipeline_state == 'complete'
                         and result.presentation_plan and result.executive_brief):
                     from .decision_edition import prepare_available_edition
                     prepare_available_edition(self.gateway, result, progress=timed_progress)

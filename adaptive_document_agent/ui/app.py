@@ -191,7 +191,7 @@ def _publish_attempt(st, attempt, scope_key, cache, progress):
 
 
 def _analyse_upload(st, raw_pdf, *, scope_key, analysis_focus, settings, cache, scope=None, force=False, retry=False,
-                    progress=None, presentation_budget=None):
+                    progress=None, presentation_budget=None, report_outline=None):
     """Start one worker per attempt, observing it safely across widget reruns."""
     with _ATTEMPT_LOCK:
         attempts = st.session_state.setdefault("analysis_attempts", {})
@@ -243,7 +243,7 @@ def _analyse_upload(st, raw_pdf, *, scope_key, analysis_focus, settings, cache, 
     elif settings.sponsored and force and st.session_state.get("analysis_result_key") == scope_key:
         previous_result = st.session_state.get("analysis_result")
         scope_usage = [*getattr(previous_result, "llm_usage", []), *scope_usage]
-    resume = _retry_checkpoint(st, scope_key) if retry and not force else None
+    resume = _retry_checkpoint(st, scope_key) if retry and not force and report_outline is None else None
     worker_settings = settings.model_copy(deep=True)
     from adaptive_document_agent.agent.retained_analysis_review import needs_catalog_retry
     if needs_catalog_retry(resume):
@@ -286,6 +286,7 @@ def _analyse_upload(st, raw_pdf, *, scope_key, analysis_focus, settings, cache, 
                                                         cache_enabled=not force),
             orchestrator_factory=DocumentOrchestrator, raw_pdf=raw_pdf, scope_key=scope_key,
             scope=scope, analysis_focus=analysis_focus, cache=cache, resume=resume,
+            report_outline=report_outline,
             presentation_budget=presentation_budget, scope_usage=scope_usage)
     try:
         _start_analysis_worker(work)
@@ -376,13 +377,19 @@ def run_app() -> None:
     if not readiness["ready"]:
         st.warning("PowerPoint export is currently unavailable. Analysis and other download formats remain available.")
     cache = cache_for_session(st.session_state, public_deployment=public_deployment)
+    report_outline = None
     if settings.sponsored:
-        uploaded, analysis_focus, review_scope, source_only = sponsored_page.upload(st, readiness)
+        uploaded, analysis_focus, review_scope, source_only, outline_name = sponsored_page.upload(st, readiness)
+        if outline_name:
+            from adaptive_document_agent.agent.guided import load_outline
+            report_outline = load_outline(outline_name)
     else:
         uploaded, analysis_focus, review_scope, source_only = _custom_upload(st)
     from adaptive_document_agent.services.presentation_requirements import budget_request, fixed_presentation_budget
     presentation_budget = fixed_presentation_budget()
     scope_instructions = budget_request(analysis_focus, presentation_budget)
+    if report_outline is not None:
+        scope_instructions += "\n" + report_outline.model_dump_json()
     if not uploaded:
         return
     raw_pdf = uploaded.getvalue()
@@ -395,7 +402,8 @@ def run_app() -> None:
         from adaptive_document_agent.services.llm.sponsored import bind_upload
         settings = bind_upload(settings, raw_pdf)
     scope_key = _analysis_scope_key(raw_pdf, scope_instructions, settings)
-    scope_key = _restore_reporting_retry(st, raw_pdf, scope_instructions, settings, scope_key) or scope_key
+    if report_outline is None:
+        scope_key = _restore_reporting_retry(st, raw_pdf, scope_instructions, settings, scope_key) or scope_key
     result = st.session_state.get("analysis_result") if st.session_state.get("analysis_result_key") == scope_key else None
     from .processing_progress import ProcessingProgress
     progress = ProcessingProgress(st.empty(), timer=st.empty())
@@ -415,14 +423,14 @@ def run_app() -> None:
             st, raw_pdf, scope_key=scope_key, analysis_focus=analysis_focus,
             settings=settings, cache=cache, progress=progress,
             scope=failure['scope'] if retry_requested and failure else None,
-            retry=retry_requested, presentation_budget=presentation_budget,
+            retry=retry_requested, presentation_budget=presentation_budget, report_outline=report_outline,
         )
     elif retry_requested:
         analysis_attempted = True
         result = _analyse_upload(
             st, raw_pdf, scope_key=scope_key, analysis_focus=analysis_focus,
             settings=settings, cache=cache, scope=failure["scope"], retry=True,
-            progress=progress, presentation_budget=presentation_budget,
+            progress=progress, presentation_budget=presentation_budget, report_outline=report_outline,
         )
     elif review_scope:
         public = settings.sponsored is True
@@ -441,7 +449,7 @@ def run_app() -> None:
                 preview = DocumentOrchestrator(gateway, cache=cache).preview_scope(
                     raw_pdf,
                     progress=update,
-                    analysis_focus=analysis_focus,
+                    analysis_focus=scope_instructions if report_outline else analysis_focus,
                 )
                 st.session_state["analysis_scope"] = preview
                 st.session_state["analysis_scope_key"] = scope_key
@@ -499,7 +507,7 @@ def run_app() -> None:
                 result = _analyse_upload(
                     st, raw_pdf, scope_key=scope_key, analysis_focus=analysis_focus,
                     settings=settings, cache=cache, scope=preview, force=True,
-                    progress=progress, presentation_budget=presentation_budget,
+                    progress=progress, presentation_budget=presentation_budget, report_outline=report_outline,
                 )
         elif result is None and not failure:
             st.info("请先查看并确认分析页码，或关闭「先确认分析页码」自动开始。" if public else
@@ -514,7 +522,7 @@ def run_app() -> None:
         result = _analyse_upload(
             st, raw_pdf, scope_key=scope_key, analysis_focus=analysis_focus,
             settings=settings, cache=cache,
-            progress=progress, presentation_budget=presentation_budget,
+            progress=progress, presentation_budget=presentation_budget, report_outline=report_outline,
         )
     if not analysis_attempted and failure:
         _render_analysis_failure(st, failure, progress)
@@ -558,7 +566,7 @@ def run_app() -> None:
                     settings=settings, cache=cache, force=True, progress=progress,
                     scope=(st.session_state.get("analysis_scope") if review_scope
                            and st.session_state.get("analysis_scope_key") == scope_key else None),
-                    presentation_budget=presentation_budget,
+                    presentation_budget=presentation_budget, report_outline=report_outline,
                 )
                 if result is None:
                     if not retry_button_shown:

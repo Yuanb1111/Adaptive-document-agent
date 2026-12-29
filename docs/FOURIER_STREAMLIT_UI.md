@@ -14,7 +14,9 @@ watcher settings in `.streamlit/config.toml`.
    their existing connection controls and Local Only rules.
 2. A single PDF starts analysis automatically. To change the research
    focus or enable page review, expand **分析设置** before uploading.
-   Changing the focus after upload can initiate a new analysis.
+   The default [16 页投资研究（中文）](GUIDED_RESEARCH.md) assigns a research
+   question to each page. **自动选题** lets the model plan the topics.
+   Changing the focus or structure after upload can initiate a new analysis.
 3. The progress bar reaches 100% only after a verified PowerPoint payload
    is available. The two primary actions save the deck and generate the PDF
    report. **分析数据与其他格式** contains Markdown, CSV and JSON.
@@ -89,11 +91,24 @@ notice explains where the content goes. Choosing **仅生成原文幻灯片**
 does not call a model. Local Only settings disable sponsorship. To return to
 visitor keys, remove the private section and leave public deployment enabled.
 
-Luna reads the source and produces drafts. Terra checks metric definitions
-and targeted corrections. Sol plans the report and reviews key decisions.
+With the investment outline, Luna reads the source, drafts the 12 research
+pages and reviews coverage. Sol writes the summary and conclusion and checks
+consistency across the deck. Terra verifies sources and financial definitions
+and independently challenges both decision pages. All three review the same draft.
+With automatic topic selection, Terra checks metric definitions and targeted
+corrections. Sol plans the report and reviews key decisions.
 Only the fixed OpenAI Standard text route can use the operator's key.
 Every physical request reserves an upper bound before transmission.
 Reservations include parallel calls, scope review, retries and later edits.
+The hosted transport measures the full outgoing Standard text request before
+it sends anything. For up to 12 plain role/content messages in a packet of
+at most 200,000 bytes, it reserves one input token per UTF-8 byte plus
+72,000 tokens for framing. It uses the larger of the wire length and the
+reserialized JSON length, including the response schema and escape sequences.
+The entire permitted completion is reserved as well. Larger Luna requests
+keep the full context reservation. Terra and Sol reject oversized packets.
+This calculation preserves the downstream review allowance and never assumes
+a cache hit. An earlier request without a receipt retains its original hold.
 The ledger settles against response counters at the
 [published rates](https://developers.openai.com/api/docs/pricing/).
 Missing receipts keep their reservations. Optional retries stop at US$4
@@ -120,9 +135,11 @@ for this PDF and a new output directory for each run. Keep the key in the
 local environment or private environment file.
 
 ```shell
-python -m scripts.run_live_checkpoint --fresh --sponsored --provider openai --model gpt-6-luna --no-openai-fast-mode --skip-probe --pdf input.pdf --env .env --output output/sponsored-run --export-pptx
+python -m scripts.run_live_checkpoint --fresh --sponsored --provider openai --model gpt-6-luna --no-openai-fast-mode --skip-probe --report-outline investment-review --workers 3 --pdf input.pdf --env .env --output output/sponsored-run --export-pptx
 ```
 
+Omit `--report-outline investment-review` for automatic topic selection.
+Add `--strict-cold` to require isolated prompts with zero cached input tokens.
 Check `run_summary.json` for completion, PowerPoint QA and
 `resolved_model_calls`. The base model field alone cannot establish which
 models participated. Check the stage, operation, returned model and status

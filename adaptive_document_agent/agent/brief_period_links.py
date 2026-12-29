@@ -47,6 +47,7 @@ def with_plotted_period_headers(point, blocks, result):
     plotted = {key for chart in result.charts if chart.id in charts for key in chart.observation_ids}
     pages = {p.page_number:p for p in result.document.pages}
     additions = []
+    missing = False
     for period in sorted(periods):
         matches = set()
         for obs in result.observations:
@@ -57,11 +58,18 @@ def with_plotted_period_headers(point, blocks, result):
                     ref = _header_ref(obs, pages[quote.page], blocks, refs)
                     if ref:
                         matches.add(ref)
+        if not matches:
+            missing = True
+            continue
         if len(matches) != 1:
-            # A header can contain both annual and interim columns. One matching
-            # year may not carry an unplotted horizon into the evidence set.
             return point
         additions.extend(matches)
+    if missing:
+        from .brief_plotted_headers import shared_row_header
+        shared = shared_row_header(result, plotted, periods, blocks, refs)
+        if not shared or not set(additions) <= {shared}:
+            return point
+        additions = [shared]
     combined = list(dict.fromkeys([*refs, *additions]))
     if len(combined) == len(refs) or len(combined) > LINKED_EVIDENCE_LIMIT:
         return point

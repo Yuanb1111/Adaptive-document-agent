@@ -170,6 +170,10 @@ def build_presentation(result: PipelineResult, template_path: str | Path | None 
     verify_exported_appendix(payload, result)
     from .presentation_decision_links import verify_decision_links
     verify_decision_links(payload,result)
+    if result.guided_report:
+        from pptx import Presentation
+        from .guided_render import verify_guided_export
+        verify_guided_export(Presentation(io.BytesIO(payload)), result)
     return payload
 
 
@@ -228,6 +232,12 @@ def _compose_presentation(result, template_path=None, *, artwork=None, source_pd
         rId = sld_id.rId
         presentation.part.drop_rel(rId)
         del presentation.slides._sldIdLst[presentation.slides._sldIdLst.index(sld_id)]
+
+    if result.guided_report:
+        from .guided_render import render
+        PresentationPlanValidator().validate(result.presentation_plan, result)
+        render(presentation, result)
+        return presentation
 
     from .presentation_style import deck_color_map
     from .composition_data import uses_composition_data, composition_data

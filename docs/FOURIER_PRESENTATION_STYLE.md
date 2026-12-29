@@ -8,7 +8,15 @@ introduction and analysis retain their independent limits of five and ten.
 Earlier body-only settings are still readable in saved analysis data. They do
 not increase the new decision edition's total allowance.
 
-When there is comparable evidence, the model chooses which questions matter.
+The [Chinese investment review](GUIDED_RESEARCH.md) uses 16 questions and
+page roles in a reader-selected order. Each PDF gets a fresh reading plan.
+The original cover and closing layouts frame the review. The source directory
+occupies the left side of the closing layout. Both the writer and reviewers
+read the decision brief and the [Chinese slide layout guide](../adaptive_document_agent/skills/fourier-chinese-layout/SKILL.md).
+The renderer keeps a metric's colour consistent, balances Chinese lines without
+changing approved wording and binds every plotted value to an original cell.
+
+With automatic topic selection, the model chooses which questions matter.
 The [decision brief skill](../adaptive_document_agent/skills/fourier-decision-brief/SKILL.md)
 is loaded by both the author and the independent reviewer. The model determines
 the order, number of reader pages, overview position and allocation of topics.

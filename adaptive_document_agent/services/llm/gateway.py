@@ -61,6 +61,16 @@ class LLMGateway:
         return self.settings.sponsored
 
     @property
+    def using_review_reserve(self) -> bool:
+        """Advisory batching signal only. The transport still funds every request atomically."""
+        if not self.settings.sponsored:
+            return False
+        from .document_budget import USD
+        from .sponsored import ledger_for, retain_for_review
+        available = ledger_for(self.settings).report()["available_usd"]
+        return available is not None and available < retain_for_review("discovery") / USD
+
+    @property
     def replays_responses(self) -> bool:
         """Only an offline queue can decode earlier response contracts."""
         from .mock import MockLLMClient

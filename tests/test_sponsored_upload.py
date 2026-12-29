@@ -153,6 +153,42 @@ def response(model):
                    prompt_tokens_details=dict(cached_tokens=10,cache_write_tokens=20))))
 
 
+@pytest.mark.parametrize("request_id,project,expected_id,expected_suffix", [
+    ("req_abc12-def34", "proj_ABCabc12345", "req_abc12-def34", "12345"),
+    ("req_a, req_b", "proj_private?user=other", None, None),
+    (KEY, KEY, None, None),
+    ("", "", None, None),
+])
+def test_request_references_are_opt_in_and_separate_from_usage(settings, request_id, project,
+                                                             expected_id, expected_suffix):
+    def serve(req):
+        reply = response(LUNA)
+        reply.headers.update({"x-request-id": request_id, "openai-project": project, "x-extra": KEY})
+        return reply
+
+    assert settings._local_receipts is None
+    assert "_local_receipts" not in LLMSettings.model_json_schema()["properties"]
+    settings._local_receipts = []
+    guard = FundedTransport(settings.model_copy(), "discovery", "text", transport=httpx.MockTransport(serve))
+    guard.handle_request(request())
+    assert settings._local_receipts == [dict(request_id=expected_id, project_suffix=expected_suffix,
+        stage="discovery", operation="text", model=LUNA, http_status=200,
+        input_tokens=100, output_tokens=30, cached_input_tokens=10)]
+    assert "_local_receipts" not in settings.model_dump()
+    assert "request_id" not in json.dumps(ledger_for(settings).report())
+    assert KEY not in json.dumps(settings._local_receipts)
+
+
+def test_unreconciled_provider_response_is_not_a_verified_receipt(settings):
+    settings._local_receipts = []
+    reply = response(SOL)
+    reply.headers["x-request-id"] = "req_1234abcd"
+    guard = FundedTransport(settings, "discovery", "text", transport=httpx.MockTransport(lambda _: reply))
+    with pytest.raises(BudgetStop):
+        guard.handle_request(request())
+    assert settings._local_receipts == []
+
+
 @pytest.mark.parametrize("change", [
     dict(url=ENDPOINT+"?key=other"), dict(url="https://other.invalid/"), dict(model=SOL),
     dict(service_tier="fast"), dict(tools=[1]), dict(store=True), dict(prompt_cache_retention="24h"),
@@ -233,6 +269,34 @@ def test_strict_budget_preserves_a_reviewed_deck_and_allows_required_checks(sett
     assert 4 < ledger.report()["committed_usd"] <= 5
 
 
+def test_guided_scan_sends_only_the_current_page_and_question_choices(settings, monkeypatch):
+    pytest.importorskip("litellm")
+    from adaptive_document_agent.agent.guided.routing import _scan
+    sent = []
+
+    def handle(_transport, request):
+        body = json.loads(request.content)
+        sent.append(body)
+        payload = response(body["model"]).json()
+        payload["choices"][0]["message"]["content"] = json.dumps(dict(leads=[
+            dict(key="operations", pages=[4], relevance="Customer terms")]))
+        return httpx.Response(200, json=payload)
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handle)
+    gateway = LLMGateway(create_llm_client(settings), settings)
+    answer = _scan(gateway, {"operations": {}, "history": {}}, [
+        dict(page=2, text="  "), dict(page=3, text="Brief history"), dict(page=4, text="Payment terms")])
+    assert len(sent) == 1 and answer.leads[0].pages == [4]
+    body = sent[0]
+    schema = body["response_format"]["json_schema"]
+    assert schema["strict"] and schema["name"] == "OutlineScan" and body["model"] == LUNA
+    choices = schema["schema"]["$defs"]["WindowLead"]["properties"]
+    assert choices["pages"]["items"]["enum"] == [3, 4]
+    assert set(choices["key"]["enum"]) == {"operations", "history"}
+    assert (body.get("max_completion_tokens") or body.get("max_tokens")) == 6144
+    assert gateway.usage[0]["operation"] == "OutlineScan"
+
+
 def test_real_provider_adapter_routes_only_approved_tasks_and_meters_wire(settings, monkeypatch):
     # Exercise LiteLLM and the actual synchronous client. Intercept only the final network boundary.
     pytest.importorskip("litellm")
@@ -249,14 +313,19 @@ def test_real_provider_adapter_routes_only_approved_tasks_and_meters_wire(settin
         assert body["service_tier"] == "default"
         assert KEY not in str(body)
         sent.append(body["model"])
-        return response(body["model"])
+        reply = response(body["model"])
+        reply.headers["x-request-id"] = "req_abcdef42" + str(len(sent))
+        return reply
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handle)
+    settings._local_receipts = []
     gateway = LLMGateway(create_llm_client(settings), settings)
     for stage, schema in [("discovery", BaseAnswer), ("semantic", SemanticResolution), ("report", ReportPlan)]:
         assert gateway.generate_structured([{"role":"user","content":"Return JSON"}], schema,
                                            stage=stage, allow_repair=False).value == 1
     assert sent == [LUNA, TERRA, SOL]
     assert [row["model"] for row in gateway.usage] == sent
+    assert [row["request_id"] for row in settings._local_receipts] == ["req_abcdef421", "req_abcdef422", "req_abcdef423"]
+    assert "req_abcdef42" not in json.dumps(gateway.usage)
     assert KEY not in json.dumps(gateway.usage)
     state = ledger_for(settings).report()
     assert all(row["state"] == "settled" for row in state["entries"])

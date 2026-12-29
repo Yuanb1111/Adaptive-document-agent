@@ -9,7 +9,7 @@ from adaptive_document_agent.models import ValidationIssue
 from adaptive_document_agent.models.executive_brief import BRIEF_LABEL_LIMIT, BriefQuote, ExecutiveBriefItem
 from adaptive_document_agent.services.source_appendix import CONTRACT, appendix_digest, source_passages
 from adaptive_document_agent.services.llm.exceptions import LLMStructuredOutputError
-from .appendix_review_context import checked_headers, correction_context, earlier_objections
+from .appendix_review_context import checked_headers, correction_context, earlier_objections, related_passages
 from .presentation_budget_output import complete_budget_output
 from .prompting import untrusted_document_message
 from .report_requirements import instruction_messages
@@ -74,14 +74,16 @@ HEADER_SCOPE = (
 )
 
 
-def _assemble(sections, passages, checks, brief):
+def _assemble(sections, passages, checks, brief, *, related=None):
     from .source_integration_review import SourceDisposition, SourceIntegrationDraft
     additions, decisions, bindings = [], [], {}
     for sid, check in checks.items():
         row = sections[sid]
 
-        def quotes(refs):
-            if any(key not in passages or passages[key]['page'] not in check.pages for key in refs):
+        def quotes(refs, *, conclusion=False):
+            own = {key for key in refs if key in passages and passages[key]['page'] in check.pages}
+            linked = (related or {}).get(sid, {}) if conclusion else {}
+            if not own or any(key not in passages or key not in own and key not in linked for key in refs):
                 raise ValueError(f'{sid} needs references from its own physical PDF pages.')
             return [BriefQuote(page=passages[key]['page'], text=passages[key]['text'].strip())
                     for key in dict.fromkeys(refs)]
@@ -97,7 +99,7 @@ def _assemble(sections, passages, checks, brief):
             index = len(brief.items) + len(additions)
             indexes.append(index)
             bindings[str(index)] = list(dict.fromkeys(item.references))
-            additions.append(ExecutiveBriefItem(label=item.label, text=item.text, evidence=quotes(item.references),
+            additions.append(ExecutiveBriefItem(label=item.label, text=item.text, evidence=quotes(item.references, conclusion=True),
                                                 source_detail=item.source_detail))
         decisions.append(SourceDisposition(section_id=sid, disposition=row.disposition, reason=row.reason,
             evidence=quotes(row.references), brief_item_indexes=indexes))
@@ -105,7 +107,7 @@ def _assemble(sections, passages, checks, brief):
         key: list(dict.fromkeys(refs)) for key, refs in bindings.items()}
 
 
-def _reviewed_sections(entry, result, brief, checks, passages):
+def _reviewed_sections(entry, result, brief, checks, passages, *, prior=()):
     """Restore only a complete proposal that round-trips to today's exact source passages."""
     from .source_integration_review import SourceIntegrationDraft, SourceIntegrationReview, _validate
     draft = SourceIntegrationDraft.model_validate(entry['draft'])
@@ -132,7 +134,7 @@ def _reviewed_sections(entry, result, brief, checks, passages):
             conclusions=[AppendixConclusion(label=item.label, text=item.text, references=references(item.evidence),
                                             source_detail=item.source_detail)
                          for item in items])
-    rebuilt, _ = _assemble(sections, passages, checks, brief)
+    rebuilt, _ = _assemble(sections, passages, checks, brief, related=related_passages(prior, passages, checks))
     if rebuilt != draft:
         raise ValueError('The current appendix cannot reconstruct the exact retained draft.')
     feedback = {v.section_id: v.reason for v in review.verdicts if not v.accepted}
@@ -161,12 +163,13 @@ def _retained_input(previous, result, brief, checks, passages):
         raw_proposal = None
         baseline = record.get('previous_reviewed_input')
         entries = ([baseline] if baseline else []) + record['attempts']
-        for entry in reversed(entries):
+        for index in reversed(range(len(entries))):
+            entry = entries[index]
             if not isinstance(entry, dict):
                 return None
             if 'review' in entry and 'draft' in entry:
                 try:
-                    sections, feedback = _reviewed_sections(entry, result, brief, checks, passages)
+                    sections, feedback = _reviewed_sections(entry, result, brief, checks, passages, prior=entries[:index])
                     if raw_proposal and {r.section_id for r in raw_proposal.sections} != set(feedback):
                         raw_proposal = None
                     retained = {'draft': entry['draft'], 'review': entry['review']}
@@ -369,9 +372,13 @@ def integrate_source_appendix(gateway, result, brief, checks, context, audit, pr
             wire_schema = create_model('AppendixDispositions', __base__=AppendixDispositions,
                 sections=(list[bounded_row], Field(min_length=1, max_length=1)))
         writing_context = {**context, 'available_new_items': remaining}
+        related = related_passages([audit.get('previous_reviewed_input'), *audit['attempts'][:-1]],
+                                   passages, checks)
+        if related:
+            entry['related_passage_ids'] = {sid: sorted(rows) for sid, rows in related.items()}
         previous_copy = {sid: row.model_dump() for sid, row in sections.items()}
         if feedback:
-            writing_context = correction_context(writing_context, passages, pending, checks)
+            writing_context = correction_context(writing_context, passages, pending, checks, related=related)
             previous_copy = {sid: row for sid, row in previous_copy.items() if sid in pending}
             baseline = audit.get('previous_reviewed_input', {})
             history = earlier_objections([baseline, *audit['attempts']], pending, feedback)
@@ -395,7 +402,11 @@ def integrate_source_appendix(gateway, result, brief, checks, context, audit, pr
             'zero-based brief item indexes. Include adds concise conclusions with precise source passage IDs. '
             'Omit requires a source-supported reason. Keep accepted sections unchanged. ' + conclusion_limit +
             ' Use the available slots across all sections. Give each section '
-            'one to four representative passage IDs supporting its disposition. Each conclusion separately '
+            'one to four representative passage IDs from its own pages ONLY for disposition.references. '
+            'Each conclusion must cite its own section. In conclusion.references only, you may ALSO cite '
+            'exact IDs in related_source_passages for that section_id. Attribute the cross-check to its '
+            'actual source, distinguish it from local requirements and keep accepted sections unchanged. '
+            'Never infer document-wide absence from a local omission. Each conclusion separately '
             'cites up to six supporting passages. Keep each material number and its currency, scale, '
             'date and any table footnote grounded in the cited evidence. Keep each source-stated '
             'approximation attached to its own amount or percentage, including every separate '
@@ -457,7 +468,7 @@ def integrate_source_appendix(gateway, result, brief, checks, context, audit, pr
             if not fit_section_paragraphs(updated, checks, passages, result, remaining, entry):
                 raise ValueError(f'Requested sections may return at most {remaining} conclusions in total.')
             proposed = {**sections, **updated}
-            draft, bindings = _assemble(proposed, passages, checks, brief)
+            draft, bindings = _assemble(proposed, passages, checks, brief, related=related)
             try:
                 merged = _validate(draft, result, brief, checks)
             except ValueError as exc:
@@ -466,7 +477,7 @@ def integrate_source_appendix(gateway, result, brief, checks, context, audit, pr
                     raise
                 if not repair_conclusion_numbers(gateway, result, updated, passages, entry):
                     raise
-                draft, bindings = _assemble(proposed, passages, checks, brief)
+                draft, bindings = _assemble(proposed, passages, checks, brief, related=related)
                 merged = _validate(draft, result, brief, checks)
         except (ValueError, LLMStructuredOutputError) as exc:
             protocol_error = (entry.get('field_format_error') or schema_feedback(exc, wire_schema)
@@ -493,7 +504,9 @@ def integrate_source_appendix(gateway, result, brief, checks, context, audit, pr
             'by naming the affected conclusion and the precise correction. Before reporting a missing '
             'qualifier, read the complete text and source_detail of that indexed merged_body item. '
             'Quote the actual deficient clause and check whether your correction is already present. '
-            'Resolve evidence_passage_ids from context.source_pages. Return one verdict per section.'},
+            'Resolve evidence_passage_ids from context.source_pages. When another section supplies a '
+            'missing condition, name the exact original passage IDs (including any necessary adjacent '
+            'context) in the disputed section verdict reason. Return one verdict per section.'},
             *requirements, untrusted_document_message(json.dumps(dict(context=review_context, merged_body=review_body,
                 decisions=[dict(**d.model_dump(exclude={'evidence'}), references=sections[d.section_id].references)
                            for d in draft.decisions], body_links=bindings, visible_appendix_passages=list(passages)),

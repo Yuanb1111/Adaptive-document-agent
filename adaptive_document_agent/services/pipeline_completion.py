@@ -55,6 +55,11 @@ def is_reporting_ready(result) -> bool:
 
 
 def source_review_complete(result) -> bool:
+    from adaptive_document_agent.agent.guided.publication import require_approved
+    try:
+        require_approved(result)
+    except (KeyError, ValueError, TypeError, IndexError):
+        return False
     coverage = result.profile.source_coverage
     checks = coverage.checks_by_review_id() if coverage else {}
     if not checks:

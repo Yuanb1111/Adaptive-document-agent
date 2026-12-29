@@ -1,5 +1,38 @@
 """Supply source positions and keep a rejected finding's corrections in scope."""
 import json
+import re
+
+
+_ADDRESS = re.compile(r'(?<![\w.])P([1-9]\d*)\.[1-9]\d*(?!\w|\.\d)')
+
+
+def related_passages(entries, passages, checks):
+    """Resolve cross-checks named in prior rejections, never a writer's claims.
+
+    A reviewer can point to another checked passage but cannot supply the
+    source text. A later rejection must not invalidate a locked sibling's links.
+    """
+    checked = {p for check in checks.values() for p in check.pages}
+    result = {}
+    for entry in entries:
+        if not isinstance(entry, dict) or not isinstance(entry.get('review'), dict):
+            continue
+        verdicts = entry['review'].get('verdicts')
+        if not isinstance(verdicts, list):
+            continue
+        for verdict in verdicts:
+            if not isinstance(verdict, dict) or verdict.get('accepted') is not False:
+                continue
+            sid, note = verdict.get('section_id'), verdict.get('reason')
+            if not isinstance(sid, str) or sid not in checks or not isinstance(note, str):
+                continue
+            for match in _ADDRESS.finditer(note):
+                key = match.group()
+                row = passages.get(key)
+                if (row and str(row['page']) == match[1] and row['page'] in checked
+                        and row['page'] not in checks[sid].pages):
+                    result.setdefault(sid, {})[key] = dict(page=row['page'], text=row['text'])
+    return result
 
 
 def original_header_grid(table, source):
@@ -62,8 +95,8 @@ def earlier_objections(entries, pending, feedback):
     return {sid: notes[-3:] for sid, notes in history.items()}
 
 
-def correction_context(context, passages, pending, checks):
-    """Only the disputed source pages go to the correction writer.
+def correction_context(context, passages, pending, checks, *, related=None):
+    """Include disputed pages and separately marked reviewer-nominated passages.
 
     Keep the original brief for cross-checking. The separate reviewer receives
     all sections and the full appendix after the deterministic evidence gates.
@@ -73,6 +106,9 @@ def correction_context(context, passages, pending, checks):
     scoped["checks"] = [c for c in context["checks"] if c["section_id"] in pending]
     scoped["source_pages"] = {key: row["text"] for key, row in passages.items() if row["page"] in pages}
     scoped["complete_physical_pdf_pages"] = sorted(pages)
+    links = {sid: rows for sid, rows in (related or {}).items() if sid in pending}
+    if links:
+        scoped['related_source_passages'] = links
     if "header_positions" in context:
         scoped["header_positions"] = [h for h in context["header_positions"] if h["page"] in pages]
     return scoped

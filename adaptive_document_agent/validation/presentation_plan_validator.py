@@ -56,6 +56,7 @@ class PresentationPlanValidator:
             "company_overview": 1,
             "executive_summary": 2,
             "analysis": 3,
+            "discussion": 3,
             "risks": 4,
             "data_quality": 5,
             "appendix": 6,
@@ -243,6 +244,12 @@ class PresentationPlanValidator:
                 errors.append(f"slide {slide.id} references unknown charts: {sorted(unknown_charts)}")
             if set(slide.source_pages) - valid_pages:
                 errors.append(f"slide {slide.id} contains source pages outside the document")
+            if slide.slide_type == "discussion":
+                report = result.guided_report
+                if (not report or not any(p.key == slide.id and p.display == "text" for p in report.pages)
+                        or not insight_ids or not slide.message.strip() or observation_ids or chart_ids
+                        or any(i not in insight_by_id or not insight_by_id[i].evidence for i in insight_ids)):
+                    errors.append(f"slide {slide.id} requires a source-bound qualitative discussion")
             if slide.slide_type in {"analysis", "risks"} and not (chart_ids or observation_ids or insight_ids):
                 errors.append(f"slide {slide.id} has no retained evidence references")
             if slide.slide_type == "analysis":
@@ -378,10 +385,10 @@ class PresentationPlanValidator:
                 and set(slide.source_pages) - referenced_pages
             ):
                 errors.append(f"slide {slide.id} cites pages not supported by its retained references")
-            if slide.slide_type in {"executive_summary", "analysis", "risks"} and referenced_pages and not slide.source_pages:
+            if slide.slide_type in {"executive_summary", "analysis", "discussion", "risks"} and referenced_pages and not slide.source_pages:
                 errors.append(f"slide {slide.id} must cite its retained evidence pages")
 
-            if slide.slide_type in {"executive_summary", "analysis", "risks"}:
+            if slide.slide_type in {"executive_summary", "analysis", "discussion", "risks"}:
                 allowed_text_parts: list[str] = []
                 for identifier in referenced_observation_ids:
                     item = observation_by_id.get(identifier)
@@ -616,7 +623,9 @@ class PresentationPlanValidator:
 
     @staticmethod
     def _normalized_text(value: str) -> str:
-        return " ".join(re.sub(r"[^a-z0-9%]+", " ", value.casefold()).split())
+        # Keep letters and digits in the actual display language. Reducing
+        # different CJK sentences to an empty string creates false duplicates.
+        return " ".join(re.sub(r"(?:[^\w%]|_)+", " ", value.casefold()).split())
 
     @classmethod
     def _allowed_company_numbers(

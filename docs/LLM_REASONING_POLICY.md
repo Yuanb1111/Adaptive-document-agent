@@ -8,6 +8,61 @@ schema before sending a structured request. An operation name alone no longer
 selects a token limit. The earlier operation limits below describe historical
 versions.
 
+### Question-led research
+
+The [investment review](GUIDED_RESEARCH.md) builds a separate set of permitted
+question keys and physical page numbers for each reading window. The gateway
+uses that window's native schema where supported and within schema capacity.
+Text adapters receive the same readable pages and question keys. Both paths
+validate the result locally. A native failure cannot switch the provider or
+fall back to a free-form response. A corrected response receives the original
+evidence and field-specific feedback.
+
+On the sponsored route, Luna writes the research pages. Sol writes
+`OutlineSynthesis` and `OutlineConclusion` from the underlying cited
+passages, selected financial rows and any explicitly requested rechecks.
+Decision writers can only cite passage IDs present in the supplied material.
+The closing decision is drafted first so the opening can check the same
+conditions against the original passages. A disputed companion draft is left
+out until it has been rewritten. The research page completion limits are
+16,384 tokens on the initial pass and 24,576 on a reviewer-requested rewrite.
+The visible copy still has the same layout bounds. Both decision pages retain
+8,192 tokens each.
+The coverage, source and decision reviewers operate on a single immutable
+version. Terra sees complete cited pages and independently challenges Sol's
+two decision pages with the full narrative for context. The decision reviewer
+sees the complete narrative, cited passages and original exhibit pages. Work
+is split only between questions. Within the size limit, questions sharing
+source pages can be checked in the same packet. The packet planner retains
+all questions, orders each group by slide position and selects the candidate
+with the fewest packets, breaking ties by total encoded bytes.
+
+The single coverage request reconciles every reading lead with the complete
+slide set. Its output limit is 1,536 tokens per requested slide, with an 8,192
+floor and 32,768 ceiling. The 16-page outline therefore reserves 24,576 tokens,
+including reasoning and structured verdicts. Source and decision batches retain
+6,144 tokens for up to eight questions and 8,192 for larger batches. The three
+reviewers share admission limits, the deadline and the cumulative document
+ledger. A truncated response cannot count as approval.
+
+### Serial metric review on the sponsored route
+
+A single worker can receive a long metric inventory even when the response
+for each term is short. In runs allowing corrections, the resolver groups
+assignments by expected reply size. Each request includes the same document
+context and the full vocabulary. The assigned names and reference-only names
+are separate JSON arrays, so line breaks inside a label stay inside that label.
+Only an assigned original name can supply a mapping for that batch.
+
+The planning allowance per term is 32 tokens plus one per four UTF-8 bytes,
+rounded up. Groups target at most 8,192 tokens, keeping a single longer name
+intact. The workflow requests a ceiling of at least 3,072 tokens, with 1,024
+tokens over the assigned estimate. The gateway can impose a lower limit.
+This estimate affects the requested completion capacity only. Billing still
+reserves the full outgoing limit, input bound and protected review funds.
+Length failures keep the existing bounded split recovery. Parallel, personal
+and stop-on-first-error requests keep their prior capacity policies.
+
 ### What the gateway measures
 
 - The local input estimate includes message framing and one copy of the

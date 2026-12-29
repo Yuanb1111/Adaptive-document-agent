@@ -1,7 +1,7 @@
 """Loaded code contract shared by session, extraction and export caches."""
 
-PIPELINE_VERSION = "2026-12-28-category-evidence-binding-v375"
-PRESENTATION_VERSION = "ppt-build-v88-reviewed-captions"
+PIPELINE_VERSION = "2026-12-29-guided-research-v402"
+PRESENTATION_VERSION = "ppt-build-v102-directory-spacing"
 # Bump only when the corresponding evidence/analysis contract changes.
-EXTRACTION_VERSION = "extraction-v38"
-ANALYSIS_VERSION = "analysis-v140"
+EXTRACTION_VERSION = "extraction-v41"
+ANALYSIS_VERSION = "analysis-v156"

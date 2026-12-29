@@ -1,0 +1,195 @@
+"""One physical slide per approved question, with exact native evidence in speaker notes."""
+from collections import Counter
+import json
+
+from pptx.enum.text import MSO_AUTO_SIZE
+from pptx.util import Pt
+
+from adaptive_document_agent.agent.guided.display import display_content
+from adaptive_document_agent.agent.guided.reading import Reading
+from adaptive_document_agent.agent.guided.rows import row_choices
+from .fourier_brand import DEEP_PURPLE, PRIMARY, MUTED, TEXT
+from .guided_exhibits import FONT, chart, table
+from .guided_typography import balance, exhibit_layout, exhibit_note, point_copy, text_heights
+from .guided_workbook import verify_workbook
+from .pptx_export import _base_slide, _text, _number_slides
+from .presentation_style import deck_color_map
+from .presentation_body_budget import DATA_INDEX_TAG, slide_counts
+from .presentation_export_trace import clear_trace, record_section
+
+
+def _box(slide, key, value, x, y, w, h, size, color=TEXT, bold=False, align="left"):
+    if not value:
+        return
+    box = _text(slide, value, x, y, w, h, size=size, color=color, bold=bold, font=FONT, align=align)
+    box.name = "composed:" + key
+    frame = box.text_frame
+    frame.auto_size = MSO_AUTO_SIZE.NONE
+    paragraph = frame.paragraphs[0]
+    # Approved text is immutable. Avoid generic English title rewriting.
+    paragraph.text = value
+    paragraph.space_after = paragraph.space_before = Pt(0)
+    paragraph.line_spacing = 1.08
+
+
+def _cover(slide, item):
+    name = balance(item["subject"], 6.68, 36)
+    # Keep short and multi-line subject names visually anchored to the subtitle.
+    from .text_capacity import wrap_copy
+    lines = len(wrap_copy(name.replace("\v", "\n"), 6.52, 36))
+    top = 4.02 - .66 * max(1, lines)
+    _box(slide, "subject", name, .35, top, 6.68, 4.16 - top, 36, TEXT, True)
+    _box(slide, "title", item["title"], .37, 4.25, 6.4, .61, 26, PRIMARY)
+    _box(slide, "dated", item["dated"], .37, 5.04, 6.5, .69, 16, MUTED)
+
+
+def _body(slide, item, colors):
+    grid = item["grid"]
+    points = item["points"]
+    if grid:
+        layout = exhibit_layout([p["text"] for p in points], item["display"])
+        heights = layout.heights
+        extra = layout.extra
+        if item["display"] == "chart":
+            _box(slide, "unit", grid["unit"], .43, 1.76, 6.72 - extra, .36, 16, TEXT, True)
+            chart(slide, grid, colors, width=6.85 - extra, below=layout.below, bottom_shift=layout.bottom_shift)
+        else:
+            table(slide, grid, below=layout.below, bottom_shift=layout.bottom_shift)
+        _box(slide, "assurance", exhibit_note(grid["note"], 6.8 - extra),
+             .43, 4.94 - layout.bottom_shift if layout.below else 5.77, 6.8 - extra, .43, 10, MUTED)
+    else:
+        heights = text_heights([p["text"] for p in points])
+    top = 1.76 if grid and len(points) == 3 else 1.82
+    for index, point in enumerate(points):
+        y, delta = top + sum(heights[:index]), heights[index]
+        if grid and layout.below and index == 2:
+            y = 5.45 - layout.bottom_shift
+            _box(slide, f"label-{index}", point["label"], .43, y, 2.43, delta, 18, DEEP_PURPLE, True)
+            _box(slide, f"text-{index}", point_copy(point["text"], False),
+                 3.04, y, layout.width_for(index), delta, 16)
+        elif grid:
+            _box(slide, f"label-{index}", point["label"], 7.56 - extra, y, layout.width, .37, 18, DEEP_PURPLE, True)
+            _box(slide, f"text-{index}", point_copy(point["text"], True, width=layout.width),
+                 7.56 - extra, y + .4, layout.width, delta - .45, 16)
+        else:
+            _box(slide, f"label-{index}", point["label"], .43, y, 2.43, delta - .08, 18, PRIMARY, True)
+            _box(slide, f"text-{index}", point_copy(point["text"], False), 3.04, y, 9.09, delta - .08, 16)
+
+
+def _directory(slide, item):
+    entries = item["directory"]
+    _box(slide, "title", item["title"], .30, .27, 9.06, .62, 32, TEXT, True)
+    _box(slide, "method", item["method"], .30, .97, 11.68, .43, 18, PRIMARY)
+    step = 4.62 / len(entries)
+    for i, (title, numbers) in enumerate(entries):
+        y = 1.47 + step * i
+        _box(slide, f"topic-{i}", title, .38, y, 2.4, step - .01, 12, DEEP_PURPLE, True)
+        _box(slide, f"refs-{i}", numbers, 2.85, y, 4.28, step - .01,
+             10 if len(numbers) > 36 else 12)
+    _box(slide, "basis", item["basis"], .39, 6.21, 11.03, .33, 11, MUTED)
+
+
+def _notes(section, report, reading, rows):
+    page = next((p for p in report.pages if p.key == section.key), None)
+    points = []
+    for point in page.points if page else []:
+        points.append(dict(label=point.label, kind=point.kind, references=point.references))
+    if section.kind == "cover":
+        points.append(dict(label=section.title, references=report.identity.references))
+    quotes = {key: vars(reading.passages[key]) for item in points for key in item["references"]}
+    series = [dict(**rows[c.row].catalog(), **reading.exhibit_trace(rows[c.row]), label=c.label,
+                   coordinates=[dict(id=o.id, table=o.table_id, row=o.row_id, column=o.column_id,
+                                     raw=o.raw_value, scale=o.unit_scale, original_unit=o.raw_unit)
+                                for o in rows[c.row].cells]) for c in page.rows] if page else []
+    return dict(question=section.question, points=points, evidence=quotes, series=series)
+
+
+def render(presentation, result):
+    from adaptive_document_agent.agent.guided.publication import require_approved
+    require_approved(result)
+    report = result.guided_report
+    reading = Reading(result.document, report.scope)
+    rows = row_choices(result.document, result.observations)
+    content = display_content(report, reading, rows)
+    groups = [[s["label"] for s in item["grid"]["series"]]
+              for item in content.values() if item.get("display") == "chart"]
+    colors = deck_color_map([k for group in groups for k in group], groups=groups)
+    clear_trace(result)
+    for section, plan in zip(report.outline.sections, result.presentation_plan.slides, strict=True):
+        with record_section(presentation, plan, result):
+            item = content[section.key]
+            if section.kind in {"cover", "sources"}:
+                slide = presentation.slides.add_slide(presentation.slide_layouts[0 if section.kind == "cover" else 14])
+            else:
+                slide = _base_slide(presentation, item["title"], item["headline"], measured_copy=True)
+            slide.name = "composed_" + section.key
+            if section.kind == "cover":
+                _cover(slide, item)
+            elif section.kind == "sources":
+                _directory(slide, item)
+                slide.element.cSld.set("name", DATA_INDEX_TAG)
+            else:
+                _body(slide, item, colors)
+            _box(slide, "footer", item.get("footer"), 1.32, 6.47, 10.1, .32, 10, MUTED, align="right")
+            slide.notes_slide.notes_text_frame.text = json.dumps(
+                _notes(section, report, reading, rows), ensure_ascii=False, separators=(",", ":"))
+    _number_slides(presentation)
+    # The original closing stripe is taller than the content-page stripe.
+    from pptx.util import Inches
+    for shape in presentation.slides[-1].shapes:
+        if shape.has_text_frame and shape.text == str(len(presentation.slides)) and shape.left > Inches(11.5):
+            shape.top = Inches(6.24)
+    from .presentation_source_appendix import render_source_appendix
+    render_source_appendix(presentation, result)
+    result.presentation_slide_counts = slide_counts(presentation, result)
+
+
+def verify_guided_export(deck, result):
+    """Read the final native objects back, including notes and signed value caches."""
+    if not result.guided_report:
+        return
+    report = result.guided_report
+    reading = Reading(result.document, report.scope)
+    rows = row_choices(result.document, result.observations)
+    content = display_content(report, reading, rows)
+    if len(deck.slides) != len(content):
+        raise ValueError("Exported research page count changed")
+    for ordinal, (section, slide) in enumerate(zip(report.outline.sections, deck.slides), 1):
+        data = content[section.key]
+        texts = Counter(s.text.replace("\v", "") for s in slide.shapes if s.has_text_frame and s.text.strip())
+        expected = [data[k] for k in ("title", "headline", "subject", "dated", "footer", "method", "basis")
+                    if data.get(k)]
+        expected += [v for p in data.get("points", []) for v in (p["label"], p["text"])]
+        expected += [v for pair in data.get("directory", []) for v in pair]
+        charts = [s.chart for s in slide.shapes if s.has_chart]
+        tables = [s.table for s in slide.shapes if s.has_table]
+        if len(charts) != int(data.get("display") == "chart") or len(tables) != int(data.get("display") == "table"):
+            raise ValueError("An approved exhibit is missing or duplicated")
+        if grid := data.get("grid"):
+            if grid["note"]:
+                expected.append(grid["note"])
+            if charts:
+                expected.append(grid["unit"])
+                native = charts[0]
+                categories = [c.label for c in native.plots[0].categories]
+                if (categories != grid["periods"] or len(native.series) != len(grid["series"])
+                        or any(s.name != row["label"] or list(s.values) != row["values"]
+                               for s, row in zip(native.series, grid["series"]))):
+                    raise ValueError("The exported chart no longer matches its approved physical source rows")
+                verify_workbook(native, grid)
+            if tables:
+                cells = [[c.text for c in row.cells] for row in tables[0].rows]
+                if cells != [[grid["unit"], *grid["periods"]], *[[s["label"], *s["raw"]] for s in grid["series"]]]:
+                    raise ValueError("The exported table no longer matches the original source cells")
+        if section.kind != "cover":
+            expected.append(str(ordinal))
+        if Counter(expected) != texts:
+            raise ValueError("Missing approved copy or unexpected text on " + section.key)
+        raw = slide.notes_slide.notes_text_frame.text
+        if section.kind == "cover":
+            # The existing archive verifier separately checks this complete suffix.
+            raw = raw.partition("\n\nSource evidence\n")[0]
+        notes = json.loads(raw)
+        trace = notes.pop("ADA_EXPORT_TRACE_V1", None)
+        if not trace or trace["planned_slide_id"] != section.key or notes != _notes(section, report, reading, rows):
+            raise ValueError("Missing or changed original source notes on " + section.key)

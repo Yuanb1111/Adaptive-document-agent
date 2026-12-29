@@ -5,7 +5,7 @@ from enum import StrEnum
 from urllib.parse import urlparse
 from typing import Literal
 
-from pydantic import BaseModel, Field, SecretStr, field_validator
+from pydantic import BaseModel, Field, PrivateAttr, SecretStr, field_validator
 
 
 class ProviderName(StrEnum):
@@ -45,6 +45,9 @@ class LLMSettings(BaseModel):
     # may opt into shared billing or choose the document charged for a request.
     sponsored: bool = False
     billing_document: str | None = Field(default=None, exclude=True, repr=False)
+    # The local live driver can collect verified request references separately.
+    # This is never a configuration field, upload setting or public usage record.
+    _local_receipts: list[dict] | None = PrivateAttr(default=None)
     presentation_strategy: Literal["retained_analysis", "full_catalog"] = "retained_analysis"
     # A range avoids guessing the provider's holiday / peak-time billing band.
     deepseek_price_band: Literal["range", "peak", "off_peak"] = "range"

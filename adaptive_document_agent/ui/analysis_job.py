@@ -34,7 +34,7 @@ def start_worker(target):
 
 
 def execute(attempt, *, gateway_factory, orchestrator_factory, raw_pdf, scope_key,
-            scope, analysis_focus, cache, resume, presentation_budget, scope_usage):
+            scope, analysis_focus, cache, resume, presentation_budget, scope_usage, report_outline=None):
     """Publish terminal state last, after result/usage metadata are available."""
     gateway = None
     _LOGGER.info('Analysis attempt %s started', attempt['id'])
@@ -53,6 +53,7 @@ def execute(attempt, *, gateway_factory, orchestrator_factory, raw_pdf, scope_ke
         gateway.usage.extend(scope_usage)
         result = orchestrator_factory(gateway, cache=cache).analyse_pdf(
             raw_pdf, progress=update, analysis_focus=analysis_focus, scope=scope,
+            **({'report_outline': report_outline} if report_outline is not None else {}),
             **({'resume': resume} if resume is not None else {}),
             **({'presentation_budget': presentation_budget} if presentation_budget is not None else {}))
         if not attempt['deadline'].remaining and result.failed_stage != 'analysis_time_limit':

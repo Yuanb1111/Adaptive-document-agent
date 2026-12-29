@@ -189,11 +189,18 @@ def run(args) -> dict:
         settings = LLMSettings.model_validate(settings.model_dump())
     ledger = None
     analysis_options = {}
+    outline_name = getattr(args, 'report_outline', None)
+    if outline_name:
+        if not args.fresh:
+            raise ValueError('--report-outline requires a fresh PDF run')
+        from adaptive_document_agent.agent.guided import load_outline
+        analysis_options['report_outline'] = load_outline(outline_name)
     if getattr(args, 'sponsored', False):
         from adaptive_document_agent.services.llm.sponsored import ledger_for
         from adaptive_document_agent.services.presentation_requirements import fixed_presentation_budget
         settings = sponsored_upload(settings, raw_pdf)
         ledger = ledger_for(settings)
+        settings._local_receipts = []
         analysis_options['presentation_budget'] = fixed_presentation_budget()
     args.output.mkdir(parents=True, exist_ok=False)
 
@@ -272,6 +279,8 @@ def run(args) -> dict:
         status='running', complete=False)
     if ledger is not None:
         summary.update(sponsored=True, committed_before_usd=ledger.report()['committed_usd'])
+    if outline_name:
+        summary['report_outline'] = outline_name
     summary_lock = Lock()
 
     def save_summary():
@@ -280,6 +289,8 @@ def run(args) -> dict:
             summary['llm_calls'] = len(gateway.usage)
             if ledger is not None:
                 from collections import Counter
+                (args.output / 'provider_receipts.json').write_text(
+                    json.dumps(settings._local_receipts, indent=2), encoding='utf-8')
                 summary['resolved_model_calls'] = dict(Counter(
                     u['resolved_model'] for u in gateway.usage if u.get('resolved_model') and not u.get('cache_hit')))
             summary['provider_cached_input_tokens'] = sum(u.get('cached_input_tokens') or 0 for u in gateway.usage)
@@ -400,6 +411,7 @@ if __name__ == '__main__':
     parser.add_argument('--decision-staged', action='store_true',
                         help='Allow one preflight and draft, then require offline PPTX QA before one review.')
     parser.add_argument('--pdf', type=Path, required=True)
+    parser.add_argument('--report-outline', help='Select a packaged research outline, e.g. investment-review')
     parser.add_argument('--env', type=Path, required=True)
     parser.add_argument('--provider', required=True)
     parser.add_argument('--model', required=True)

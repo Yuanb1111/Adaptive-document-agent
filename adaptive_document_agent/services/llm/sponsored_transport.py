@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from dataclasses import replace
 import json
+import re
 import sqlite3
 from uuid import uuid4
 
@@ -14,7 +15,8 @@ from .credentials import DEFAULT_ENDPOINTS
 from .document_budget import BudgetStop, InsufficientFunds, PRICE_VERSION, USD
 from .exceptions import DocumentBudgetExceeded, LLMConfigurationError
 from .sponsored import ledger_for, retain_for_review, route
-from .text_meter import reconcile_response, reserve_text
+from .structured import unique_json_object
+from .text_meter import MAX_PACKET_BYTES, reconcile_response, reserve_text
 
 # Only this placeholder goes through provider plugins, SDK logging and caches.
 PLACEHOLDER = "sponsored-request"
@@ -26,6 +28,7 @@ _FIELDS = {"model", "messages", "max_tokens", "max_completion_tokens", "response
 class FundedTransport(httpx.BaseTransport):
     def __init__(self, settings, stage, operation, *, transport=None, retry=False):
         self.ledger = ledger_for(settings)
+        self._local_receipts = settings._local_receipts
         self._key = settings.api_key
         self.stage, self.operation = stage, operation
         self.model = route(stage, operation)
@@ -40,15 +43,14 @@ class FundedTransport(httpx.BaseTransport):
             if (self._sent or request.method != "POST" or str(request.url) != _ENDPOINT + "/chat/completions"
                     or request.headers.get("host") != "api.openai.com"):
                 raise BudgetStop("Unapproved destination or automatic retry")
-            payload = json.loads(request.content)
+            payload = json.loads(request.content, object_pairs_hook=unique_json_object)
             if (set(payload) - _FIELDS or payload.get("model") != self.model or payload.get("store")
                     or ("max_tokens" in payload and "max_completion_tokens" in payload)):
                 raise BudgetStop("Unapproved model or request parameters")
             run = uuid4().hex
-            # Reviewer inputs consist of vocabulary, selected findings or page
-            # claims. The encoded packet limit leaves >72k for schema framing.
             reserve_text(self.ledger, run, 1, "B", self.stage, self.operation, payload,
-                         protected=retain_for_review(self.stage), packet_bytes=200_000,
+                         protected=retain_for_review(self.stage), packet_bytes=MAX_PACKET_BYTES,
+                         wire_bytes=len(request.content),
                          essential=not self.retry and self.operation != "format_repair")
             self._sent = True
             request.headers["authorization"] = "Bearer " + self._key.get_secret_value()
@@ -63,6 +65,16 @@ class FundedTransport(httpx.BaseTransport):
                     if reply.get("model") != self.model:
                         raise BudgetStop("Could not verify returned model")
                     self.usage = reconcile_response(self.ledger, run, 1, reply)
+                    if self._local_receipts is not None:
+                        request_id = response.headers.get("x-request-id", "")
+                        project = response.headers.get("openai-project", "")
+                        self._local_receipts.append(dict(
+                            request_id=request_id if re.fullmatch(r"req_[A-Za-z0-9_-]{8,100}", request_id) else None,
+                            project_suffix=project[-5:] if re.fullmatch(r"proj_[A-Za-z0-9_-]{8,100}", project) else None,
+                            stage=self.stage, operation=self.operation, model=self.model,
+                            http_status=response.status_code, input_tokens=self.usage.inputs,
+                            output_tokens=self.usage.outputs, cached_input_tokens=self.usage.reads,
+                        ))
                 except Exception:
                     response.close()
                     raise
@@ -91,9 +103,11 @@ def funded_client(settings, stage, operation, timeout, *, retry):
                 raise LLMConfigurationError("Missing a verified Standard usage receipt.")
         finally:
             if isinstance(guard.blocked, InsufficientFunds):
+                from . import document_budget
                 raise DocumentBudgetExceeded(
                     "This request would exceed the available PDF budget. "
-                    "The US$5 limit includes retries and outstanding reservations.") from None
+                    f"The US${document_budget.LIMIT / USD:g} limit includes retries "
+                    "and outstanding reservations.") from None
             if guard.blocked:
                 raise LLMConfigurationError("Shared analysis stopped. " + str(guard.blocked)) from None
 

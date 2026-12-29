@@ -66,7 +66,15 @@ def _ranking_packet(packet, observations):
         context = {k: v for k, v in profile.items() if k not in inventory}
         coverage = profile.get('source_coverage')
         if coverage:
+            # Preserve the actual chapter names for the supplied observations,
+            # without copying the full navigation tree and its audit history.
+            pages = {p for row in observations.values() if row for p in row[-1]}
+            sections = [{k: section[k] for k in ('title', 'start_page', 'end_page')}
+                        for section in coverage['sections']
+                        if section['origin'] == 'pdf_outline'
+                        and any(section['start_page'] <= p <= section['end_page'] for p in pages)]
             context['source_coverage'] = dict(
+                represented_sections=sections,
                 full_source_review_complete=coverage['full_source_review_complete'],
                 notes=coverage['notes'],
                 checks=[{k: v for k, v in check.items() if k != 'attempts'} for check in coverage['checks']])
