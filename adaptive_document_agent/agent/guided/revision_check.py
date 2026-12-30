@@ -1,9 +1,11 @@
 """Catch lost facts and missed edits while the disputed fields are still open."""
-from adaptive_document_agent.models.outline import OutlineRevisionCheck, PageDraft
+from adaptive_document_agent.models.outline import DraftRecord, OutlineRevisionCheck, PageDraft
 
-from .calls import by_key, request
+from .change_trace import CHANGE_TASK, CLAIM_TASK, point_changes
+from .checks import check_questions
 from .display import page_content
 from .edits import edit_scope
+from .positioned_numbers import with_positions
 from .revisions import narrative, requested_pages, revision_checks
 
 
@@ -13,6 +15,10 @@ edited wording. Look for loss of an essential entity, scope, exception, driver, 
 expiry, date, unit or denominator while making room for a requested detail. Check that time periods,
 actual amounts, estimates and cash vs accounting effects remain distinct. Use the original grid
 alignment for assurance. Preserve unchallenged facts unless the original disproves them.
+Compare the whole original answer to the revised answer, including items in a series and the
+last line of a continued list. Flag an edit that substitutes a duplicated amount or a new
+detail for a required item, accounting treatment or condition. A cited but no longer visible
+answer is missing. A reason for an objection does not prove the requested change was made.
 Flag only a material unresolved objection or a new error caused by the change, within editable_fields.
 Do not start another search for interesting facts, ask for more examples, duplicate a schedule from
 another page or repeat a correction contradicted by the evidence. Earlier objections and drafts are
@@ -27,7 +33,8 @@ Return [] for edit_fields. The edit scope has already been fixed."""
 
 def _comparison(report, reading, rows, scopes, feedback):
     sections = {s.key: s for s in report.outline.research}
-    prior = {p["key"]: p for p in report.history[-1]["pages"]}
+    prior = ({p["key"]: p for p in report.history[-1]["pages"]} if report.history else
+             {p.key: p.model_dump() for p in report.draft_check.pages})
     requested, others, refs, whole = {}, {}, set(), set()
 
     def snapshot(page):
@@ -60,6 +67,7 @@ def _comparison(report, reading, rows, scopes, feedback):
         refs.update(checks["mentioned_passages"])
         requested[key] = dict(question=sections[key].question, editable_fields=edit_scope(feedback[key]),
                               objections=feedback[key], earlier=checks["earlier_objections"],
+                              point_changes=point_changes(prior[key], page.model_dump()),
                               before=snapshot(PageDraft.model_validate(prior[key])), after=snapshot(page))
     return dict(requested=requested, other_pages=narrative(others),
                 originals={k: reading.passages[k].text for k in sorted(refs)
@@ -68,22 +76,19 @@ def _comparison(report, reading, rows, scopes, feedback):
 
 def review_corrections(gateway, report, reading, rows, scopes, feedback):
     """One bounded check. It cannot open another page or expand the readers' edit permissions."""
-    packet = _comparison(report, reading, rows, scopes, feedback)
+    packet = with_positions(reading, _comparison(report, reading, rows, scopes, feedback))
     keys = packet["requested"].keys()
 
-    def verify(answer):
-        by_key(answer.verdicts, keys)
-        for verdict in answer.verdicts:
-            if not set(verdict.additional_pages) <= set(report.scanned):
-                raise ValueError("Use only original pages in the scanned scope")
-
-    answer = request(gateway, OutlineRevisionCheck, _TASK, packet, verify, stage="report",
-                     tokens=max(8192, 1536 * len(keys)))
-    report.history[-1]["revision_check"] = dict(
-        pages=[p.model_dump() for p in report.pages if p.key in keys],
-        verdicts=[v.model_dump() for v in answer.verdicts])
+    votes = check_questions(gateway, OutlineRevisionCheck, _TASK + CLAIM_TASK + CHANGE_TASK,
+                            packet, report.scanned)
+    record = DraftRecord(pages=[p.model_copy(deep=True) for p in report.pages if p.key in keys],
+                         verdicts=votes)
+    if report.history:
+        report.history[-1]["revision_check"] = record.model_dump()
+    else:
+        report.draft_revision = record
     corrections = {}
-    for v in answer.verdicts:
+    for v in votes:
         if v.accepted:
             continue
         issues = feedback[v.key]

@@ -13,6 +13,21 @@ characters when available, along with the model, operation, status and token
 counts. Unrecognized or missing IDs stay null. These references stay out of
 the public usage records. They help reconcile requests with platform logs.
 Token-based estimates and pending reservations cannot establish billed spend.
+For sponsored runs, `run_estimated_usd` and `run_estimated_usd_by_model` in
+the progress events and summary count only priced responses in the current
+invocation. This includes charged replies later rejected on validation.
+`run_unpriced_calls` counts usage entries with no USD estimate. The document
+commitments before and after the run include earlier attempts. Final
+`document_pending_usd` reports outstanding reservations across that document,
+including any carried forward from earlier runs. Never add these pending
+amounts again to the cumulative commitment. Per-receipt details distinguish
+an explicitly reported zero cache write count from an unknown count.
+
+When a reply is lost, its reservation stays open. A retry that strict mode
+blocks before transmission is reported separately from an exhausted
+document limit. It creates neither a second charge reservation nor a
+verified response. Keep any outstanding amount separate from the sum of
+verified usage when comparing attempts.
 
 Use `--report-outline investment-review --workers 3` on a new sponsored
 invocation to run the [16-page Chinese brief](GUIDED_RESEARCH.md).
@@ -24,6 +39,14 @@ to verify three concurrent readers. A failure before the review stage may
 have Luna and Sol receipts without Terra. The active outline is recorded
 in `run_summary.json`. The per-question decisions and rejected drafts are in
 `analysis_data.json` under `guided_report` when the analysis is available.
+
+For guided runs the local driver also saves each returned draft check,
+revision check and review batch as `guided-review-<count>-<id>.json` in the
+selected diagnostics directory. These files may contain quoted material
+and confidential analysis. Keep them with the source. They help diagnose
+an interruption before the final report is available. Counts can coincide
+for concurrent replies. The files carry no approval and the driver never
+reads them into a subsequent run.
 
 ## Bounded corrections within the same invocation
 

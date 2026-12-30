@@ -8,6 +8,7 @@ from pptx.util import Inches
 from pydantic import ValidationError
 
 from adaptive_document_agent.agent.guided import load_outline
+from adaptive_document_agent.agent.guided.writer import check_ending
 from adaptive_document_agent.agent.orchestrator import DocumentOrchestrator
 from adaptive_document_agent.models.outline import Point
 from adaptive_document_agent.services.guided_render import verify_guided_export
@@ -27,7 +28,12 @@ PARAGRAPHS = [
 ]
 
 
+EXTENDED = [PARAGRAPHS[0], PARAGRAPHS[1] + "如果许可未能如期续期，还需确认停产期间的服务费用是否照付。", PARAGRAPHS[2]]
+
+
 class MixedText(Gateway):
+    paragraphs = PARAGRAPHS
+
     def generate_structured(self, messages, schema, **kwargs):
         answer = super().generate_structured(messages, schema, **kwargs)
         if schema.__name__ == "OutlineRoutes":
@@ -35,34 +41,38 @@ class MixedText(Gateway):
         if schema.__name__ == "OutlineCopy" and answer.pages[0].key == "company":
             draft = answer.pages[0]
             draft.points = [Point(label=label, text=copy, kind="interpretation", references=refs)
-                            for label, copy, refs in zip(["生产限制", "采购与定价", "订单转化"], PARAGRAPHS,
+                            for label, copy, refs in zip(["生产限制", "采购与定价", "订单转化"], self.paragraphs,
                                                        [["P1.1", "P2.1"], ["P1.1", "P2.1"], ["P2.1"]], strict=True)]
         return answer
 
 
-def mixed_text_report():
+def mixed_text_report(paragraphs=PARAGRAPHS):
     with pymupdf.open(stream=paper(), filetype="pdf") as pdf:
         pdf[0].insert_text((40, 140), "Paper Mill Services Limited provides maintenance, wastewater treatment\n"
                            "and safety testing. Mill Operations Limited schedules and accepts services.\n"
                            "Annual contracts use prior and independent quotes. The annual cap is not an order.\n"
                            "The schedule depends on maintenance and the permit.")
         source = pdf.tobytes()
-    return source, DocumentOrchestrator(MixedText()).analyse_pdf(
+    author = MixedText()
+    author.paragraphs = paragraphs
+    return source, DocumentOrchestrator(author).analyse_pdf(
         source, report_outline=load_outline("investment-review"))
 
 
-def test_measured_text_reuses_space_at_the_same_font_size_and_exact_sources():
+@pytest.mark.parametrize("paragraphs,middle", [(PARAGRAPHS, 5), (EXTENDED, 6)])
+def test_measured_text_reuses_space_at_the_same_font_size_and_exact_sources(paragraphs, middle):
     assert 200 < len(PARAGRAPHS[1]) <= 240
-    lines = [body_lines(p, False) for p in PARAGRAPHS]
-    assert lines == [3, 5, 3]
-    heights = text_heights(PARAGRAPHS)
+    assert 240 < len(EXTENDED[1]) < 320
+    lines = [body_lines(p, False) for p in paragraphs]
+    assert lines == [3, middle, 3]
+    heights = text_heights(paragraphs)
     assert sum(heights) == pytest.approx(4.27) and heights[1] > heights[0]
-    source, result = mixed_text_report()
+    source, result = mixed_text_report(paragraphs)
     assert is_complete(result), result.failure_details
     deck = Presentation(io.BytesIO(build_presentation(result, source_pdf=source)))
     verify_guided_export(deck, result)
     boxes = {s.name: s for s in deck.slides[1].shapes}
-    for i, original in enumerate(PARAGRAPHS):
+    for i, original in enumerate(paragraphs):
         shape = boxes[f"composed:text-{i}"]
         assert shape.text.replace("\v", "") == original
         assert shape.text_frame.paragraphs[0].font.size.pt == 16
@@ -74,7 +84,15 @@ def test_measured_text_reuses_space_at_the_same_font_size_and_exact_sources():
 def test_reject_overfull_body_and_oversized_single_claim():
     with pytest.raises(ValueError, match="12 in total"):
         text_heights([PARAGRAPHS[1]] * 3)
-    with pytest.raises(ValueError, match="5 lines"):
-        text_heights(["文" * 205, "短句"])
+    with pytest.raises(ValueError, match="6 lines"):
+        text_heights(["文" * 260, "短句"])
     with pytest.raises(ValidationError):
-        Point(label="范围", text="A" * 241, kind="fact", references=["P1.1"])
+        Point(label="范围", text="A" * 321, kind="fact", references=["P1.1"])
+
+
+@pytest.mark.parametrize("text", ["许可续期后，", "前提包括检修、", "尚需核实：", EXTENDED[1][:240]])
+def test_incomplete_lists_or_cut_claims_need_rewriting_before_review(text):
+    with pytest.raises(ValueError, match="Finish the sentence"):
+        check_ending(text)
+    check_ending(EXTENDED[1])
+    check_ending("合同是否续期尚待确认")

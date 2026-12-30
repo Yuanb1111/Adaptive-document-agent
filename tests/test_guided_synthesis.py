@@ -104,6 +104,21 @@ def test_compact_decision_packet_never_binds_an_uncited_fragment_or_an_out_of_sc
         decision_scope(dict(original=evidence, other_pages="x" * 150_000))
 
 
+@pytest.mark.parametrize("range_text", ["P9.1–3", "P9.1-.3", "P9.1 — 3.", "P9.1–P9.3"])
+def test_feedback_passage_ranges_are_checked_within_the_requested_original(range_text):
+    from adaptive_document_agent.agent.guided.revisions import mentioned_passages
+    pages = [SimpleNamespace(page_number=9, text="Payments. " * 275),
+             SimpleNamespace(page_number=11, text="Other material. " * 130)]
+    reading = Reading(SimpleNamespace(pages=pages, outline=[]), [9, 11])
+    feedback = [dict(reason=range_text + " P11.1–2", additional_pages=[])]
+    evidence, _ = decision_material(reading, {}, {9}, [], None, feedback)
+    assert decision_scope(dict(original=evidence)) == {"P9.1", "P9.2", "P9.3"}
+    assert mentioned_passages("P9.1–5", reading, {9}) == {"P9.1"}
+    assert mentioned_passages("P9.1–9999999", reading, {9}) == {"P9.1"}
+    assert mentioned_passages("P9.1–11.2", reading, {9}) == {"P9.1"}
+    assert mentioned_passages("P9.1–P11.2", reading, {9, 11}) == {"P9.1", "P11.2"}
+
+
 def test_rewriting_both_decisions_exposes_only_the_new_closing_conditions_to_the_summary():
     class Both(Gateway):
         rejected = False

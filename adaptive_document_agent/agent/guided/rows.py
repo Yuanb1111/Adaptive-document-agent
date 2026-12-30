@@ -1,6 +1,7 @@
 """Construct a finite set of physical row choices. A model cannot author their values."""
 from collections import defaultdict
 from dataclasses import dataclass
+from decimal import Decimal
 from math import isclose
 import re
 
@@ -78,6 +79,25 @@ class SourceRow:
 
     def values(self):
         return [parse_number(o.raw_value).value for o in self.cells]
+
+
+def signed_order(row):
+    """Compare adjacent signed values in print order, without assigning business meaning."""
+    if not row.chartable:
+        return None
+    values = []
+    for cell in row.cells:
+        raw = cell.raw_value.strip()
+        if raw.startswith("(") and raw.endswith(")"):
+            raw = "-" + raw[1:-1]
+        if not re.fullmatch(r"[+-]?(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]+)?", raw):
+            return None
+        number = Decimal(raw.replace(",", ""))
+        parsed = parse_number(cell.raw_value)
+        if not parsed or Decimal(str(parsed.value)) != number:
+            return None
+        values.append(number)
+    return "".join("<" if a < b else ">" if a > b else "=" for a, b in zip(values, values[1:]))
 
 
 def _cell_matches(o, table, number, source):

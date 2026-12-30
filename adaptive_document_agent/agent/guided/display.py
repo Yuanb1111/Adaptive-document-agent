@@ -71,7 +71,7 @@ def display_content(report, reading, rows):
         if section.kind == "sources":
             output[key] = dict(title=section.title, directory=sources,
                 method="页码按原 PDF 的文件顺序计算。每页备注保留对应引文及所用表格的原始值。",
-                basis="金额沿用原表币种和单位。括号表示负数。期末余额与期间流量分列，管理层预计不视为已实现结果。")
+                basis="核对原表期间、币种和单位，区分期末余额与期间流量。估计须核对基准日和关键假设，不能当作实际结果。")
             continue
         if section.kind == "cover":
             cited = sorted({reading.passages[k].page for k in identity.references})
@@ -88,7 +88,9 @@ def display_content(report, reading, rows):
 
 def visible_strings(content):
     """Inventory generated from approved fields, never from a potentially edited deck."""
-    from adaptive_document_agent.services.guided_typography import balance, exhibit_layout, exhibit_note, point_copy
+    from adaptive_document_agent.services.guided_typography import (
+        balance, displayed_exhibit_layout, exhibit_note, point_copy,
+    )
     for item in content.values():
         for key in ("title", "subject", "dated", "headline", "footer", "method", "basis"):
             if item.get(key):
@@ -96,7 +98,7 @@ def visible_strings(content):
         if item.get("subject"):
             yield balance(item["subject"], 6.68, 36)
         grid = item.get("grid")
-        layout = exhibit_layout([p["text"] for p in item["points"]], item["display"]) if grid else None
+        layout = displayed_exhibit_layout(item) if grid else None
         for index, point in enumerate(item.get("points", [])):
             yield point["label"]
             yield point["text"]

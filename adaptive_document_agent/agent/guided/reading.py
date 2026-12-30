@@ -5,6 +5,7 @@ import json
 import re
 
 from .period_headers import header_trace, period_header
+from .positioned_numbers import positioned_numbers
 
 
 def encoded(value):
@@ -82,7 +83,10 @@ class Reading:
         self._tables = {}
         self._row_text = {}
         self._alignments = {}
+        self.year_axes = {}
         for n, page in self.pages.items():
+            if axes := positioned_numbers(page):
+                self.year_axes[n] = axes
             for i, passage in enumerate(split_passages(page), 1):
                 key = f"P{n}.{i}"
                 self.passages[key] = passage
@@ -172,15 +176,40 @@ class MissingNumbers(ValueError):
         super().__init__("Numbers not present in this point's cited passages: " + ", ".join(self.values))
 
 
-def number_locations(reading, allowed, values):
-    """Locate possible citations locally, never attach an amount by numeric coincidence."""
-    wanted = set(values)
-    addresses = {n: [] for n in sorted(wanted)}
+def _available_numbers(reading, allowed, references):
     for number in sorted(allowed):
         for key, text in reading.by_page[number].items():
-            for token in _source_tokens(text) & wanted:
-                addresses[token].append(key)
+            if (references is None or key in references) and len(text.strip()) >= 8:
+                yield key, _source_tokens(text)
+
+
+def number_locations(reading, allowed, values, *, references=None):
+    """Locate possible citations locally, never attach an amount by numeric coincidence."""
+    addresses = {n: [] for n in sorted(values)}
+    for key, available in _available_numbers(reading, allowed, references):
+        for token in available & addresses.keys():
+            addresses[token].append(key)
     return addresses
+
+
+def missing_number_hint(reading, allowed, values, *, references=None):
+    """Flag possible omitted groups of zeros for rereading, never authorize a conversion."""
+    matches = number_locations(reading, allowed, values, references=references)
+    hints = {k: v[:8] for k, v in matches.items()}
+    message = f"Possible locations in supplied originals: {hints}. "
+    missing = {v for v, refs in matches.items() if not refs and v.isdigit() and len(v) >= 3}
+    if missing:
+        longer = {v + "000" * groups for v in missing for groups in range(1, 4)}
+        candidates = {}
+        for key, available in _available_numbers(reading, allowed, references):
+            for token in sorted(available & longer):
+                candidates.setdefault(token, []).append(key)
+        if candidates:
+            examples = {k: v[:3] for k, v in list(candidates.items())[:4]}
+            message += (f"Different printed numbers with trailing zeros: {examples}. These are NOT "
+                        "matches. Check the original wording and copy its exact amount and unit. "
+                        "Do not rescale a narrative amount to the exhibit unit. ")
+    return message
 
 
 def check_literals(copy, passages, *, column_dates=()):

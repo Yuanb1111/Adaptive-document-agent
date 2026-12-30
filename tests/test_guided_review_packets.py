@@ -68,6 +68,23 @@ def test_the_coverage_allowance_is_per_question_and_bounded():
     assert _review_capacity("source", 16) == _review_capacity("decision", 16) == 8192
 
 
+def test_larger_review_groups_keep_all_originals_and_charge_the_common_context_once():
+    docs = {k: dict(pdf=[1, i]) for i, k in enumerate("abcdefgh", 2)}
+
+    def packet(keys):
+        pages = {n for k in keys for n in docs[k]["pdf"]}
+        return dict(requested={k: docs[k] for k in keys}, context="共享" * 1800,
+                    originals={p: f"Evidence {p} " * 1300 for p in pages}), pages
+
+    small, large = [_group_questions(docs, packet, limit=n) for n in (84_000, 145_000)]
+    assert len(large) < len(small)
+    assert sum(byte_size(p) for p, _ in large) < sum(byte_size(p) for p, _ in small)
+    assert Counter(k for p, _ in large for k in p["requested"]) == Counter(docs.keys())
+    for p, pages in large:
+        assert p == packet(list(p["requested"]))[0]
+        assert byte_size(p) <= 145_000 and set(p["originals"]) == pages
+
+
 def test_second_edit_keeps_first_objection_and_each_reader_rechecks_all_pages_independently():
     class Repeat(Gateway):
         def __init__(self):

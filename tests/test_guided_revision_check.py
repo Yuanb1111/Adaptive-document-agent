@@ -2,6 +2,7 @@
 import json
 
 from adaptive_document_agent.services.pipeline_completion import is_complete
+from adaptive_document_agent.agent.guided.change_trace import point_changes
 from tests.test_guided_report import Gateway, analyse
 
 
@@ -18,7 +19,7 @@ class CorrectionGateway(Gateway):
             for v in answer.verdicts:
                 if not v.accepted:
                     v.edit_fields = ["point_2"]
-        if schema.__name__ == "OutlineCopy" and packet["feedback"]:
+        if schema.__name__ == "OutlineCopyEdit" and packet["feedback"]:
             self.corrections.append(packet)
             page = answer.pages[0]
             page.headline = "禁止修改的标题"
@@ -32,6 +33,12 @@ class CorrectionGateway(Gateway):
             assert issue["editable_fields"] == ["point_2"]
             assert issue["before"]["point_references"][1] == ["P1.1"]
             assert issue["after"]["point_references"][1] == ["P2.1"]
+            trace = issue["point_changes"]
+            assert set(trace) == {"point_2"}
+            assert trace["point_2"]["withdrawn"] == ["P1.1"]
+            assert trace["point_2"]["added"] == ["P2.1"]
+            assert trace["point_2"]["wording"]
+            assert "withdrawn reference" in messages[0]["content"]
             assert "Paper Mill" in packet["originals"]["P1.1"]
             assert "cancellable" in packet["originals"]["P2.1"]
             assert "禁止修改的标题" not in str(issue)
@@ -55,16 +62,30 @@ def test_correction_check_cannot_expand_scope_or_replace_any_of_three_readers():
     first, second = gw.corrections
     assert first["editable_fields"] == second["editable_fields"] == ["point_2"]
     assert second["revision_checks"]["before_first_edit"] == original
+    assert second["revision_checks"]["point_changes"]["point_2"]["withdrawn"] == ["P1.1"]
     assert [v["role"] for v in second["feedback"]] == ["source", "author"]
     assert report.pages[0].points[1].text.startswith("客户可以取消合同")
     assert report.pages[0].points[0].model_dump() == original["points"][0]
     assert report.pages[0].headline == original["headline"]
     assert gw.calls.count(("report", "OutlineRevisionCheck")) == 1
+    assert gw.calls.count(("report", "OutlineCopyEdit")) == 2
     for operation in ("OutlineCoverageReview", "OutlineSourceReview", "OutlineDecisionReview"):
         assert gw.calls.count(("report", operation)) == 2
     # Editing the archived intermediate evidence breaks the publication binding.
     check["pages"][0]["points"][1]["text"] = "改写记录"
     assert not is_complete(result)
+
+
+def test_trace_shows_removed_qualifier_and_unit_without_deciding_which_version_is_true():
+    original = dict(points=[dict(text="公司预计本年年费为人民币四万元。", references=["P7.1", "P7.2"])])
+    changed = dict(points=[dict(text="本年年费为人民币四万。", references=["P7.2"])])
+    trace = point_changes(original, changed)["point_1"]
+    assert [v["removed"] for v in trace["wording"]] == ["公司预计", "元"]
+    assert trace["withdrawn"] == ["P7.1"] and trace["added"] == []
+    assert point_changes(original, original) == {}
+    changed["points"].append(dict(text="新收费表适用范围。", references=["P9.1"]))
+    assert point_changes(original, changed) == dict(redistributed=True, withdrawn=["P7.1"], added=["P9.1"])
+    assert original["points"][0]["references"] == ["P7.1", "P7.2"]
 
 
 def test_correction_check_cannot_request_an_unscanned_source_or_open_new_questions():
@@ -80,3 +101,53 @@ def test_clean_first_pass_uses_no_added_model_calls():
     gw = Gateway()
     assert is_complete(analyse(gw))
     assert all(op != "OutlineRevisionCheck" for _, op in gw.calls)
+
+
+def test_first_editorial_rewrite_cannot_displace_an_existing_answer_before_decisions():
+    class FirstEdit(Gateway):
+        count = 0
+
+        def generate_structured(self, messages, schema, **kwargs):
+            packet = json.loads(messages[1]["content"].split("\n")[1])
+            result = super().generate_structured(messages, schema, **kwargs)
+            op = schema.__name__
+            if op == "OutlineDraftCheck":
+                v = next(v for v in result.verdicts if v.key == "company")
+                v.accepted, v.reason, v.edit_fields = False, "补充合同条件 P2.1", ["point_2"]
+            if op == "OutlineCopyEdit":
+                self.count += 1
+                assert packet["editable_fields"] == ["point_2"]
+                if self.count == 2:
+                    checks = packet["revision_checks"]
+                    assert checks["before_first_edit"]["points"][1]["references"] == ["P1.1"]
+                    assert checks["point_changes"]["point_2"]["withdrawn"] == ["P1.1"]
+                    assert len(packet["feedback"]) == 2
+                    pt = result.pages[0].points[1]
+                    pt.references = ["P1.1", "P2.1"]
+                    pt.text = "完整财务表现尚待核实，且客户可以取消合同。"
+            if op == "OutlineRevisionCheck":
+                assert list(packet["requested"]) == ["company"]
+                item = packet["requested"]["company"]
+                assert item["editable_fields"] == ["point_2"]
+                assert item["before"]["point_references"][1] == ["P1.1"]
+                assert item["after"]["point_references"][1] == ["P2.1"]
+                assert "P1.1" in packet["originals"] and "P2.1" in packet["originals"]
+                result.verdicts[0].accepted = False
+                result.verdicts[0].reason = "保留原本的财务口径限制。"
+                result.verdicts[0].edit_fields = ["page"]
+            if op in {"OutlineSynthesis", "OutlineConclusion"}:
+                company = next(x for x in packet["other_pages"] if x["key"] == "company")
+                assert company["points"][1]["references"] == ["P1.1", "P2.1"]
+            return result
+
+    gateway = FirstEdit()
+    result = analyse(gateway)
+    assert is_complete(result), result.failure_details
+    report = result.guided_report
+    assert gateway.count == 2 and not report.history
+    assert gateway.calls.count(("report", "OutlineRevisionCheck")) == 1
+    assert len(report.reviews) == 3 and all(len(r.verdicts) == 16 for r in report.reviews)
+    assert report.draft_revision.pages[0].points[1].references == ["P2.1"]
+    assert not report.draft_revision.verdicts[0].accepted
+    report.draft_revision.verdicts[0].reason = "改动记录"
+    assert not is_complete(result)

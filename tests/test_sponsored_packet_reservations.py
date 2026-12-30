@@ -10,7 +10,7 @@ from adaptive_document_agent.services.llm.document_budget import (
     BREAK, LIMIT, LUNA, SOL, TERRA, USD, WINDOW, BudgetStop, InsufficientFunds, Usage,
 )
 from adaptive_document_agent.services.llm.sponsored import ledger_for
-from adaptive_document_agent.services.llm.sponsored_transport import FundedTransport
+from adaptive_document_agent.services.llm.sponsored_transport import FundedTransport, apply_receipt
 from adaptive_document_agent.services.llm.text_meter import MAX_PACKET_BYTES, reserve_text
 from tests.test_sponsored_upload import ENDPOINT, request, response, settings
 
@@ -23,6 +23,19 @@ def rows(settings):
 
 def compact(model, **changes):
     return request(model=model, service_tier="default", **changes)
+
+
+@pytest.mark.parametrize("writes", [None, 0, 50])
+def test_receipt_distinguishes_reported_writes_from_an_upper_reservation(writes):
+    from types import SimpleNamespace
+    record = SimpleNamespace(model=LUNA)
+    counts = Usage(100, 8, writes=writes)
+    apply_receipt(record, counts)
+    details = record.cost_details
+    assert details["cache_write_tokens"] == writes
+    assert ("not reported" in details["basis"]) == (writes is None)
+    assert record.estimated_cost == details["estimated_cost_min"] == counts.price(LUNA) / USD
+    assert (details["estimated_cost_max"] > record.estimated_cost) == (writes is None)
 
 
 @pytest.mark.parametrize("cap", [5, 11])
@@ -40,6 +53,56 @@ def test_budget_error_uses_the_active_ledger_cap_without_changing_the_default(se
             raise guard.blocked
     assert f"US${cap} limit" in str(error.value)
     assert not rows(settings)
+
+
+def test_strict_retry_after_a_lost_reply_reports_no_second_send_and_preserves_hold(settings, monkeypatch):
+    pytest.importorskip("litellm")
+    from pydantic import BaseModel
+    from adaptive_document_agent.services.llm import LLMGateway
+    from adaptive_document_agent.services.llm.exceptions import DocumentBudgetExceeded
+    from adaptive_document_agent.services.llm.routing import create_llm_client
+
+    class Answer(BaseModel):
+        value: int
+
+    ledger = ledger_for(settings)
+    ledger.import_observed([("prior", i, "report", "text", Usage(1_000_000, 0, writes=0))
+                            for i in range(1, 21)])
+    sent = []
+
+    def timeout(_transport, req):
+        sent.append(req.url)
+        raise httpx.ReadTimeout("private upstream diagnostic", request=req)
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", timeout)
+    gateway = LLMGateway(create_llm_client(settings), settings)
+    for _ in range(2):
+        with pytest.raises(DocumentBudgetExceeded, match="Strict mode blocked the retry") as error:
+            gateway.generate_structured([dict(role="user", content="Return JSON")], Answer,
+                                        stage="report", allow_repair=False)
+        assert "US$" not in str(error.value) and "private upstream" not in str(error.value)
+    assert sent == [httpx.URL(ENDPOINT)]
+    holds = [item for item in rows(settings) if item["state"] == "pending"]
+    assert len(holds) == 1 and holds[0]["upper"] == holds[0]["reserved"] > 0
+    assert ledger.report()["committed_usd"] == pytest.approx(4 + holds[0]["upper"] / USD)
+
+
+def test_strict_optional_work_is_not_reported_as_a_retry_or_an_exhausted_cap(settings):
+    pytest.importorskip("openai")
+    from adaptive_document_agent.services.llm.exceptions import DocumentBudgetExceeded
+    from adaptive_document_agent.services.llm.request_priority import optional_requests
+    from adaptive_document_agent.services.llm.sponsored_transport import funded_client
+
+    ledger = ledger_for(settings)
+    ledger.import_observed([("prior", i, "report", "text", Usage(1_000_000, 0, writes=0))
+                            for i in range(1, 21)])
+    before = rows(settings)
+    with optional_requests(), pytest.raises(DocumentBudgetExceeded, match="blocked optional work") as error:
+        with funded_client(settings, "report", "text", 1, retry=False) as (_, guard):
+            guard.transport = httpx.MockTransport(lambda req: pytest.fail("unexpected send"))
+            guard.handle_request(compact(LUNA))
+    assert "US$" not in str(error.value) and "retry" not in str(error.value)
+    assert rows(settings) == before
 
 
 @pytest.mark.parametrize("stage,operation,model", [

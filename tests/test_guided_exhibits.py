@@ -10,7 +10,7 @@ from pptx import Presentation
 from pptx.opc.constants import RELATIONSHIP_TYPE as RT
 
 from adaptive_document_agent.agent.guided import load_outline
-from adaptive_document_agent.agent.guided.rows import row_choices
+from adaptive_document_agent.agent.guided.rows import row_choices, signed_order
 from adaptive_document_agent.agent.orchestrator import DocumentOrchestrator
 from adaptive_document_agent.models.outline import RowChoice
 from adaptive_document_agent.services.fourier_brand import PRIMARY, TEXT
@@ -22,7 +22,7 @@ from tests.test_fourier_output_brand import _artwork
 from tests.test_guided_report import paper, Gateway
 
 
-def financial_paper(extra=0):
+def financial_paper(extra=0, *, fourth_year=False):
     with pymupdf.open(stream=paper(extra), filetype="pdf") as pdf:
         pg = pdf[extra]
         pg.insert_text((50, 140), "FINANCIAL INFORMATION")
@@ -37,8 +37,14 @@ def financial_paper(extra=0):
             ["Operating expenses", "(33,122)", "(40,582)", "(61,029)"],
             ["Net losses", "(11,300)", "(12,215)", "(22,048)"],
         ]
+        columns = [50, 245, 340, 440]
+        if fourth_year:
+            pg.insert_text((525, 195), "2024")
+            columns.append(525)
+            for row, value in zip(values, ["92,385", "(52,425)", "39,960", "(65,072)", "(25,112)"]):
+                row.append(value)
         for i, row in enumerate(values):
-            for x, val in zip([50, 245, 340, 440], row):
+            for x, val in zip(columns, row):
                 pg.insert_text((x, 240 + 20 * i), val)
         return pdf.tobytes()
 
@@ -46,7 +52,7 @@ def financial_paper(extra=0):
 class TableGateway(Gateway):
     def generate_structured(self, messages, schema, **kwargs):
         answer = super().generate_structured(messages, schema, **kwargs)
-        if schema.__name__ != "OutlineCopy":
+        if schema.__name__ not in {"OutlineCopy", "OutlineCopyEdit"}:
             return answer
         request = json.loads(messages[1]["content"].split("\n")[1])
         visual = request["section"]["visual"]
@@ -66,6 +72,18 @@ class TableGateway(Gateway):
 def run_table(extra=0):
     return DocumentOrchestrator(TableGateway()).analyse_pdf(
         financial_paper(extra), report_outline=load_outline("investment-review"))
+
+
+def test_signed_row_comparisons_do_not_impute_blanks_or_mix_durations():
+    from types import SimpleNamespace
+    def order(raw, comparable=True):
+        return signed_order(SimpleNamespace(chartable=comparable,
+                            cells=[SimpleNamespace(raw_value=v) for v in raw]))
+    assert order(["41,002", "41,023", "25,310", "25,310"]) == "<>="
+    assert order(["(30.02)", "(30.01)", "0", "-4.9"]) == "<<>"
+    assert order(["33.1", "32.8"], comparable=False) is None
+    for gap in ("-", "–", "", "N/A", "1,2", "123456789123456789.42"):
+        assert order(["12.8", gap]) is None
 
 
 def test_guided_source_rows_keep_original_values_and_signed_editable_charts():
@@ -125,6 +143,9 @@ def test_relocated_financial_evidence_preserves_values_and_updates_slide_sources
     reading = Reading(result.document, result.guided_report.scope)
     rows = row_choices(result.document, result.observations)
     catalog = _catalog(rows, {5}, reading)
+    checks = {label: group["signed_order"][key] for group in catalog
+              for key, label, raw in group["choices"]}
+    assert checks["Sales"] == "<<" and checks["Cost of sales"] == ">>"
     reviewed = submission(result, reading, rows)
     for section, slide in zip(result.guided_report.outline.sections, deck.slides):
         if any(s.has_chart or s.has_table for s in slide.shapes):

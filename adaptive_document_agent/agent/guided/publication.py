@@ -12,6 +12,7 @@ from .display import display_content, markdown, visible_strings
 from .reading import Reading, source_numbers
 from .review import INSTRUCTIONS, fingerprint, submission
 from .rows import row_choices, selected_rows
+from .source_names import check_review_names
 from .writer import check_identity, check_page, executive_brief
 
 
@@ -38,6 +39,9 @@ def _check_reviews(result, reading, rows):
     cited = {n for d in documents.values() for n in d["pdf"]}
     for review in report.reviews:
         by_key(review.verdicts, documents)
+        if review.role == "source":
+            for verdict in review.verdicts:
+                check_review_names(documents[verdict.key], verdict, lambda k: reading.passages[k].text)
         if (digest != review.digest or not all(v.accepted for v in review.verdicts)
                 or not cited <= set(review.examined_pages) <= allowed):
             raise ValueError("Rejected, incomplete or stale research review")

@@ -1,9 +1,11 @@
 """Edits have to survive an independent review after reassembly."""
 import json
+from types import SimpleNamespace
 
 import pytest
 
 from adaptive_document_agent.agent.guided.edits import edit_scope, proposed_edit
+from adaptive_document_agent.agent.guided.review import _final_edit_warranted
 from adaptive_document_agent.agent.guided import load_outline
 from adaptive_document_agent.agent.orchestrator import DocumentOrchestrator
 from adaptive_document_agent.models.outline import PageDraft
@@ -61,13 +63,39 @@ def test_three_distinct_explanations_require_all_affected_comments_to_be_editabl
     assert proposed_edit(proposed, old, ["labels"]).points == sample().points
 
 
+def test_scoped_copy_edit_cannot_redraft_every_comment_or_choose_new_rows():
+    from adaptive_document_agent.agent.guided.edits import scoped_copy_edit
+    previous = sample().model_dump()
+    for fields in (["point_2"], ["labels"], ["headline", "point_1"]):
+        assert scoped_copy_edit(previous, fields)
+        assert not scoped_copy_edit(None, fields)
+    for fields in ([], ["page"], ["points"], ["exhibit", "point_1"], ["point_1", "point_2"],
+                   ["point_3"], ["other"]):
+        assert not scoped_copy_edit(previous, fields)
+
+
+def test_editing_budget_reserves_space_for_locked_copy_without_mutating_it():
+    from adaptive_document_agent.agent.guided.edits import revision_layout
+    original = sample().model_dump()
+    original["display"] = "text"
+    original["rows"] = []
+    original["points"][0]["text"] = "具体费用须逐项确认。" * 15
+    layout = revision_layout(original, ["point_2"])
+    assert layout["previous_lines"][0] == 4
+    assert layout["max_lines_per_point"] == [6, 6]
+    assert layout["shared_lines_for_editable_points"] == 8
+    assert revision_layout(sample().model_dump(), ["labels"])["shared_lines_for_editable_points"] == 0
+    assert revision_layout(sample().model_dump(), ["points"])["shared_lines_for_editable_points"] == 10
+    assert original["points"][0]["text"] == "具体费用须逐项确认。" * 15
+
+
 def test_chart_label_repair_cannot_drop_an_uncontested_qualification_or_change_its_citations():
     class Labels(TableGateway):
         rejected = False
         def generate_structured(self, messages, schema, **kwargs):
             packet = json.loads(messages[1]["content"].split("\n")[1])
             operation = schema.__name__
-            if operation == "OutlineCopy" and packet["feedback"]:
+            if operation == "OutlineCopyEdit" and packet["feedback"]:
                 assert packet["section"]["key"] == "investment"
                 assert packet["editable_fields"] == ["labels"]
                 assert "cash" in packet["other_pages"]
@@ -110,7 +138,7 @@ def test_narrowing_final_edits_still_need_all_three_readers_on_every_question(la
 
         def generate_structured(self, messages, schema, **kwargs):
             packet = json.loads(messages[1]["content"].split("\n")[1])
-            if schema.__name__ == "OutlineCopy" and packet["feedback"]:
+            if schema.__name__ == "OutlineCopyEdit" and packet["feedback"]:
                 packet["feedback"] = []
                 proxy = [messages[0], dict(content="\n" + json.dumps(packet))]
                 reply = super().generate_structured(proxy, schema, **kwargs)
@@ -137,3 +165,46 @@ def test_narrowing_final_edits_still_need_all_three_readers_on_every_question(la
         "OutlineCoverageReview", "OutlineSourceReview", "OutlineDecisionReview"))
     assert len(result.guided_report.history) == 4
     assert bool(result.guided_report.approval) is last_pass
+
+
+@pytest.mark.parametrize("older,previous,now,digest,expected", [
+    ("abcdef", "abcd", "abc", "v4", True),
+    ("abcde", "abcd", "abcf", "v4", True),
+    ("abcde", "abcd", "abcd", "v4", False),
+    ("abcd", "abcf", "abde", "v4", False),
+    ("abcdefg", "abcdef", "abcde", "v4", False),
+    ("abcd", "abc", "ab", "v2", False),
+    ("abc", "ab", "abc", "v4", False),
+])
+def test_late_corrections_require_a_new_version_and_measurable_progress(older, previous, now, digest, expected):
+    history = [dict(reviews=[dict(digest=f"v{i}")], repair_keys=list(keys))
+               for i, keys in enumerate(["abcdefgh", older, previous], 1)]
+    report = SimpleNamespace(outline=load_outline("investment-review"), history=history,
+                             reviews=[SimpleNamespace(digest=digest)])
+    assert _final_edit_warranted(report, dict.fromkeys(now)) is expected
+
+
+def test_progress_across_more_pages_requires_two_declines_and_locked_content():
+    def step(keys, counts, digest):
+        return dict(repair_keys=list(keys), reviews=[
+            dict(digest=digest, verdicts=[dict(key=k, accepted=j >= n) for k, n in zip(keys, counts, strict=True)])
+            for j in range(3)])
+
+    report = SimpleNamespace(
+        outline=load_outline("investment-review"),
+        history=[step("abcde", [1, 2, 3, 2, 1], "v1"), step("abcd", [1, 2, 2, 2], "v2")],
+        reviews=[SimpleNamespace(digest="v3")],
+        pages=[sample().model_copy(update={"key": key}) for key in "abcdefgh"])
+    objection = dict(edit_fields=["point_1"])
+    feedback = {k: [objection] for k in "abcef"}
+    assert _final_edit_warranted(report, feedback)
+    for fields in ([], ["page"], ["exhibit"], ["point_1", "point_2"], ["point_3"]):
+        assert not _final_edit_warranted(report, dict(feedback, a=[dict(edit_fields=fields)]))
+    assert not _final_edit_warranted(report, dict(feedback, g=[objection]))
+    assert not _final_edit_warranted(report, dict(feedback, a=[objection] * 3))
+    assert not _final_edit_warranted(report, {k: [objection] for k in "abcde"})
+    report.reviews[0].digest = "v1"
+    assert not _final_edit_warranted(report, feedback)
+    report.reviews[0].digest = "v3"
+    report.history[0] = step("abcd", [1, 1, 1, 1], "early")
+    assert not _final_edit_warranted(report, feedback)

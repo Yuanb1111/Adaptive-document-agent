@@ -39,7 +39,8 @@ def analyse(orchestrator, file, *, outline, focus, scope, budget, progress, stat
     progress("Reading PDF and extracting original tables for the requested research questions")
     timings = {}
     with record_timing(timings, "pdf_ingestion_and_tables"):
-        document = PDFParser().parse(raw, table_pages=selected)
+        document = PDFParser().parse(raw, table_pages=selected,
+                                     table_workers=getattr(gateway, "table_workers", 1))
         if scope and (document.page_count != scope.page_count or not selected or
                       any(not 1 <= start <= end <= document.page_count for start, end in ranges)):
             raise ValueError("The confirmed analysis scope is invalid")

@@ -39,6 +39,10 @@ class InsufficientFunds(BudgetStop):
     """There is not enough headroom for this request under the current policy."""
 
 
+class StrictModeStop(InsufficientFunds):
+    """There is room in the ledger, but strict mode excludes this kind of work."""
+
+
 def _count(n: int) -> int:
     if type(n) is not int or n < 0:
         raise ValueError("Missing or invalid token count")
@@ -119,7 +123,7 @@ class Ledger:
                 raise InsufficientFunds("Shared USD 5 ceiling or protected review funds would be exceeded")
             strict = used + hold >= STRICT
             if strict and (not essential or is_optional()):
-                raise InsufficientFunds("Only required work is allowed in strict mode")
+                raise StrictModeStop("Only required work is allowed in strict mode")
             if db.execute("SELECT 1 FROM calls WHERE run=? AND seq=?", (run,seq)).fetchone():
                 raise BudgetStop("Request identity already reserved or settled")
             db.execute("""INSERT INTO calls

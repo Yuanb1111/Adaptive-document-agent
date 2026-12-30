@@ -5,6 +5,7 @@ from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
 from pptx.util import Inches, Pt
 
 from .fourier_brand import DEEP_PURPLE, TEXT, SURFACE, WHITE, MUTED
+from .guided_typography import table_cell_size, table_matrix
 from .presentation_style import FONT
 from .pptx_export import _cell_style, _normalize_axis_ids, _rgb
 
@@ -48,11 +49,12 @@ def _font(font, size, color=TEXT, bold=False):
     font.color.rgb = _rgb(color)
 
 
-def table(slide, grid, *, below=False, bottom_shift=0.):
-    matrix = [[grid["unit"], *grid["periods"]], *[[s["label"], *s["raw"]] for s in grid["series"]]]
+def table(slide, grid, *, below=False, bottom_shift=0., top_shift=0.):
+    matrix = table_matrix(grid)
     count = len(matrix[0])
-    height = 3.05 - bottom_shift if below else 3.54
-    obj = slide.shapes.add_table(len(matrix), count, Inches(.42), Inches(1.80 if below else 1.91),
+    # Round the measured inch offset before converting each row to integer EMUs.
+    height = round(3.05 - bottom_shift, 2) if below else 3.54
+    obj = slide.shapes.add_table(len(matrix), count, Inches(.42), Inches((1.80 if below else 1.91) - top_shift),
                                  Inches(6.83), Inches(height))
     obj.name = "table:source"
     content = obj.table
@@ -65,7 +67,7 @@ def table(slide, grid, *, below=False, bottom_shift=0.):
             cell = content.cell(i, j)
             cell.text = value
             cell.vertical_anchor = MSO_ANCHOR.MIDDLE
-            size = 11 if count > 4 or len(value) > 10 else 12
+            size = table_cell_size(count, value)
             _cell_style(cell, fill=DEEP_PURPLE if i == 0 else SURFACE if i % 2 else WHITE,
                         color=WHITE if i == 0 else TEXT, size=size, bold=not i or not j)
             cell.margin_left = cell.margin_right = Inches(.045)
@@ -75,7 +77,7 @@ def table(slide, grid, *, below=False, bottom_shift=0.):
                 p.space_before = p.space_after = Pt(0)
 
 
-def chart(slide, grid, colors, *, width=6.85, below=False, bottom_shift=0.):
+def chart(slide, grid, colors, *, width=6.85, below=False, bottom_shift=0., top_shift=0.):
     values = CategoryChartData()
     values.categories = grid["periods"]
     # Keep native values in original source units, including accounting signs.
@@ -89,7 +91,8 @@ def chart(slide, grid, colors, *, width=6.85, below=False, bottom_shift=0.):
     horizontal = _horizontal(grid, width)
     kind = XL_CHART_TYPE.BAR_CLUSTERED if horizontal else XL_CHART_TYPE.COLUMN_CLUSTERED
     obj = slide.shapes.add_chart(kind,
-        Inches(.37), Inches(2.17), Inches(width), Inches(2.68 - bottom_shift if below else 3.45), values)
+        Inches(.37), Inches(2.17 - top_shift), Inches(width),
+        Inches(2.68 - bottom_shift if below else 3.45), values)
     obj.name = "chart:source"
     native = obj.chart
     _normalize_axis_ids(native)

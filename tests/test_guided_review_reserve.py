@@ -31,15 +31,19 @@ def test_review_reserve_starts_all_readers_then_settles_before_larger_batches(tm
                             for i in range(1, 23)])
     assert ledger.report()["available_usd"] == pytest.approx(.6)
     assert gateway.using_review_reserve
-    docs = {k: dict(proposal=dict(key=k)) for k in ("long", "short")}
+    docs = {k: dict(proposal=dict(key=k, points=[dict(references=[ref], source_names=[])]),
+                    visible=dict(points=[dict(label="范围", text="原文核对。")]))
+            for k, ref in (("long", "P1.1"), ("short", "P2.1"))}
     result = SimpleNamespace(guided_report=SimpleNamespace(scanned=[1, 2]))
 
     def groups(role, result, documents, reading):
         if role == "coverage":
             yield dict(requested=docs), {1, 2}
             return
-        yield dict(requested={"long": docs["long"]}, originals=["x" * 105_000]), {1}
-        yield dict(requested={"short": docs["short"]}, originals=["y"]), {2}
+        yield dict(requested={"long": docs["long"]},
+                   originals=[dict(page=1, passages={"P1.1": "x" * 105_000})]), {1}
+        yield dict(requested={"short": docs["short"]},
+                   originals=[dict(page=2, passages={"P2.1": "y"})]), {2}
 
     seen, live = [], []
     barrier = Barrier(3, timeout=25)
@@ -56,11 +60,12 @@ def test_review_reserve_starts_all_readers_then_settles_before_larger_batches(tm
             if requested != ["long"]:
                 barrier.wait()
             else:
-                assert packet["originals"] == ["x" * 105_000]
+                assert packet["originals"] == [dict(page=1, passages={"P1.1": "x" * 105_000})]
                 live.append(sum(c["requests"] for c in ledger.report()["entries"] if c["state"] == "pending"))
             payload = response(model).json()
             verdicts = [dict(key=k, accepted=not (model == TERRA and k == "long"),
-                             reason="Checked cited table.", additional_pages=[], edit_fields=[])
+                             finding="evidence_error" if model == TERRA and k == "long" else "verified",
+                             reason="Checked cited table.", additional_pages=[], edit_fields=[], checked_names=[])
                         for k in requested]
             payload["choices"][0]["message"]["content"] = json.dumps(dict(verdicts=verdicts))
             return httpx.Response(200, json=payload)
@@ -79,6 +84,8 @@ def test_review_reserve_starts_all_readers_then_settles_before_larger_batches(tm
         assert record.examined_pages == [1, 2]
         assert [v.key for v in record.verdicts] == ["long", "short"]
     assert [(r.role, v.key) for r in reviews for v in r.verdicts if not v.accepted] == [("source", "long")]
+    assert [(r.role, v.key) for r in reviews for v in r.verdicts if v.finding == "evidence_error"] == [
+        ("source", "long")]
     status = ledger.report()
     counts = Counter()
     for entry in status["entries"]:

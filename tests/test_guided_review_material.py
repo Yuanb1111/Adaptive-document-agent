@@ -1,9 +1,11 @@
 """Readers see the complete signed draft, including row-specific exceptions and sibling context."""
 from copy import deepcopy
+from types import SimpleNamespace
 
 import pytest
 
 from adaptive_document_agent.agent.guided.reading import byte_size, encoded
+from adaptive_document_agent.agent.guided.review import _review_inputs
 from adaptive_document_agent.agent.guided.review_material import review_copy
 
 
@@ -70,3 +72,29 @@ def test_an_unshared_header_is_left_at_the_row_and_directory_is_unchanged():
     assert packet["exhibits"][1]["header_references"] == []
     assert "audit_alignment" in packet["exhibits"][0]
     assert "audit_alignment" not in packet["exhibits"][1]
+
+
+@pytest.mark.parametrize("missing", [None, "header_references", "row_references"])
+def test_coverage_reads_prose_and_separate_table_passages_on_the_same_page(missing):
+    page = _page()
+    page["section"] = {"title": "Orders"}
+    for i, row in enumerate(page["exhibits"], 4):
+        row.update(header_references=["P5.3"], row_references=[f"P5.{i}"])
+    if missing:
+        page["exhibits"][1][missing] = []
+    report = SimpleNamespace(outline=SimpleNamespace(audience="readers"), history=[], routes=[], leads=[],
+                             identity=SimpleNamespace(references=[]),
+                             pages=[SimpleNamespace(points=[SimpleNamespace(references=["P5.1", "P5.2"])])])
+    result = SimpleNamespace(guided_report=report, profile=SimpleNamespace(analysis_focus="contracts"))
+    source = {f"P5.{i}": text for i, text in enumerate(
+        ("First claim", "Second claim", "Header", "Orders", "Cash", "Unrelated"), 1)}
+    reading = SimpleNamespace(passages={k: SimpleNamespace(page=5, text=text) for k, text in source.items()},
+                              packet=lambda pages: [dict(page=n, passages=source) for n in pages])
+    [(packet, selected)] = _review_inputs("coverage", result, {"orders": page}, reading)
+    assert selected == {5}
+    if missing:
+        assert packet["originals"] == {}
+        assert packet["exhibit_pages"] == [dict(page=5, passages=source)]
+    else:
+        assert packet["originals"] == {key: value for key, value in source.items() if key != "P5.6"}
+        assert packet["exhibit_pages"] == []

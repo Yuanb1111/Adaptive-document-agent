@@ -10,7 +10,7 @@ from adaptive_document_agent.agent.guided.reading import Reading
 from adaptive_document_agent.agent.guided.rows import row_choices
 from .fourier_brand import DEEP_PURPLE, PRIMARY, MUTED, TEXT
 from .guided_exhibits import FONT, chart, table
-from .guided_typography import balance, exhibit_layout, exhibit_note, point_copy, text_heights
+from .guided_typography import balance, displayed_exhibit_layout, exhibit_note, point_copy, text_heights
 from .guided_workbook import verify_workbook
 from .pptx_export import _base_slide, _text, _number_slides
 from .presentation_style import deck_color_map
@@ -18,7 +18,7 @@ from .presentation_body_budget import DATA_INDEX_TAG, slide_counts
 from .presentation_export_trace import clear_trace, record_section
 
 
-def _box(slide, key, value, x, y, w, h, size, color=TEXT, bold=False, align="left"):
+def _box(slide, key, value, x, y, w, h, size, color=TEXT, bold=False, align="left", *, line_spacing=1.08):
     if not value:
         return
     box = _text(slide, value, x, y, w, h, size=size, color=color, bold=bold, font=FONT, align=align)
@@ -29,7 +29,7 @@ def _box(slide, key, value, x, y, w, h, size, color=TEXT, bold=False, align="lef
     # Approved text is immutable. Avoid generic English title rewriting.
     paragraph.text = value
     paragraph.space_after = paragraph.space_before = Pt(0)
-    paragraph.line_spacing = 1.08
+    paragraph.line_spacing = line_spacing
 
 
 def _cover(slide, item):
@@ -47,30 +47,39 @@ def _body(slide, item, colors):
     grid = item["grid"]
     points = item["points"]
     if grid:
-        layout = exhibit_layout([p["text"] for p in points], item["display"])
+        layout = displayed_exhibit_layout(item)
         heights = layout.heights
         extra = layout.extra
+        shift = layout.top_shift
         if item["display"] == "chart":
-            _box(slide, "unit", grid["unit"], .43, 1.76, 6.72 - extra, .36, 16, TEXT, True)
-            chart(slide, grid, colors, width=6.85 - extra, below=layout.below, bottom_shift=layout.bottom_shift)
+            _box(slide, "unit", grid["unit"], .43, 1.76 - shift, 6.72 - extra, .36, 16, TEXT, True)
+            chart(slide, grid, colors, width=6.85 - extra, below=layout.below,
+                  bottom_shift=layout.bottom_shift, top_shift=shift)
         else:
-            table(slide, grid, below=layout.below, bottom_shift=layout.bottom_shift)
+            table(slide, grid, below=layout.below, bottom_shift=layout.bottom_shift, top_shift=shift)
         _box(slide, "assurance", exhibit_note(grid["note"], 6.8 - extra),
-             .43, 4.94 - layout.bottom_shift if layout.below else 5.77, 6.8 - extra, .43, 10, MUTED)
+             .43, (4.94 - layout.bottom_shift if layout.below else 5.77) - shift, 6.8 - extra, .43, 10, MUTED)
     else:
         heights = text_heights([p["text"] for p in points])
-    top = 1.76 if grid and len(points) == 3 else 1.82
+    top = 1.76 - shift if grid and len(points) == 3 else 1.82
     for index, point in enumerate(points):
         y, delta = top + sum(heights[:index]), heights[index]
-        if grid and layout.below and index == 2:
-            y = 5.45 - layout.bottom_shift
-            _box(slide, f"label-{index}", point["label"], .43, y, 2.43, delta, 18, DEEP_PURPLE, True)
-            _box(slide, f"text-{index}", point_copy(point["text"], False),
-                 3.04, y, layout.width_for(index), delta, 16)
+        if grid and layout.is_below(index):
+            if layout.two_below:
+                if index == 1:
+                    delta -= .06
+            else:
+                y = 5.45 - layout.bottom_shift - shift
+            _box(slide, f"label-{index}", point["label"], .43, y, layout.bottom_label_width,
+                 delta, 18, DEEP_PURPLE, True)
+            width = layout.width_for(index)
+            _box(slide, f"text-{index}", point_copy(point["text"], False, width=width),
+                 12.13 - width, y, width, delta, 16, line_spacing=1.0 if layout.single_spaced else 1.08)
         elif grid:
             _box(slide, f"label-{index}", point["label"], 7.56 - extra, y, layout.width, .37, 18, DEEP_PURPLE, True)
             _box(slide, f"text-{index}", point_copy(point["text"], True, width=layout.width),
-                 7.56 - extra, y + .4, layout.width, delta - .45, 16)
+                 7.56 - extra, y + .4, layout.width, delta - .45, 16,
+                 line_spacing=1.0 if layout.single_spaced else 1.08)
         else:
             _box(slide, f"label-{index}", point["label"], .43, y, 2.43, delta - .08, 18, PRIMARY, True)
             _box(slide, f"text-{index}", point_copy(point["text"], False), 3.04, y, 9.09, delta - .08, 16)
@@ -93,7 +102,8 @@ def _notes(section, report, reading, rows):
     page = next((p for p in report.pages if p.key == section.key), None)
     points = []
     for point in page.points if page else []:
-        points.append(dict(label=point.label, kind=point.kind, references=point.references))
+        points.append(dict(label=point.label, kind=point.kind, references=point.references,
+                           source_names=point.source_names))
     if section.kind == "cover":
         points.append(dict(label=section.title, references=report.identity.references))
     quotes = {key: vars(reading.passages[key]) for item in points for key in item["references"]}

@@ -12,7 +12,7 @@ import httpx
 
 from .config import ProviderName
 from .credentials import DEFAULT_ENDPOINTS
-from .document_budget import BudgetStop, InsufficientFunds, PRICE_VERSION, USD
+from .document_budget import BudgetStop, InsufficientFunds, PRICE_VERSION, StrictModeStop, USD
 from .exceptions import DocumentBudgetExceeded, LLMConfigurationError
 from .sponsored import ledger_for, retain_for_review, route
 from .structured import unique_json_object
@@ -102,6 +102,11 @@ def funded_client(settings, stage, operation, timeout, *, retry):
             if guard.usage is None:
                 raise LLMConfigurationError("Missing a verified Standard usage receipt.")
         finally:
+            if isinstance(guard.blocked, StrictModeStop):
+                reason = ("The previous model request failed. Strict mode blocked the retry before transmission."
+                          if retry else "Strict mode blocked optional work before transmission.")
+                raise DocumentBudgetExceeded(
+                    reason + " Any requests without verified usage remain reserved.") from None
             if isinstance(guard.blocked, InsufficientFunds):
                 from . import document_budget
                 raise DocumentBudgetExceeded(
@@ -124,5 +129,8 @@ def apply_receipt(usage, counters):
         estimated_cost_min=low / USD, estimated_cost_max=high / USD,
         input_cost_min=(low - output) / USD, input_cost_max=(high - output) / USD,
         output_cost_min=output / USD, output_cost_max=output / USD,
-        basis="Standard text. Missing cache writes are reserved at the default write rate.",
+        cache_write_tokens=counters.writes,
+        basis=("Standard text. Reported cache writes are priced at the write rate."
+               if counters.writes is not None else
+               "Standard text. Cache writes were not reported. Only the upper estimate reserves them."),
     )

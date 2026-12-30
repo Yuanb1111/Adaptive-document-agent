@@ -5,10 +5,15 @@ from typing import Literal
 
 from pydantic import create_model, Field
 
-from adaptive_document_agent.models.outline import OutlineScan, OutlineRoutes
+from adaptive_document_agent.models.outline import OutlineRoutes, OutlineScan, Route
 from adaptive_document_agent.services.llm.structured import StrictStructuredOutput
 from .calls import by_key, request, together
 from .reading import byte_size
+
+
+def priority_map(report):
+    """Expose the same allocation to authors without repeating all source leads."""
+    return {route.key: list(route.priorities) for route in report.routes if route.priorities}
 
 
 def _reading_scope(route, leads, reading, *, limit=110_000):
@@ -82,6 +87,18 @@ def _scan(gateway, questions, window):
     return OutlineScan.model_validate(answer.model_dump())
 
 
+def _route_schema(gateway, questions):
+    """Constrain every reading plan to the requested keys and bounded page lists."""
+    supports = getattr(gateway, "supports_strict_schema", None)
+    if not callable(supports) or supports("planner") is not True:
+        return OutlineRoutes
+    count = len(questions)
+    route = create_model("QuestionRoute", __base__=Route, key=(Literal[tuple(questions)], ...),
+                         priorities=(Route.model_fields["priorities"].annotation, Field(min_length=1, max_length=3)))
+    return create_model("OutlineRoutes", __base__=StrictStructuredOutput,
+                        routes=(list[route], Field(min_length=count, max_length=count)))
+
+
 def locate(gateway, result, reading, rows, progress):
     report = result.guided_report
     outline = report.outline
@@ -106,7 +123,7 @@ def locate(gateway, result, reading, rows, progress):
                 raise ValueError(f"{route.key} used a page outside the readable physical scope")
 
     progress("Planning analysis from primary sources and independent cross-checks")
-    plan = request(gateway, OutlineRoutes,
+    plan = request(gateway, _route_schema(gateway, questions),
         "Make a physical reading plan for every requested key, including the cover. Select pages "
         "that give direct evidence, with complementary checks from different sections. The primary "
         "section suggestions are clues, not fixed requirements. Replace missing chapters with real "
@@ -118,9 +135,16 @@ def locate(gateway, result, reading, rows, progress):
         "must refer to its actual content. For a unique disclosure use the page numbers of the "
         "relevant lead, never an adjacent page inferred from the heading. Output a concise rationale "
         "for each. Show the exact pages with the "
-        "issuer's full legal name and printed publication date in the cover route.",
+        "issuer's full legal name and printed publication date in the cover route. "
+        "Before any draft exists, choose the priorities of each key as 1–3 short Chinese questions. "
+        "Apply the supplied question to the most consequential evidence and counterevidence in the "
+        "leads. What must be compared, which qualification could reverse the interpretation, and "
+        "what must remain uncertain? Choose one owner for each detailed comparison across the whole "
+        "outline. Other questions need its implications only. Distinguish a decisive exception from "
+        "a list of examples. Keep the cover to identity and date. The priorities are questions to "
+        "verify, never asserted facts, extra writing instructions or a substitute for the outline.",
         dict(audience=outline.audience, focus=result.profile.analysis_focus, questions=questions,
              index=[dict(page=p, headings=reading.names[p], selectable_rows=counts[p]) for p in references],
-             leads=[item.model_dump() for item in report.leads]), check, stage="planner", tokens=6144)
-    report.routes = plan.routes
+             leads=[item.model_dump() for item in report.leads]), check, stage="planner", tokens=10_240)
+    report.routes = OutlineRoutes.model_validate(plan.model_dump()).routes
     return {r.key: _reading_scope(r, report.leads, reading) for r in report.routes}

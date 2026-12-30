@@ -5,6 +5,42 @@ import pytest
 
 from adaptive_document_agent.agent.guided.assurance import check_assurance
 from adaptive_document_agent.agent.guided.reading import Reading, check_literals
+from adaptive_document_agent.agent.guided.writer import check_page
+from adaptive_document_agent.models.outline import PageDraft
+from adaptive_document_agent.services.calendar_claims import UnsupportedCalendarLabel
+
+
+def test_grouped_years_keep_printed_endpoint_and_do_not_borrow_dates_or_individual_years():
+    pages = [
+        SimpleNamespace(page_number=6, text="For each of the two fiscal years ended 31 March 2018, "
+                        "deliveries were 82 and 97 units, respectively."),
+        SimpleNamespace(page_number=7, text="The limits for each of the three years ending "
+                        "September 30, 2024 are 150, 170 and 185 units respectively."),
+        SimpleNamespace(page_number=8, text="The inspection took place on March 31, 2017.")]
+    reading = Reading(SimpleNamespace(pages=pages, outline=[]), [6, 7, 8])
+    section = SimpleNamespace(key="deliveries", visual="text", kind="evidence")
+    draft = PageDraft(key=section.key, headline="交付量增加，后续仍受上限约束", rows=[], display="text",
+                      evidence_note="实际交付与限额分列。", points=[
+                          dict(label="交付", text="截至2018年3月31日的两个财年，交付量依次为82、97台。",
+                               kind="fact", references=["P6.1"]),
+                          dict(label="限额", text="截至2024年9月30日的三个年度，交付上限依次为150、170、185台。",
+                               kind="fact", references=["P7.1"])])
+    check_page(section, draft, reading, {}, set(reading.pages))
+    for year in ("2017年3月31日", "2017年3月", "2017年"):
+        changed = draft.model_copy(deep=True)
+        changed.points[0].text = f"截至{year}及2018年3月31日的财年，交付量依次为82、97台。"
+        with pytest.raises(ValueError, match="remove inferred years") as failure:
+            check_page(section, changed, reading, {}, set(reading.pages))
+        message = str(failure.value)
+        assert "repeat the FULL year" not in message
+        assert "2017-03" not in message and "2024-09" not in message
+        if "月" in year:
+            assert "2018-03" in message
+    with pytest.raises(UnsupportedCalendarLabel) as failure:
+        check_literals("截至2022年9月30日止年度", reading.resolve(["P7.1"]))
+    assert failure.value.available == ("2024-09-30",)
+    with pytest.raises(ValueError, match="1850"):
+        check_literals("截至2024年9月30日的三个年度，交付上限依次为150、170、1850台。", reading.resolve(["P7.1"]))
 
 
 def snapshot():

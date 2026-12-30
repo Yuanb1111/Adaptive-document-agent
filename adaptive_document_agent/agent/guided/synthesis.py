@@ -1,9 +1,8 @@
 """Decision writers receive the complete cited passages behind the research findings."""
-import re
-
 from adaptive_document_agent.models.outline import OutlineSynthesis, OutlineConclusion
 
 from .reading import byte_size
+from .revisions import mentioned_passages
 
 
 AUTHORS = {"synthesis": OutlineSynthesis, "conclusion": OutlineConclusion}
@@ -49,9 +48,7 @@ def decision_material(reading, rows, allowed, context, previous, feedback):
                 ("header_references", "row_references", "period_ends", "audit_alignment") if k in trace})
     for feedback_item in feedback or ():
         full.update(feedback_item.get("additional_pages", ()))
-        for key in re.findall(r"P[1-9]\d{0,6}\.[1-9]\d{0,6}", feedback_item["reason"]):
-            if key in reading.passages and reading.passages[key].page in allowed:
-                cited.add(key)
+        cited.update(mentioned_passages(feedback_item["reason"], reading, allowed))
     if not full <= allowed or any(reading.passages[k].page not in allowed for k in cited):
         raise ValueError("Decision evidence outside the permitted page scope")
     source = []

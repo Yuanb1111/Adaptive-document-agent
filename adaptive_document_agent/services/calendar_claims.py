@@ -121,6 +121,14 @@ def cited_chinese_days(text, days):
     return found
 
 
+class UnsupportedCalendarLabel(ValueError):
+    """The author supplied a complete label but these citations do not establish it."""
+
+    def __init__(self, kind, label, available):
+        self.available = tuple(sorted(available))
+        super().__init__(f"Cite the {kind} {label} or retain the printed source wording")
+
+
 def mask_translated_dates(copy: str, passages: list[str], *, column_dates=()) -> str:
     """Match Chinese calendar spellings without licensing unrelated month/day numbers."""
     days, months = set(column_dates), set()
@@ -138,12 +146,12 @@ def mask_translated_dates(copy: str, passages: list[str], *, column_dates=()) ->
 
     def require_date(m):
         if _chinese_day(m) not in days:
-            raise ValueError(f"Cite the complete date {m[0]} or retain the printed source wording")
+            raise UnsupportedCalendarLabel("complete date", m[0], days)
         return " "
 
     def require_month(m):
         if f"{m[1]}-{int(m[2]):02d}" not in months:
-            raise ValueError(f"Cite the exact month {m[0]} or retain the printed source wording")
+            raise UnsupportedCalendarLabel("exact month", m[0], months)
         return " "
 
     years = set(re.findall(r"(?<!\d)((?:19|20)\d{2})年", copy))

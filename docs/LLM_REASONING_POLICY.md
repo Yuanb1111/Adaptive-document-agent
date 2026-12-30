@@ -37,10 +37,13 @@ source pages can be checked in the same packet. The packet planner retains
 all questions, orders each group by slide position and selects the candidate
 with the fewest packets, breaking ties by total encoded bytes.
 
-The single coverage request reconciles every reading lead with the complete
-slide set. Its output limit is 1,536 tokens per requested slide, with an 8,192
-floor and 32,768 ceiling. The 16-page outline therefore reserves 24,576 tokens,
-including reasoning and structured verdicts. Source and decision batches retain
+One coverage request per pass reconciles every reading lead with the complete
+slide set and returns one verdict per slide. The planning call has a 10,240
+token limit for page selections, cross-checks and their decision questions.
+The coverage limit is 1,536 tokens per slide in the original packet,
+with an 8,192 floor and 32,768 ceiling. Each coverage
+request for the 16-page outline therefore reserves 24,576 tokens, including
+reasoning and structured verdicts. Source and decision batches retain
 6,144 tokens for up to eight questions and 8,192 for larger batches. The three
 reviewers share admission limits, the deadline and the cumulative document
 ledger. A truncated response cannot count as approval.
@@ -177,6 +180,17 @@ without changing prompts, response validation, routing, credentials or privacy:
 - `IntroductionPages` in `presentation` and `BriefSourcePages` in `report` reduce
   reasoning when the exact configured model and transport support it
 - The single existing format-only repair attempt uses the same reduction policy
+- The new `OutlineCopyEdit` operation in `report` applies the existing
+  opt-out reduction only to the exact official Luna route. It requires
+  an explicit edit scope, frozen row selection and at least one locked
+  comment. If only one allowed comment fails local validation of an
+  otherwise valid research draft, a strict editor can use the remaining
+  attempts to patch that comment. For measured overflow alone, the same
+  route can shorten one or two existing comments with the headline,
+  exhibit and at least one other paragraph frozen. All checks run again.
+  Whole rewrites, new comments, exhibit selection, initial writing,
+  editorial checks, decision pages and all three independent reviews retain
+  their existing settings. This separate operation has its own cache key.
 - Policy v12 preserves default reasoning for `SelectedExhibitCopy` when
   `stop_on_first_error` is enabled. The former operation-specific ceilings
   were replaced by the shared planner in v321.

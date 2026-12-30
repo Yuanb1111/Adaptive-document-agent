@@ -84,10 +84,10 @@ def check_assurance(page, reading, selected=()):
             f"{c.period}={c.audited_status}" for c in selected[0].cells)
     if _STATUS.search(page.headline):
         raise ValueError(help_text)
-    for point in page.points:
+    for i, point in enumerate(page.points, 1):
         if _STATUS.search(point.label):
-            raise ValueError(help_text)
-        for clause in re.split(r"[。；;]", point.text):
+            raise ValueError(f"Point {i} label: {help_text}")
+        for j, clause in enumerate(re.split(r"[。；;]", point.text), 1):
             labels = _STATUS.findall(clause)
             if not labels:
                 continue
@@ -100,4 +100,7 @@ def check_assurance(page, reading, selected=()):
                 elif (comparison_matches(clause, labels[0], status, refs, reading, _marker)
                       or _matches(clause, status, refs, reading)):
                     continue
-            raise ValueError(help_text)
+            raise ValueError(f"Point {i}, clause {j}, '{labels[0]}': {help_text} "
+                             "An assurance label on an update or comparison without an exact dated "
+                             "balance cannot be verified. Isolate the supported balance in its own "
+                             "sentence ending in 。 or ；. Put other dates and comparisons outside it.")

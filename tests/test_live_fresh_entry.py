@@ -1,5 +1,6 @@
 """Fresh live-driver entry never loads saved analysis or calls resume twice."""
 import hashlib
+import json
 from pathlib import Path
 from types import SimpleNamespace
 import pytest
@@ -7,6 +8,36 @@ import pytest
 from adaptive_document_agent.models import PipelineResult,ParsedDocument,DocumentProfile
 from adaptive_document_agent.services.llm import LLMSettings,ProviderName,MockLLMClient
 from scripts import run_live_checkpoint as live
+
+
+def test_guided_diagnostic_survives_interruption_without_logging_the_input_or_creating_an_approval(
+        tmp_path, monkeypatch):
+    from adaptive_document_agent.agent.orchestrator import DocumentOrchestrator
+    from adaptive_document_agent.models.outline import OutlineSourceReview
+
+    pdf = tmp_path / "input.pdf"
+    pdf.write_bytes(b"%PDF synthetic")
+    args = SimpleNamespace(fresh=True, checkpoint=None, pdf=pdf, provider="openai", model="gpt-6-luna",
+                           env=tmp_path / "unused", output=tmp_path / "run", analysis_timeout_seconds=900,
+                           skip_probe=True, export_pptx=True, report_outline="investment-review")
+    monkeypatch.setattr(live, "settings_for", lambda *a: LLMSettings(provider="mock", model="mock"))
+    monkeypatch.setattr(live, "create_llm_client", lambda *a: MockLLMClient())
+    review = OutlineSourceReview(verdicts=[dict(key="terms", accepted=False, reason="Check the unit.")])
+    monkeypatch.setattr(live.LLMGateway, "generate_structured", lambda *a, **kw: review)
+
+    def interrupted(self, *a, **kw):
+        self.gateway.generate_structured([dict(role="user", content="do not journal the packet")],
+                                         OutlineSourceReview, stage="report")
+        raise ValueError("Stopped before revision")
+
+    monkeypatch.setattr(DocumentOrchestrator, "analyse_pdf", interrupted)
+    outcome = live.run(args)
+    assert outcome["status"] == "failed" and not outcome["complete"]
+    journal, = args.output.glob("guided-review-*.json")
+    assert json.loads(journal.read_bytes()) == dict(operation="OutlineSourceReview", completed_calls=0,
+                                                    verdicts=review.model_dump()["verdicts"])
+    assert not (args.output / "analysis_data.json").exists()
+    assert not list(args.output.glob("*.pptx"))
 
 
 @pytest.mark.parametrize("override", [
@@ -56,6 +87,16 @@ def test_sponsored_entry_binds_pdf_and_uses_upload_model_and_slide_policies(tmp_
     assert outcome["committed_before_usd"] == outcome["committed_after_usd"] == 0
     assert (args.output / "document_budget.json").is_file()
     assert not any("test-only" in file.read_text("utf-8") for file in args.output.iterdir())
+
+
+def test_cli_separates_current_estimates_from_missing_receipts_and_local_cache():
+    rows = [dict(resolved_model="first", cost_currency="USD", estimated_cost=0.101),
+            dict(model="first", cost_currency="USD", estimated_cost=0.202, status="truncated"),
+            dict(model="second", cost_currency="USD", estimated_cost=0.033),
+            dict(model="first", cost_currency="USD", estimated_cost=10, cache_hit=True),
+            dict(model="second", cost_currency="USD", estimated_cost=None)]
+    assert live.receipt_estimate(rows) == dict(run_estimated_usd=0.336, run_priced_calls=3, run_unpriced_calls=1,
+                                             run_estimated_usd_by_model={"first": 0.303, "second": 0.033})
 
 
 def test_staged_calls_require_a_preview_and_never_allow_an_extra_edit():

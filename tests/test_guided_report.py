@@ -46,7 +46,8 @@ class Gateway:
             return schema(leads=[dict(key=k, pages=[self.primary], relevance="Company evidence")
                                  for k in payload["questions"]])
         if operation == "OutlineRoutes":
-            return schema(routes=[dict(key=k, primary=[self.primary], checks=[], rationale="Original passage")
+            return schema(routes=[dict(key=k, primary=[self.primary], checks=[], rationale="Original passage",
+                                       priorities=[f"Check {k} against the original"])
                                   for k in payload["questions"]])
         original = f"P{self.primary}.1"
         if operation == "OutlineCover":
@@ -54,7 +55,7 @@ class Gateway:
         if operation in {"OutlineDraftCheck", "OutlineRevisionCheck"}:
             return schema(verdicts=[dict(key=k, accepted=True, reason="Checked draft.")
                                     for k in payload["requested"]])
-        if operation in {"OutlineCopy", "OutlineSynthesis", "OutlineConclusion"}:
+        if operation in {"OutlineCopy", "OutlineCopyEdit", "OutlineSynthesis", "OutlineConclusion"}:
             key = payload["section"]["key"]
             self.writes.append(key)
             extra = payload["feedback"]
@@ -133,6 +134,50 @@ def test_outline_is_not_an_issuer_or_pdf_type_switch():
         load_outline("../../arbitrary")
 
 
+@pytest.mark.parametrize("case", ["new_index", "unchanged", "index_only", "still_rejected"])
+def test_rejected_directory_requires_changed_citations_and_fresh_review(case):
+    class Directory(Gateway):
+        def __init__(self):
+            super().__init__(reject=case != "index_only")
+            self.directory = []
+
+        def generate_structured(self, messages, schema, **kwargs):
+            request = json.loads(messages[1]["content"].split("\n")[1])
+            answer = super().generate_structured(messages, schema, **kwargs)
+            op = schema.__name__
+            if op == "OutlineCopy":
+                assert "".join(request["question_parts"]) == request["section"]["question"]
+                if request["feedback"] and case == "unchanged":
+                    answer.pages[0].points[1].references = [f"P{self.primary}.1"]
+            if op == "OutlineSourceReview":
+                visible = request["requested"]["sources"]["visible"]
+                assert all(term in visible["basis"] for term in ("期间", "币种", "单位", "假设"))
+                self.directory.append(visible["directory"])
+                if len(self.directory) == 1 or case == "still_rejected":
+                    vote = next(v for v in answer.verdicts if v.key == "sources")
+                    vote.accepted = False
+                    vote.reason = "检查与修订后引文的对应关系。"
+            return answer
+
+    gateway = Directory()
+    result = analyse(gateway)
+    if case in ("new_index", "still_rejected"):
+        assert len(gateway.directory) == 2, result.failure_details
+        assert gateway.directory[0] != gateway.directory[1]
+        assert result.guided_report.history[0]["repair_keys"] == ["company", "sources"]
+    else:
+        assert len(gateway.directory) == 1, result.failure_details
+    assert "sources" not in gateway.writes
+    for name in ("OutlineCoverageReview", "OutlineSourceReview", "OutlineDecisionReview"):
+        assert gateway.calls.count(("report", name)) == len(gateway.directory)
+    if case == "new_index":
+        assert is_complete(result), result.failure_details
+        assert all(sum(v.accepted for v in r.verdicts) == 16 for r in result.guided_report.reviews)
+    else:
+        assert not is_complete(result) and not result.guided_report.approval
+        assert "Source directory was rejected" in result.failure_details["message"]
+
+
 def test_numeric_scope_does_not_cross_points_or_pages():
     from adaptive_document_agent.agent.guided.reading import Reading, check_literals
     from adaptive_document_agent.extraction.pdf_parser import PDFParser
@@ -203,7 +248,7 @@ def test_format_feedback_names_the_exact_field_without_repeating_untrusted_text(
         Point(label="销售", text="Untrusted source " * 40, kind="fact", references=["P3.1"])
     failure.__cause__ = exc.value
     reason = _schema_error(failure)
-    assert "text" in reason and "240" in reason and "Untrusted" not in reason
+    assert "text" in reason and "320" in reason and "Untrusted" not in reason
     assert "90–120" in reason and str(len("Untrusted source " * 40)) in reason
 
 

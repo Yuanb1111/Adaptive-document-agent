@@ -5,6 +5,7 @@ Every invocation has one shared configurable deadline; no provider fallback.
 """
 import argparse
 from datetime import datetime, timezone
+from decimal import Decimal
 import hashlib
 import json
 import os
@@ -138,6 +139,19 @@ def check_staged_request(operation, steps, preview, allow_repair):
         raise ValueError('Staged execution allows one preflight, one draft and one previewed review only.')
 
 
+def receipt_estimate(usage):
+    """Show this invocation separately from the document's cumulative commitments."""
+    rows = [u for u in usage if not u.get('cache_hit')]
+    priced = [u for u in rows if u.get('cost_currency') == 'USD' and u.get('estimated_cost') is not None]
+    amounts = {}
+    for entry in priced:
+        model = entry.get('resolved_model') or entry['model']
+        amounts[model] = amounts.get(model, Decimal()) + Decimal(str(entry['estimated_cost']))
+    return dict(run_estimated_usd=float(sum(amounts.values(), Decimal())),
+                run_estimated_usd_by_model={k: float(v) for k, v in amounts.items()},
+                run_priced_calls=len(priced), run_unpriced_calls=len(rows) - len(priced))
+
+
 def run(args) -> dict:
     strict_cold = getattr(args, 'strict_cold', False)
     decision_only = getattr(args, 'decision_only', False)
@@ -205,6 +219,9 @@ def run(args) -> dict:
     args.output.mkdir(parents=True, exist_ok=False)
 
     class DiagnosticGateway(LLMGateway):
+        # This CLI has a guarded entry point. Only the parser receives the worker count.
+        table_workers = getattr(args, "workers", None) or 1
+
         def record_validation_failure(self, record):
             super().record_validation_failure(record)
             with (args.output / 'validation_failures.jsonl').open('a', encoding='utf-8') as stream:
@@ -248,6 +265,15 @@ def run(args) -> dict:
                 raise
             finally:
                 save_summary()
+            if outline_name and response_model.__name__ in {
+                    'OutlineCoverageReview', 'OutlineSourceReview', 'OutlineDecisionReview',
+                    'OutlineDraftCheck', 'OutlineRevisionCheck'}:
+                # A stopped run may never produce analysis_data.json. Keep returned
+                # findings for diagnosis only, never as reusable approvals or input.
+                details = dict(operation=response_model.__name__, completed_calls=len(self.usage),
+                               verdicts=[v.model_dump(mode='json') for v in value.verdicts])
+                target = args.output / f'guided-review-{len(self.usage):03}-{uuid4().hex[:8]}.json'
+                target.write_text(json.dumps(details, ensure_ascii=False, indent=2), encoding='utf-8')
             if response_model.__name__ in {'DecisionFocus','DisclosureFocus','DecisionAgenda','DecisionDraft',
                                            'FittedCopy','DecisionReview','SemanticReview','ScopedRepair'}:
                 record = dict(operation=response_model.__name__, source_sha256=source_hash,
@@ -289,6 +315,7 @@ def run(args) -> dict:
             summary['llm_calls'] = len(gateway.usage)
             if ledger is not None:
                 from collections import Counter
+                summary.update(receipt_estimate(gateway.usage))
                 (args.output / 'provider_receipts.json').write_text(
                     json.dumps(settings._local_receipts, indent=2), encoding='utf-8')
                 summary['resolved_model_calls'] = dict(Counter(
@@ -301,6 +328,8 @@ def run(args) -> dict:
     def progress(stage):
         event = dict(elapsed_seconds=round(perf_counter() - started, 3), stage=stage,
                      llm_calls=len(gateway.usage))
+        if ledger is not None:
+            event.update(receipt_estimate(gateway.usage))
         print(json.dumps(event, ensure_ascii=False), flush=True)
         with (args.output / 'progress.jsonl').open('a', encoding='utf-8') as stream:
             stream.write(json.dumps(event, ensure_ascii=False) + '\n')
@@ -387,6 +416,8 @@ def run(args) -> dict:
         if ledger is not None:
             report = ledger.report()
             summary['committed_after_usd'] = report['committed_usd']
+            summary['document_pending_usd'] = sum(
+                item['committed_nusd'] for item in report['entries'] if item['state'] == 'pending') / 1_000_000_000
             (args.output / 'document_budget.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
         save_summary()
     print(json.dumps(summary, ensure_ascii=False, indent=2), flush=True)

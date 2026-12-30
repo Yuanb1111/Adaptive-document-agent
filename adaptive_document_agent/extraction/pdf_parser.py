@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import re
+from contextlib import ExitStack
 from pathlib import Path
 from typing import BinaryIO
 
@@ -31,6 +32,7 @@ class PDFParser:
         filename: str | None = None,
         extract_tables: bool = True,
         table_pages: set[int] | None = None,
+        table_workers: int = 1,
     ) -> ParsedDocument:
         data, supplied_name = self._read_bytes(source)
         filename = filename or supplied_name or "uploaded.pdf"
@@ -46,11 +48,16 @@ class PDFParser:
         except Exception as exc:
             raise PDFValidationError("The uploaded file is not a readable PDF.") from exc
 
+        resources = ExitStack()
+        jobs = []
         try:
             if pdf.needs_pass:
                 raise PDFValidationError("The PDF is encrypted and requires a password. Upload an unlocked PDF.")
             if pdf.page_count == 0:
                 raise PDFValidationError("The PDF contains no pages.")
+            if extract_tables and table_workers > 1:
+                from .parallel_tables import start_tables
+                jobs = start_tables(resources, data, pdf.page_count, table_pages, table_workers)
             pages = [self._parse_page(page, number) for number, page in enumerate(pdf, start=1)]
             from .rotated_page_reading import restore_rotated_reading
             restore_rotated_reading(data, pdf, pages)
@@ -63,10 +70,17 @@ class PDFParser:
                 outline.append(SourceSection(id=stable_id('section', digest, index, start),
                     title=title, start_page=start, end_page=max(start, end), level=max(1, level)))
         finally:
-            pdf.close()
+            try:
+                pdf.close()
+            finally:
+                resources.close()
 
         if extract_tables:
-            tables_by_page = self.table_extractor.extract(data, page_numbers=table_pages)
+            if jobs:
+                from .parallel_tables import finish_tables
+                tables_by_page = finish_tables(jobs, self.table_extractor, data, table_pages)
+            else:
+                tables_by_page = self.table_extractor.extract(data, page_numbers=table_pages)
             for page in pages:
                 page.tables = tables_by_page.get(page.page_number, [])
                 page.raw_tables = [t.model_copy(deep=True) for t in self.table_extractor.raw_tables_by_page.get(page.page_number,[])]

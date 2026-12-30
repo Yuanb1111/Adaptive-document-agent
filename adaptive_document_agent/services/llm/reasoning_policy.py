@@ -209,11 +209,12 @@ def _supports_deepseek_thinking(settings: LLMSettings, model: str) -> bool:
 def request_reasoning_policy(settings: LLMSettings, *, stage: str | None,
                              operation: str, model: str) -> dict[str, Any]:
     """Return a serializable identity plus options for this exact request route."""
-    luna_description_rewrite = (stage == "presentation" and operation == "RetainedSourceDescriptionCapacity"
-                                and settings.provider == ProviderName.OPENAI
-                                and model.removeprefix("openai/") in _DOCUMENTED_OPENAI_LOW_EFFORT_MODELS
-                                and _supports_low_effort(settings, model))
-    simple = operation == "format_repair" or (stage, operation) in _SIMPLE_OPERATIONS or luna_description_rewrite
+    luna_edit = ((stage, operation) in {("presentation", "RetainedSourceDescriptionCapacity"),
+                                       ("report", "OutlineCopyEdit")}
+                 and settings.provider == ProviderName.OPENAI
+                 and model.removeprefix("openai/") in _DOCUMENTED_OPENAI_LOW_EFFORT_MODELS
+                 and _supports_low_effort(settings, model))
+    simple = operation == "format_repair" or (stage, operation) in _SIMPLE_OPERATIONS or luna_edit
     # With no correction pass, the author must reconcile the source, scope
     # and semantic ownership of the entire selection on the first response.
     strict_exhibits = (stage, operation) == ("presentation", "SelectedExhibitCopy") and settings.stop_on_first_error

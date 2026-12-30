@@ -19,6 +19,8 @@ def _passage_key(value):
 PassageKey = Annotated[
     str, Field(pattern=r"^P[1-9][0-9]*\.[1-9][0-9]*$"), BeforeValidator(_passage_key)
 ]
+PrintedName = Annotated[str, Field(min_length=1, max_length=120)]
+POINT_REFERENCE_LIMIT = 8
 
 
 class Record(BaseModel):
@@ -82,6 +84,9 @@ class Route(Record):
     primary: list[int] = Field(min_length=1, max_length=6)
     checks: list[int] = Field(max_length=4)
     rationale: str = Field(min_length=1, max_length=350)
+    # Decided once by the planner. These questions guide coverage, never establish facts.
+    priorities: list[Annotated[str, Field(min_length=1, max_length=120)]] = Field(
+        default_factory=list, max_length=3)
 
 
 class OutlineRoutes(Record):
@@ -102,9 +107,10 @@ class Point(Record):
     label: str = Field(min_length=1, max_length=16)
     # The wire bound allows mixed-script names, dates and currency. The final
     # 16pt line budget applies to the entire set of comments before any vote.
-    text: str = Field(min_length=5, max_length=240)
+    text: str = Field(min_length=5, max_length=320)
     kind: Literal["fact", "interpretation", "condition", "limitation"]
-    references: list[PassageKey] = Field(min_length=1, max_length=6)
+    references: list[PassageKey] = Field(min_length=1, max_length=POINT_REFERENCE_LIMIT)
+    source_names: list[PrintedName] = Field(default_factory=list, max_length=16)
 
 
 class RowChoice(Record):
@@ -126,6 +132,11 @@ class OutlineCopy(Record):
     pages: list[PageDraft] = Field(min_length=1, max_length=16)
 
 
+class OutlineCopyEdit(OutlineCopy):
+    """A field-specific edit with a frozen exhibit and at least one locked comment."""
+    pages: list[PageDraft] = Field(min_length=1, max_length=1)
+
+
 class OutlineSynthesis(Record):
     """A separate, gateway-routed author for the decision summary."""
     pages: list[PageDraft] = Field(min_length=1, max_length=1)
@@ -135,15 +146,32 @@ class OutlineConclusion(OutlineSynthesis):
     """A separate usage receipt for the closing recommendation."""
 
 
+Finding = Literal["verified", "advisory", "evidence_error", "unanswered_requirement",
+                  "misleading_omission", "inconsistent_decision", "unreadable"]
+
+
 class Verdict(Record):
     key: str
-    accepted: bool
+    # Old transcripts and non-native checks can have only the original signed vote.
+    finding: Finding | None = None
     reason: str = Field(min_length=1, max_length=650)
+    accepted: bool
     # These are addresses, never evidence supplied by a reviewer.
     additional_pages: list[int] = Field(default_factory=list, max_length=4)
+    checked_names: list[PrintedName] = Field(default_factory=list, max_length=48)
     # The union of independently identified fields bounds the next draft.
     edit_fields: list[Literal["headline", "point_1", "point_2", "point_3", "points",
                               "labels", "exhibit", "page"]] = Field(default_factory=list, max_length=8)
+
+    @model_validator(mode="after")
+    def consistent_vote(self):
+        if self.finding is None:
+            return self
+        if self.accepted != (self.finding in {"verified", "advisory"}):
+            raise ValueError("Finding and vote conflict. Any factual, evidence or material issue requires rejection.")
+        if self.accepted and (self.edit_fields or self.additional_pages):
+            raise ValueError("An accepted finding cannot request edits or further source review.")
+        return self
 
 
 class OutlineCoverageReview(Record):
@@ -190,6 +218,7 @@ class GuidedReport(Record):
     identity: Identity | None = None
     pages: list[PageDraft] = Field(default_factory=list)
     draft_check: DraftRecord | None = None
+    draft_revision: DraftRecord | None = None
     reviews: list[ReviewRecord] = Field(default_factory=list)
     history: list[dict] = Field(default_factory=list)
     approval: str = ""
