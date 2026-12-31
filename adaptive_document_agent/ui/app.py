@@ -129,18 +129,20 @@ def _restore_reporting_retry(st, raw_pdf, instructions, settings, scope_key):
         state['analysis_scope_key'] = scope_key
 
 
-def _retry_analysis_button(st, scope_key):
+def _retry_analysis_button(st, scope_key, *, report_outline=None):
     from adaptive_document_agent.agent.retained_analysis_review import needs_catalog_retry
     active=st.session_state.get('analysis_attempts',{}).get(scope_key,{})
     checkpoint = _retry_checkpoint(st, scope_key)
     if checkpoint is not None and checkpoint.failed_stage == 'document_budget':
         return False
-    full_catalog = needs_catalog_retry(checkpoint)
+    full_catalog = report_outline is None and needs_catalog_retry(checkpoint)
     label = 'Retry with full metric catalog (additional model requests)' if full_catalog else 'Retry analysis (reuse successful cache)'
     if st.session_state.get("fourier_sponsored") is True:
+        help_text = ("重试会按所选大纲重新分析，新的模型调用计入本份 PDF 的费用上限。" if report_outline is not None
+                     else "重用已有结果，新的模型调用计入本份 PDF 的费用上限。")
         return st.button("使用完整指标重试" if full_catalog else "重试分析", type="primary",
                          key=f"retry_analysis_{scope_key}", disabled=active.get("state") == "running",
-                         help="重用已有结果，新的模型调用计入本份 PDF 的费用上限。")
+                         help=help_text)
     return st.button(label, key=f"retry_analysis_{scope_key}",
                      disabled=active.get('state')=='running')
 
@@ -412,7 +414,7 @@ def run_app() -> None:
         progress.update("Complete")
     failure = _analysis_failure(st, scope_key)
     retry_button_shown = failure is not None
-    retry_requested = _retry_analysis_button(st, scope_key) if retry_button_shown else False
+    retry_requested = _retry_analysis_button(st, scope_key, report_outline=report_outline) if retry_button_shown else False
     analysis_attempted = False
     current_attempt = st.session_state.get('analysis_attempts', {}).get(scope_key)
     if current_attempt and (current_attempt['state'] == 'running' or not current_attempt.get('published', True)):
@@ -530,7 +532,7 @@ def run_app() -> None:
                   if st.session_state.get('analysis_partial_key') == scope_key else None)
     if result is None:
         if _analysis_failure(st, scope_key) and not retry_button_shown:
-            _retry_analysis_button(st, scope_key)
+            _retry_analysis_button(st, scope_key, report_outline=report_outline)
         if _analysis_failure(st, scope_key):
             if settings.sponsored:
                 sponsored_page.diagnostics(st, _analysis_failure(st, scope_key), raw_pdf, filename)
@@ -544,7 +546,10 @@ def run_app() -> None:
         # Never route this download through finalization, PPT QA or rendering.
         from .analysis_download import render_incomplete
         if settings.sponsored:
-            sponsored_page.incomplete(st, result, scope_key, raw_pdf, filename, _analysis_failure(st, scope_key))
+            failure = _analysis_failure(st, scope_key)
+            if failure and not retry_button_shown:
+                _retry_analysis_button(st, scope_key, report_outline=report_outline)
+            sponsored_page.incomplete(st, result, scope_key, raw_pdf, filename, failure)
         else:
             render_incomplete(st, result, scope_key=scope_key)
             render_source_copy(st, raw_pdf, filename)
@@ -570,7 +575,7 @@ def run_app() -> None:
                 )
                 if result is None:
                     if not retry_button_shown:
-                        _retry_analysis_button(st, scope_key)
+                        _retry_analysis_button(st, scope_key, report_outline=report_outline)
                     return
             if st.button("仅重新生成 PPT" if settings.sponsored else "Regenerate PowerPoint only"):
                 st.session_state["ppt_build_cache"] = {}

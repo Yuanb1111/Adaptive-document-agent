@@ -6,7 +6,28 @@ import pytest
 
 from adaptive_document_agent.agent.guided.reading import byte_size, encoded
 from adaptive_document_agent.agent.guided.review import _review_inputs
-from adaptive_document_agent.agent.guided.review_material import review_copy
+from adaptive_document_agent.agent.guided.review_material import marked_columns, review_copy
+
+
+def test_year_and_interim_with_same_year_keep_their_separate_physical_marker():
+    periods = ["FY2023", "6M2023", "6M2024"]
+    axis = dict(period_center_x_pt=dict(zip(periods, [120., 240., 360.], strict=True)),
+                printed_markers=[dict(period="6M2023", text="(Unaudited)", center_x_pt=240.2)])
+    source = dict(periods=periods, audit_alignment=axis)
+    sample = dict(visible=dict(grid=dict(periods=["2023年", "2023年上半年*", "2024年上半年"])),
+                  exhibits=[source, deepcopy(source)])
+    raw = deepcopy(sample)
+    columns = marked_columns(sample)
+    assert sample == raw
+    assert [c["printed"] for c in columns] == [[], [("(Unaudited)", 240.2)], []]
+    assert columns[1]["visible"] == "2023年上半年*" and columns[1]["year_x"] == 240.
+    sample["visible"]["grid"]["periods"].reverse()
+    assert marked_columns(sample)[0]["visible"] == "2024年上半年"
+    sample["exhibits"][1]["periods"].reverse()
+    assert not marked_columns(sample)
+    sample["exhibits"] = [source]
+    sample["visible"]["grid"]["periods"].pop()
+    assert not marked_columns(sample)
 
 
 def _page():

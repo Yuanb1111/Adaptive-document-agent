@@ -8,6 +8,8 @@ from adaptive_document_agent.services.pipeline_completion import require_valid_e
 from adaptive_document_agent.validation.presentation_plan_validator import PresentationPlanValidator
 
 from .calls import by_key
+from .category_exhibit import companion_observations, figure_observations, resolve_figure
+from .comparison import EXCLUDED
 from .display import display_content, markdown, visible_strings
 from .reading import Reading, source_numbers
 from .review import INSTRUCTIONS, fingerprint, submission
@@ -49,10 +51,14 @@ def _check_reviews(result, reading, rows):
 
 def _lock(result):
     """Bind approvals to raw evidence, derived display, options and every model verdict."""
-    return fingerprint(result.model_dump(mode="json", include={
+    evidence = result.model_dump(mode="json", include={
         "pipeline_version", "document", "profile", "observations", "insights", "charts",
         "presentation_plan", "report_plan", "executive_brief", "guided_report", "report_markdown",
-    }, exclude={"guided_report": {"approval"}}))
+    }, exclude={"guided_report": {"approval"}})
+    exclusions = [w.model_dump(mode="json") for w in result.validation_warnings if w.code == EXCLUDED]
+    if exclusions:
+        evidence["comparison_warnings"] = exclusions
+    return fingerprint(evidence)
 
 
 def require_approved(result):
@@ -65,7 +71,7 @@ def require_approved(result):
         return
     if not report.approval or result.decision_edition or report.approval != _lock(result):
         raise ValueError("Research approval is incomplete or its evidence or wording changed")
-    reading = Reading(result.document, report.scope)
+    reading = Reading(result.document, report.scope, result.validation_warnings)
     _check_reviews(result, reading, row_choices(result.document, result.observations))
 
 
@@ -104,13 +110,47 @@ def publish(result, reading, rows):
         selected = selected_rows(page, rows)
         oids = [o.id for row in selected for o in row.cells if o.id is not None]
         cids = []
-        if page.display == "chart":
+        if page.figure:
+            c = resolve_figure(page.figure, reading)
+            extra = figure_observations(reading, page, c)
+            oids = [o.id for o in extra]
+            if set(oids).intersection(o.id for o in result.observations):
+                raise ValueError("Repeated source figure observation ID")
+            result.observations.extend(extra)
+            ring = c.kind == "breakdown"
             cids.append("chart_" + key)
-            charts.append(ChartPlan(id=cids[0], title=page.headline, chart_type="bar",
+            charts.append(ChartPlan(id=cids[0], title=page.figure.title,
+                chart_type="doughnut" if ring else "horizontal_bar", question=section.question,
+                observation_ids=oids, source_pages=c.pages, series_dimension="category",
+                printed_schedule_id=c.identifier if ring else "", x_axis_title="类别",
+                y_axis_title="%" if ring else copy[key]["figure"]["unit"]))
+            if other := copy[key]["figure"].get("companion"):
+                parts = companion_observations(reading, page, c, other)
+                second_ids = [o.id for o in parts]
+                if set(second_ids).intersection(o.id for o in result.observations):
+                    raise ValueError("Repeated comparison observation ID")
+                result.observations.extend(parts)
+                oids = [*oids, *second_ids]
+                cids.append(f"chart_{key}_companion")
+                charts.append(ChartPlan(id=cids[-1], title=other["title"], chart_type="horizontal_bar",
+                    question=section.question, observation_ids=second_ids, source_pages=c.pages,
+                    series_dimension="category", x_axis_title="类别", y_axis_title=other["unit"]))
+        elif copy[key].get("pair") == "measures":
+            from adaptive_document_agent.services.paired_layout import measure_kinds
+            kinds = measure_kinds(copy[key]["grid"])
+            for i, (choice, row, style) in enumerate(zip(page.rows, selected, kinds, strict=True)):
+                cids.append("chart_"+key+("_companion" if i else ""))
+                charts.append(ChartPlan(id=cids[-1], title=choice.label, chart_type=style,
+                    question=section.question, observation_ids=[o.id for o in row.cells],
+                    source_pages=[row.page], y_axis_title=row.unit))
+        elif page.display == "chart":
+            from adaptive_document_agent.services.guided_exhibits import planned_kind
+            cids.append("chart_" + key)
+            charts.append(ChartPlan(id=cids[0], title=page.headline, chart_type=planned_kind(copy[key]),
                 question=section.question, observation_ids=oids,
                 source_pages=sorted({r.page for r in selected}), y_axis_title=selected[0].unit))
         kind = {"introduction": "company_overview", "synthesis": "executive_summary",
-                "evidence": "analysis" if selected else "discussion", "risks": "risks",
+                "evidence": "analysis" if selected or page.figure else "discussion", "risks": "risks",
                 "conclusion": "data_quality"}[section.kind]
         slides.append(PresentationSlide(id=key, slide_type=kind, section_title=section.title,
             title=section.title, message=page.headline, insight_ids=ids, source_pages=pages,

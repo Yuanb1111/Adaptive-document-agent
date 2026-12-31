@@ -6,11 +6,12 @@ from importlib.resources import files
 from pydantic import ValidationError
 
 from adaptive_document_agent.agent.prompting import untrusted_document_message
+from adaptive_document_agent.models.outline import PageDraft
 from adaptive_document_agent.services.llm.exceptions import LLMStructuredOutputError
 from adaptive_document_agent.services.llm.output_budget import CompletionBudget
 from adaptive_document_agent.services.llm.structured import StrictStructuredOutput
 
-from .draft_schema import verdict_schema
+from .draft_schema import evidence_edit_contract, verdict_schema
 from .reading import encoded
 
 
@@ -72,9 +73,10 @@ def together(gateway, jobs, *, on_completed=None):
     return results
 
 
-def request(gateway, schema, task, packet, check, *, stage, tokens=6144, attempts=2, localized_repair=None):
+def request(gateway, schema, task, packet, check, *, stage, tokens=6144, attempts=2, localized_repair=None,
+            retry_details=None):
     """A correction gets the same sources. Never retry a transport, refusal or spend stop."""
-    contract = schema
+    contract = evidence_edit_contract(schema, packet) if stage == "report" else schema
     if "verdicts" in schema.model_fields and "requested" in packet:
         contract = verdict_schema(gateway, schema, packet["requested"])
         # The wire encoder sorts dictionary keys for stable fingerprints. Preserve
@@ -86,6 +88,13 @@ def request(gateway, schema, task, packet, check, *, stage, tokens=6144, attempt
         "facts, sources, numbers or units. All page numbers are physical PDF page numbers. "
         "Return exactly the requested JSON and use the supplied keys verbatim. "
     )
+    if packet.get("pages_with_unaligned_rows"):
+        guard += (
+            "Some extracted rows on pages_with_unaligned_rows lacked a common comparison axis and were "
+            "excluded from the grid. Check each raw passage against its own heading, entity, date, unit "
+            "and conditions. Never compare, aggregate or select an ambiguous amount. Where essential, "
+            "state the limit or reject the claim. Only supplied row choices or verified category options "
+            "can support exhibits. ")
     if packet.get("label_positions"):
         guard += (
             "For label_positions each triple is [verbatim label, horizontal center, top] in PDF points. "
@@ -107,6 +116,8 @@ def request(gateway, schema, task, packet, check, *, stage, tokens=6144, attempt
                   "Never answer a context question. Other questions are "
                   "assigned to separate requests. Never assume they were accepted. ")
     if stage == "report" and schema.__name__ != "OutlineCover":
+        from .slide_copy import READ_COPY
+        guard += READ_COPY
         from adaptive_document_agent.agent.decision_edition import _skill
         guide = files("adaptive_document_agent").joinpath("skills", "fourier-chinese-layout", "SKILL.md")
         guard += (
@@ -137,10 +148,13 @@ def request(gateway, schema, task, packet, check, *, stage, tokens=6144, attempt
                     and callable(getattr(gateway, "record_validation_failure", None))):
                 # Only the opt-in local test journal receives rejected copy. Never log
                 # the request, credentials, source packet or document in this record.
+                # A scoped proposal can differ from the raw response after
+                # restoring locked fields. Journal the page actually checked.
+                rejected = ([exc.page] if isinstance(getattr(exc, "page", None), PageDraft)
+                            else getattr(response, "pages", ()))
                 gateway.record_validation_failure(dict(
                     validation="guided", operation=schema.__name__, attempt=attempt + 1,
-                    reason=str(exc)[:2500], pages=[p.model_dump(mode="json")
-                                                 for p in getattr(response, "pages", ())]))
+                    reason=str(exc)[:2500], pages=[p.model_dump(mode="json") for p in rejected]))
             if attempt + 1 == attempts or getattr(gateway.settings, "stop_on_first_error", False):
                 raise
             if localized_repair is not None and response is not None and isinstance(exc, ValueError):
@@ -161,6 +175,8 @@ def request(gateway, schema, task, packet, check, *, stage, tokens=6144, attempt
                 previous = response.model_dump(mode="json")
                 message = str(exc)[:2500]
             correction = dict(previous=previous, error=message)
+            if retry_details and response is not None and isinstance(exc, ValueError):
+                correction.update(retry_details(packet, response, exc))
             if earlier_errors:
                 # Replacing one disputed field must not reintroduce an earlier
                 # failure. Keep diagnostics separate from the trusted task.

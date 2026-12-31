@@ -66,4 +66,6 @@ def incomplete_details(st, result):
     if failures:
         with st.expander('Analysis failure details', expanded=False):
             for issue in failures:
-                st.text(issue.message)
+                pages = sorted({e.page for e in issue.evidence})
+                prefix = f"PDF {', '.join(map(str, pages))} · " if pages else ""
+                st.text(prefix + issue.message)

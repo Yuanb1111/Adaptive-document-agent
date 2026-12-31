@@ -6,6 +6,28 @@ _HEADER = ("page", "table", "unit", "periods", "assurance", "header_references",
            "header_span", "period_ends", "audit_alignment")
 
 
+def marked_columns(document):
+    """Put printed markers beside the corresponding visible headers for independent checks."""
+    rows = document.get("exhibits", [])
+    grid = document.get("visible", {}).get("grid")
+    if not rows or not grid:
+        return []
+    original = rows[0]
+    axis = original.get("audit_alignment")
+    periods = original.get("periods", [])
+    shown = grid.get("periods", [])
+    if (not isinstance(axis, dict) or len(periods) != len(shown) or len(set(periods)) != len(periods)
+            or not axis.get("printed_markers")
+            or any(row.get("periods") != periods or row.get("audit_alignment") != axis for row in rows)):
+        return []
+    centers = axis.get("period_center_x_pt", {})
+    if not all(period in centers for period in periods):
+        return []
+    return [dict(period=period, visible=label, year_x=centers[period],
+                 printed=[(m["text"], m["center_x_pt"]) for m in axis["printed_markers"] if m["period"] == period])
+            for period, label in zip(periods, shown, strict=True)]
+
+
 def review_copy(document):
     """Keep the visible page verbatim and link its ordered claims to their own original passages."""
     if "proposal" not in document:
@@ -16,7 +38,8 @@ def review_copy(document):
             raise ValueError("Displayed page differs from the submitted proposal")
     points = []
     for point, copy in zip(page["points"], visible["points"], strict=True):
-        if any(point[field] != copy[field] for field in ("label", "text")):
+        both = copy["text"] + ("\n"+copy["speaker_detail"] if copy.get("speaker_detail") else "")
+        if point["label"] != copy["label"] or point["text"] != both:
             raise ValueError("Displayed comment differs from the submitted proposal")
         points.append({k: v for k, v in point.items() if k not in ("label", "text")})
     proposal = {k: v for k, v in page.items() if k not in ("display", "headline", "points")}

@@ -76,6 +76,49 @@ def test_correction_check_cannot_expand_scope_or_replace_any_of_three_readers():
     assert not is_complete(result)
 
 
+def test_recheck_can_lock_the_already_corrected_fields_without_discarding_reader_feedback():
+    class Editor(Gateway):
+        edits = 0
+
+        def generate_structured(self, messages, schema, **kwargs):
+            packet = json.loads(messages[1]["content"].split("\n")[1])
+            if schema.__name__ == "OutlineCopyEdit":
+                self.edits += 1
+                page = packet["previous"]
+                if self.edits == 1:
+                    assert packet["editable_fields"] == ["headline", "point_2"]
+                    page["headline"] = "合同解除可能影响回款"
+                    page["points"][1]["text"] = "合同关系仍需核对。"
+                else:
+                    assert packet["editable_fields"] == ["point_2"]
+                    assert packet["feedback"][0]["edit_fields"] == ["headline", "point_2"]
+                    assert packet["remaining_objection"] == "合同解除条件未保留。"
+                    assert page["headline"] == "合同解除可能影响回款"
+                    page["headline"] = "不能改写已修订的标题"
+                    page["points"][1].update(text="客户可以取消合同，需核实回款。", references=["P2.1"])
+                return schema(pages=[page])
+            answer = super().generate_structured(messages, schema, **kwargs)
+            if schema.__name__ == "OutlineSourceReview":
+                for vote in answer.verdicts:
+                    if not vote.accepted:
+                        vote.edit_fields = ["headline", "point_2"]
+            if schema.__name__ == "OutlineRevisionCheck":
+                assert packet["requested"]["company"]["editable_fields"] == ["headline", "point_2"]
+                vote, = answer.verdicts
+                vote.accepted = False
+                vote.reason = "合同解除条件未保留。"
+                vote.edit_fields = ["point_2"]
+            return answer
+
+    gateway = Editor(reject=True)
+    result = analyse(gateway)
+    assert is_complete(result), result.failure_details
+    report = result.guided_report
+    assert gateway.edits == 2 and report.pages[0].headline == "合同解除可能影响回款"
+    assert report.pages[0].points[1].references == ["P2.1"]
+    assert sum(v.accepted for r in report.reviews for v in r.verdicts) == 48
+
+
 def test_trace_shows_removed_qualifier_and_unit_without_deciding_which_version_is_true():
     original = dict(points=[dict(text="公司预计本年年费为人民币四万元。", references=["P7.1", "P7.2"])])
     changed = dict(points=[dict(text="本年年费为人民币四万。", references=["P7.2"])])

@@ -5,6 +5,7 @@ from adaptive_document_agent.services.analysis_deadline import analysis_limit_se
 from adaptive_document_agent.utils.pipeline_version import PIPELINE_VERSION
 from .branding import ASSETS, GUIDE_URL, _logo_uri
 from .completion_notification import render_settings
+from .research_progress import PHASE_NAMES, milestone
 
 FILE_KEY = "prospectus_pdf"
 _STAGE = {
@@ -24,11 +25,14 @@ _STAGE = {
 
 
 def progress_html(progress):
-    title = _STAGE.get(progress.stage_id, "正在分析文档")
+    step = milestone(progress.label)
+    title = step.title if step else _STAGE.get(progress.stage_id, "正在分析文档")
     if progress.state == "complete":
         title = "分析完成，PPT 可下载"
     elif progress.state == "error":
         title = progress.failure_hint or ("PPT 未通过导出检查" if "PowerPoint" in progress.label else "分析未完成")
+        if phase := PHASE_NAMES.get(progress.stage_id):
+            title = f"在「{phase}」阶段停止。{title}"
     pct = int(progress.percent)
     return (f'<div class="fourier-meter is-{progress.state}">'
             f'<div role="status"><strong>{escape(title)}</strong><b>{pct}%</b></div>'
@@ -113,10 +117,18 @@ def failure_message(result, message):
         return "研究摘要未通过核验，已保留原文和分析数据。"
     if stage == 'research_review':
         return "研究稿未通过全部审阅，已保留原文、草稿和审阅记录。"
+    if stage == 'document_discovery':
+        details = getattr(result, "failure_details", None) or {}
+        if str(details.get("message", "")).startswith("No readable source passages."):
+            return "所选页没有可读取的文字，请使用含文字层的 PDF 或先完成 OCR。"
+        return "未能完成原文定位，请查看诊断信息和模型用量。"
     if stage == 'extraction':
         details = result.failure_details or {}
         pages = details.get("source_pages") or details.get("pages") or []
         detail = "（PDF 第 " + "、".join(str(p) for p in pages[:5]) + (" 等" if len(pages) > 5 else "") + " 页）" if pages else ""
+        if details.get("codes") == ["conflicting_values"] and details.get("error_count"):
+            return (f"有 {details['error_count']} 组数值冲突{detail}，已停止分析。"
+                    "可下载分析数据核对原表。")
         return f"原文数据未通过核验{detail}，已保留提取结果。"
     if result:
         return "分析尚未通过全部检查，可下载已保留的数据。"
@@ -139,6 +151,11 @@ def result_title(st, result, filename):
         '<div class="fourier-output"><h2>研究成果</h2>'
         f'<span>{escape(filename)} · {int(result.document.page_count):,} 页</span></div>',
         unsafe_allow_html=True)
+    from adaptive_document_agent.agent.guided.comparison import EXCLUDED
+    withheld = [w for w in getattr(result, "validation_warnings", ()) if w.code == EXCLUDED]
+    if withheld:
+        st.caption(f"有 {len(withheld)} 组数值未能确认可比口径，相关行已排除在图表之外。"
+                   "分析数据中保留了原值、页码和原因。")
 
 
 def downloads(st, result, pptx_bytes, *, legacy, degraded, qa, raw_pdf):

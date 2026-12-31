@@ -66,9 +66,10 @@ class MixedGateway(TableGateway):
 
 @pytest.mark.parametrize("closing", ["June 30,", "September 30,"])
 def test_interim_audit_marker_must_match_one_printed_column_and_an_amount_in_its_row(closing):
+    from adaptive_document_agent.agent.guided.point_edit import CommentError
     from adaptive_document_agent.agent.guided.reading import Reading
     from adaptive_document_agent.agent.guided.rows import row_choices
-    from adaptive_document_agent.agent.guided.writer import check_page
+    from adaptive_document_agent.agent.guided.writer import PageError, check_page
     result = DocumentOrchestrator(MixedGateway()).analyse_pdf(
         mixed_paper(2, ("December 31,", closing)), report_outline=load_outline("investment-review"))
     assert is_complete(result), result.failure_details
@@ -85,6 +86,18 @@ def test_interim_audit_marker_must_match_one_printed_column_and_an_amount_in_its
             check_page(section, draft, reading, rows, set(report.scope))
         return
     check_page(section, draft, reading, rows, set(report.scope))
+    invalid = draft.model_copy(deep=True)
+    invalid.points[0].text = "两期均未经审计。"
+    with pytest.raises(CommentError, match="audit status") as rejected:
+        check_page(section, invalid, reading, rows, set(report.scope))
+    assert rejected.value.field == "point_1"
+    invalid.points[1].label = "已经审计"
+    with pytest.raises(PageError, match="Point 2 label"):
+        check_page(section, invalid, reading, rows, set(report.scope))
+    invalid = draft.model_copy(deep=True)
+    invalid.headline = "两期均未经审计"
+    with pytest.raises(PageError, match="audit status"):
+        check_page(section, invalid, reading, rows, set(report.scope))
     for invalid in ["2022年上半年（未经审计）销售额39,984千元。",
                     "2023年上半年（未经审计）销售额39,984千元。",
                     "2022年上半年（已经审计）销售额27,301千元。",

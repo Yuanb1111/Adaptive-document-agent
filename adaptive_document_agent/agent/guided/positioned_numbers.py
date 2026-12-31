@@ -74,13 +74,17 @@ def _present(group, source):
 def with_positions(reading, packet):
     """Share only the physical labels already present in the supplied research evidence."""
     axes = getattr(reading, "year_axes", {})
-    if not axes:
+    unaligned = getattr(reading, "unaligned", set())
+    if not axes and not unaligned:
         return packet
     sources = packet.get("originals", packet.get("original", []))
     provided = dict(sources) if isinstance(sources, dict) else {}
     pages = [] if isinstance(sources, dict) else sources
     for page in [*pages, *packet.get("full_pages", []), *packet.get("exhibit_pages", [])]:
         provided.update(page["passages"])
+    caution = sorted(n for n in unaligned if any(provided.get(k) == v for k, v in reading.by_page[n].items()))
+    if caution:
+        packet = dict(packet, pages_with_unaligned_rows=caution)
     positions = []
     for number, groups in axes.items():
         excerpts = [text for key, text in reading.by_page[number].items() if provided.get(key) == text]

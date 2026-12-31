@@ -7,6 +7,7 @@ import pymupdf
 import pytest
 from openpyxl import load_workbook
 from pptx import Presentation
+from pptx.enum.chart import XL_CHART_TYPE, XL_MARKER_STYLE
 from pptx.opc.constants import RELATIONSHIP_TYPE as RT
 
 from adaptive_document_agent.agent.guided import load_outline
@@ -86,6 +87,29 @@ def test_signed_row_comparisons_do_not_impute_blanks_or_mix_durations():
         assert order(["12.8", gap]) is None
 
 
+def test_chart_preserves_decimal_tokens_in_native_and_spreadsheet_data():
+    from decimal import Decimal
+    from pptx.chart.data import CategoryChartData
+    from pptx.util import Inches
+    from adaptive_document_agent.services.guided_exhibits import add_values
+    from adaptive_document_agent.services.guided_workbook import _sheet, verify_workbook
+    values = [9.3, -19.4, 0.0073, 1234.56]
+    grid = dict(periods=["甲", "乙", "丙", "丁"], series=[dict(label="读数", values=values)])
+    series = CategoryChartData()
+    series.categories = grid["periods"]
+    add_values(series, "读数", values, "#,##0.####")
+    deck = Presentation()
+    page = deck.slides.add_slide(deck.slide_layouts[6])
+    page.shapes.add_chart(XL_CHART_TYPE.BAR_CLUSTERED, *map(Inches, (1, 1, 5, 3)), series)
+    buf = io.BytesIO()
+    deck.save(buf)
+    native = Presentation(buf).slides[0].shapes[0].chart
+    assert list(native.series[0].values) == values
+    verify_workbook(native, grid)
+    cells = _sheet(native.part.part_related_by(RT.PACKAGE).blob)
+    assert [cells[f"B{n}"] for n in range(2, 6)] == list(map(Decimal, ["9.3", "-19.4", "0.0073", "1234.56"]))
+
+
 def test_guided_source_rows_keep_original_values_and_signed_editable_charts():
     result = run_table()
     assert is_complete(result), result.failure_details
@@ -98,7 +122,12 @@ def test_guided_source_rows_keep_original_values_and_signed_editable_charts():
     grid, = [shape.table for slide in deck.slides for shape in slide.shapes if shape.has_table]
     charts = [shape.chart for slide in deck.slides for shape in slide.shapes if shape.has_chart]
     assert grid.cell(2, 1).text == "(22,301)" and grid.cell(0, 0).text == "人民币千元"
-    assert len(charts) == 4 and list(charts[2].series[0].values) == [-11300, -12215, -22048]
+    assert len(charts) == 6 and list(charts[4].series[0].values) == [-11300, -12215, -22048]
+    assert [ch.chart_type for ch in charts[4:]] == [XL_CHART_TYPE.LINE_MARKERS]*2
+    for index in (8, 9):
+        paired = [s.chart for s in deck.slides[index].shapes if s.has_chart]
+        assert [c.chart_type for c in paired] == [XL_CHART_TYPE.COLUMN_CLUSTERED, XL_CHART_TYPE.LINE_MARKERS]
+        assert len(result.presentation_plan.slides[index].chart_ids) == 2
     assert _artwork(Presentation(str(BUNDLED_TEMPLATE_PATH))) == _artwork(deck)
     assert deck.slides[0].slide_layout == deck.slide_layouts[0]
     assert deck.slides[-1].slide_layout == deck.slide_layouts[14]
@@ -123,11 +152,37 @@ def test_guided_source_rows_keep_original_values_and_signed_editable_charts():
             assert matrix[0][col] == series.name
             assert [row[col] for row in matrix[1:]] == list(series.values)
             color = str(series.format.fill.fore_color.rgb)
-            assert not series.invert_if_negative
+            if chart.chart_type == XL_CHART_TYPE.LINE_MARKERS:
+                assert not series.smooth and series.marker.style == XL_MARKER_STYLE.CIRCLE
+                assert str(series.format.line.color.rgb) == str(series.marker.format.fill.fore_color.rgb) == color
+                if max(series.values) < 0:
+                    assert chart.value_axis.minimum_scale < min(series.values)
+                    assert chart.value_axis.maximum_scale == 0
+                else:
+                    assert chart.value_axis.minimum_scale == 0
+                    assert chart.value_axis.maximum_scale > max(series.values)
+            else:
+                assert not series.invert_if_negative
             assert assigned.setdefault(series.name, color) == color
     grid.cell(2, 1).text = "22,301"
     with pytest.raises(ValueError, match="source cells"):
         verify_guided_export(deck, result)
+
+
+@pytest.mark.parametrize("periods, amounts, kind", [
+    (["2020年", "2021年", "2022年*"], [1, 4, 10], "line"),
+    (["2020财年", "2021财年", "2022财年"], [-4, -3, -6], "line"),
+    (["2020年", "2021年", "2023年"], [1, 2, 9], "bar"),
+    (["2020年", "2021年", "2022年上半年"], [6, 8, 3], "bar"),
+    (["2020年", "2021年", "2022财年"], [5, 6, 7], "bar"),
+    (["2020年", "2021年", "2022年"], [5, -6, 7], "bar"),
+    (["2020年", "2021年"], [5, 6], "bar"),
+])
+def test_single_series_trend_needs_consecutive_comparable_years(periods, amounts, kind):
+    from adaptive_document_agent.services.guided_exhibits import plot_kind
+    grid = dict(periods=periods, series=[dict(raw=list(map(str, amounts)), values=amounts)])
+    assert plot_kind(grid) == kind
+    assert plot_kind(grid, compact=True) == "horizontal_bar"
 
 
 def test_relocated_financial_evidence_preserves_values_and_updates_slide_sources():
@@ -137,7 +192,7 @@ def test_relocated_financial_evidence_preserves_values_and_updates_slide_sources
 
     result = run_table(extra=4)
     assert is_complete(result), result.failure_details
-    assert len(result.charts) == 4
+    assert len(result.charts) == 6
     assert all(c.source_pages == [5] for c in result.charts)
     deck = Presentation(io.BytesIO(build_presentation(result)))
     reading = Reading(result.document, result.guided_report.scope)

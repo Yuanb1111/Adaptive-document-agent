@@ -153,6 +153,11 @@ def receipt_estimate(usage):
 
 
 def run(args) -> dict:
+    if receipt := getattr(args, 'simulation_receipt', None):
+        from scripts.simulate_guided_export import require_receipt
+        if getattr(args, 'report_outline', None) != 'investment-review':
+            raise ValueError('The guided simulation must match the selected report outline.')
+        require_receipt(receipt)
     strict_cold = getattr(args, 'strict_cold', False)
     decision_only = getattr(args, 'decision_only', False)
     seed_path = getattr(args, 'decision_seed', None)
@@ -443,6 +448,8 @@ if __name__ == '__main__':
                         help='Allow one preflight and draft, then require offline PPTX QA before one review.')
     parser.add_argument('--pdf', type=Path, required=True)
     parser.add_argument('--report-outline', help='Select a packaged research outline, e.g. investment-review')
+    parser.add_argument('--simulation-receipt', type=Path,
+                        help='Require an intact local rehearsal of the same guided build before any live call.')
     parser.add_argument('--env', type=Path, required=True)
     parser.add_argument('--provider', required=True)
     parser.add_argument('--model', required=True)

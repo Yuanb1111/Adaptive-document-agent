@@ -55,8 +55,12 @@ def composition_data(plan: ChartPlan, observations: list[Observation], totals: l
         raise ValueError("Composition requires compatible additive amounts, counts or percentage shares.")
     contexts = set()
     points = {}
+    single_schedule = bool(plan.printed_schedule_id and plan.chart_type == "doughnut"
+                           and unit == "percentage" and dimension == "category"
+                           and all(o.period is None and o.dimensions.get("schedule") == plan.printed_schedule_id
+                                   for o in observations))
     for obs in observations:
-        if (obs.value is None or not isfinite(obs.value) or obs.value < 0 or not obs.period
+        if (obs.value is None or not isfinite(obs.value) or obs.value < 0 or not (obs.period or single_schedule)
                 or not obs.evidence or obs.validation_status not in {"valid", "partially_valid"}
                 or obs.anomaly_notes or obs.row_operator != "additive"):
             raise ValueError("Composition contains missing, negative, ungrounded or invalid values.")
@@ -69,7 +73,7 @@ def composition_data(plan: ChartPlan, observations: list[Observation], totals: l
             raise ValueError("Composition category is missing.")
         contexts.add((obs.entity, obs.source_section, obs.ifrs_status, obs.period_basis,
                       tuple(sorted((k, v) for k, v in dims.items() if k not in _META | {dimension}))))
-        key = (obs.period, category)
+        key = (obs.period or "", category)
         if key in points:
             raise ValueError("Composition has duplicate period/category cells.")
         points[key] = float(obs.value)

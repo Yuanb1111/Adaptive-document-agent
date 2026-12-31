@@ -5,6 +5,7 @@ from itertools import groupby
 from .reading import source_numbers
 from .printed_markers import MarkerRow
 from .rows import period_label, selected_rows
+from .slide_copy import display_point
 
 
 def ranges(pages):
@@ -55,9 +56,16 @@ def _grid(page, rows, reading):
 
 def page_content(section, page, reading, rows):
     """Visible evidence copy shared by the author, independent readers and exporter."""
-    return dict(title=section.title, headline=page.headline, display=page.display,
-                points=[dict(label=item.label, text=item.text) for item in page.points],
+    item = dict(title=section.title, headline=page.headline, display=page.display,
+                points=[display_point(p) for p in page.points],
                 grid=_grid(page, rows, reading))
+    if getattr(page, "figure", None):
+        from .category_exhibit import material, resolve_figure
+        item["figure"] = material(resolve_figure(page.figure, reading, kind=section.category_goal), page.figure)
+    if item["display"] == "chart":
+        from adaptive_document_agent.services.paired_layout import choose_pair
+        choose_pair(item)
+    return item
 
 
 def display_content(report, reading, rows):
@@ -89,7 +97,7 @@ def display_content(report, reading, rows):
 def visible_strings(content):
     """Inventory generated from approved fields, never from a potentially edited deck."""
     from adaptive_document_agent.services.guided_typography import (
-        balance, displayed_exhibit_layout, exhibit_note, point_copy,
+        balance, displayed_exhibit_layout, displayed_text_frame, exhibit_note, point_copy, text_label_copy,
     )
     for item in content.values():
         for key in ("title", "subject", "dated", "headline", "footer", "method", "basis"):
@@ -98,11 +106,41 @@ def visible_strings(content):
         if item.get("subject"):
             yield balance(item["subject"], 6.68, 36)
         grid = item.get("grid")
+        if item.get("pair"):
+            from adaptive_document_agent.services.paired_render import pair_geometry
+            _, captions = pair_geometry(item)
+            for cap in captions:
+                yield cap.text
+                yield cap.text.replace("\v", "")
+            if item.get("figure"):
+                from .category_exhibit import figure_text
+                yield from figure_text(item["figure"])
+            if grid:
+                yield grid["unit"]
+                yield from grid["periods"]
+                for row in grid["series"]:
+                    yield row["label"]
+                    yield from row["raw"]
+            continue
         layout = displayed_exhibit_layout(item) if grid else None
-        for index, point in enumerate(item.get("points", [])):
+        points = item.get("points", [])
+        if item.get("figure"):
+            from .category_exhibit import figure_text
+            from adaptive_document_agent.services.category_layout import category_layout
+            yield from figure_text(item["figure"])
+            for point, copy in zip(points, category_layout(item).copies, strict=True):
+                yield point["label"]
+                yield point["text"]
+                yield copy
+            continue
+        width = (displayed_text_frame(points, title=item["title"], headline=item["headline"])[0]
+                 if points and not grid else None)
+        for index, point in enumerate(points):
             yield point["label"]
+            if width and (wrapped := text_label_copy(point["label"], width)) != point["label"]:
+                yield wrapped
             yield point["text"]
-            yield point_copy(point["text"], bool(grid), width=layout.width_for(index) if layout else None)
+            yield point_copy(point["text"], bool(grid), width=layout.width_for(index) if layout else width)
         for title, numbers in item.get("directory", []):
             yield title
             yield numbers
@@ -111,7 +149,7 @@ def visible_strings(content):
             yield from grid["periods"]
             if grid["note"]:
                 yield grid["note"]
-                yield exhibit_note(grid["note"], 6.8 - layout.extra)
+                yield exhibit_note(grid["note"], layout.assurance_width)
             for row in grid["series"]:
                 yield row["label"]
                 yield from row["raw"]
@@ -124,8 +162,25 @@ def markdown(content):
         for key in ("subject", "dated", "headline", "method", "basis"):
             if item.get(key):
                 parts.append(item[key])
+        if f := item.get("figure"):
+            unit = "，".join(s for s in (f["basis"], f["unit"]) if s)
+            suffix = " " + f["aggregate"][0] if f["kind"] == "breakdown" else ""
+            parts.append(f"**{f['title']}**{suffix}（{unit}）")
+            rows = list(f["rows"])
+            if f["kind"] == "ranking" and f["aggregate"]:
+                rows.append(f["aggregate"])
+            lines = [f["columns"], ["---"] * len(f["columns"]), *rows]
+            parts.append("\n".join(" | ".join(row) for row in lines))
+            if (second := f.get("companion")) and second["kind"] == "detail":
+                parts.append("**"+second["title"]+"**")
+                lines = [second["columns"], ["---"]*3, *second["rows"]]
+                parts.append("\n".join(" | ".join(row) for row in lines))
+            if f["note"]:
+                parts.append(f["note"])
         for point in item.get("points", []):
             parts.append(f"**{point['label']}**　{point['text']}")
+            if point.get("speaker_detail"):
+                parts.append(point["speaker_detail"])
         grid = item.get("grid")
         if grid:
             lines = [" | ".join([grid["unit"], *grid["periods"]]),

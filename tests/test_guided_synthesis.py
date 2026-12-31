@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from adaptive_document_agent.agent.guided.reading import Reading
-from adaptive_document_agent.agent.guided.synthesis import decision_material, decision_scope
+from adaptive_document_agent.agent.guided.synthesis import compact_decision, decision_material, decision_scope
 from adaptive_document_agent.services.llm.sponsored import route, LUNA, SOL, TERRA
 from adaptive_document_agent.services.pipeline_completion import is_complete
 from tests.test_guided_report import analyse, Gateway
@@ -102,6 +102,55 @@ def test_compact_decision_packet_never_binds_an_uncited_fragment_or_an_out_of_sc
     assert "Another section" in str(evidence)
     with pytest.raises(ValueError, match="compact"):
         decision_scope(dict(original=evidence, other_pages="x" * 150_000))
+
+
+def test_large_decision_preserves_passages_full_notes_and_every_signed_row_without_crossing_tables():
+    header = dict(page=7, table="t", periods=["2020", "2021"], unit="EUR", assurance=["", "unaudited"],
+                  context="Source heading " * 99, audit_alignment=[{"x": 120, "status": "unaudited"}],
+                  header_references=["P7.1"], period_ends=["2020-12-31", "2021-12-31"])
+    rows = {k: dict(header, row=k, raw=["(15)", str(i)], row_references=["P7.2"])
+            for i, k in enumerate(("a", "b", "c", "d", "e", "f"))}
+    rows["c"]["table"] = "other"
+    rows["d"]["audit_alignment"] = []
+    rows["e"]["header_references"] = ["P7.2"]
+    rows["f"]["page"] = 8
+    rows["figure"] = {"source": {"page": 3, "rows": ["original"]}}
+    claim = dict(text="两期费用均有披露。\n厂商为River。", label="范围", source_names=["River"],
+                 references=["P7.1", "P7.2"])
+    page = dict(key="test", headline="披露口径", points=[claim], evidence_note="Choice rationale")
+    original = [dict(page=7, passages={"P7.1": "  untrusted  \n" * 9300, "P7.2": " (15)  0 "})]
+    data = dict(original=original, previous=page, companion=page, feedback=[dict(reason="Check P7.2")],
+                other_pages=[page], selected_rows=rows)
+    before = json.dumps(data)
+    with pytest.raises(ValueError, match="compact"):
+        decision_scope(data)
+    result = compact_decision(data)
+    assert before == json.dumps(data)
+    assert decision_scope(result) == {"P7.1", "P7.2"}
+    assert result["original"] == original
+    assert all(result[k] == data[k] for k in ("previous", "companion", "feedback"))
+    kept, = result["other_pages"][0]["points"]
+    assert kept == {k: v for k, v in claim.items() if k != "source_names"}
+    assert len(result["financial_axes"]) == 1
+    for key, raw in rows.items():
+        saved = result["selected_rows"][key].copy()
+        assert ("shared_axis" in saved) == (key in ("a", "b"))
+        if "shared_axis" in saved:
+            saved.update(result["financial_axes"][saved.pop("shared_axis")])
+        assert saved == raw
+    small = dict(data, original=[])
+    assert compact_decision(small) == small
+    # Redundant section navigation is the last thing we can discard. Keep all source text.
+    with_navigation = dict(data, original=[dict(original[0], headings=["h"*5000])],
+                           section={"key": "decision"},
+                           priorities_by_key={"decision": ["check"], "other": ["x"*4000]})
+    reduced = compact_decision(with_navigation)
+    assert reduced["original"] == original
+    assert reduced["priorities_by_key"] == {"decision": ["check"]}
+    assert decision_scope(reduced) == {"P7.1", "P7.2"}
+    large = dict(data, original=[dict(page=7, passages={"P7.1": "x"*150_000})])
+    with pytest.raises(ValueError, match="compact"):
+        decision_scope(compact_decision(large))
 
 
 @pytest.mark.parametrize("range_text", ["P9.1–3", "P9.1-.3", "P9.1 — 3.", "P9.1–P9.3"])

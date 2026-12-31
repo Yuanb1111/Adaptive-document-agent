@@ -8,7 +8,7 @@ from adaptive_document_agent.agent.guided.draft_schema import draft_schema, verd
 from adaptive_document_agent.agent.guided.reading import (
     MissingNumbers, Reading, check_literals, missing_number_hint,
 )
-from adaptive_document_agent.models.outline import OutlineCopy, OutlineSourceReview, OutlineSynthesis
+from adaptive_document_agent.models.outline import OutlineConclusion, OutlineCopy, OutlineSourceReview, OutlineSynthesis
 from adaptive_document_agent.services.llm.structured import StrictStructuredOutput
 
 
@@ -58,6 +58,20 @@ def test_native_copy_requires_exactly_one_page_and_its_own_choices():
     bad["rows"][0]["row"] = "R73"
     with pytest.raises(ValueError):
         schema.model_validate(dict(pages=[bad]))
+
+
+@pytest.mark.parametrize("kind,operation", [("conclusion", OutlineConclusion), ("synthesis", OutlineSynthesis)])
+def test_decision_points_have_no_note_channel_on_the_wire(kind, operation):
+    data = packet("contracts")
+    data["section"]["kind"] = kind
+    schema = draft_schema(native(), operation, data)
+    assert "pattern" in schema.wire_schema()["$defs"]["CitedPoint"]["properties"]["text"]
+    page = draft()
+    schema.model_validate(dict(pages=[page]))
+    for separator in ("\n", r"\n", "\r"):
+        page["points"][0]["text"] = "合同约定按批交货。" + separator + "验收后方可收款。"
+        with pytest.raises(ValueError, match="pattern"):
+            schema.model_validate(dict(pages=[page]))
 
 
 def test_native_selection_is_per_call_and_does_not_change_the_text_route():

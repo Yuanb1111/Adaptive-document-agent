@@ -2,6 +2,7 @@
 from adaptive_document_agent.models.outline import DraftRecord, OutlineDraftCheck
 
 from .calls import by_key
+from .category_exhibit import figure_refs
 from .change_trace import CLAIM_TASK
 from .checks import check_questions
 from .edits import FIELD_TASK
@@ -14,7 +15,7 @@ from .rows import signed_order
 
 _TASK = """As the research author, inspect all evidence pages together before the decision is written.
 Return one verdict per requested research question. Check every part of its question against the reader-facing
-draft, table or chart. Read each claim's own original text. Headings and leads only locate evidence.
+draft, supporting notes, table or chart. Read each claim's own original text. Headings and leads only locate evidence.
 Do not invent a fact from a lead. There is no summary or closing yet. Identify material omissions,
 overstatements, unsupported causes or ambiguous Chinese that would distort the later decision.
 Compare priorities_by_key with the full set of leads. This is the time to identify any overlooked
@@ -61,6 +62,7 @@ def _materials(report, reading, rows):
     for p in report.pages:
         evidence = [point.references for point in p.points]
         refs.update(k for point in evidence for k in point)
+        refs.update(figure_refs(p, reading))
         exhibits = []
         for choice in p.rows:
             row = rows[choice.row]

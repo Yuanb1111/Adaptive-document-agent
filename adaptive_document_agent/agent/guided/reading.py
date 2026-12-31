@@ -71,12 +71,15 @@ def _printed_row(table, index, page, passages, header):
 
 
 class Reading:
-    def __init__(self, document, scope):
+    def __init__(self, document, scope, issues=()):
+        from .comparison import EXCLUDED
         allowed = set(scope)
         self.pages = {p.page_number: p for p in document.pages if p.page_number in allowed}
         if set(self.pages) != allowed or not allowed:
             raise ValueError("Physical page selection is empty or out of bounds")
         self.names = {p: section_names(document, p) for p in self.pages}
+        self.unaligned = {source.page for issue in issues if issue.code == EXCLUDED
+                          for source in issue.evidence if source.page in allowed}
         self.passages = {}
         self.by_page = defaultdict(dict)
         self.headers = {}
@@ -84,6 +87,7 @@ class Reading:
         self._row_text = {}
         self._alignments = {}
         self.year_axes = {}
+        self._figures = {}
         for n, page in self.pages.items():
             if axes := positioned_numbers(page):
                 self.year_axes[n] = axes
@@ -117,6 +121,15 @@ class Reading:
         cited = set(refs)
         return {day for h in self.headers.values() if cited.issuperset(h.refs)
                 for day in h.dates.values()}
+
+    def figures(self, kind, allowed):
+        """Compute full printed lists before scope filtering, so a missing page cannot promote a subtotal."""
+        from .figure_sources import catalog
+        if not kind:
+            return []
+        if kind not in self._figures:
+            self._figures[kind] = tuple(catalog(self, kind, set(self.pages)))
+        return [c for c in self._figures[kind] if set(c.pages) <= set(allowed)]
 
     def resolve(self, refs, allowed=None):
         if not refs or len(set(refs)) != len(refs):
@@ -160,8 +173,13 @@ class Reading:
 _NUMBER = re.compile(r"\d+(?:,\d{3})*(?:\.\d+)?%?")
 
 
+def number_literals(text):
+    """Keep the digit groups and their order for a constrained shortening request."""
+    return _NUMBER.findall(text.replace("％", "%"))
+
+
 def tokens(text):
-    return {t.replace(",", "") for t in _NUMBER.findall(text.replace("％", "%"))}
+    return {t.replace(",", "") for t in number_literals(text)}
 
 
 def _source_tokens(text):
@@ -228,6 +246,9 @@ def check_literals(copy, passages, *, column_dates=()):
 def source_numbers(page, reading, rows):
     pages = {reading.passages[ref].page for point in page.points for ref in point.references}
     pages.update(rows[choice.row].page for choice in page.rows)
+    if getattr(page, "figure", None):
+        from .category_exhibit import resolve_figure
+        pages.update(resolve_figure(page.figure, reading).pages)
     return sorted(pages)
 
 

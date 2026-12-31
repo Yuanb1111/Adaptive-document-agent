@@ -84,9 +84,26 @@ def test_editing_budget_reserves_space_for_locked_copy_without_mutating_it():
     assert layout["previous_lines"][0] == 4
     assert layout["max_lines_per_point"] == [6, 6]
     assert layout["shared_lines_for_editable_points"] == 8
+    assert set(layout["paragraph_guidance"]) == {"point_2"}
+    hint = layout["paragraph_guidance"]["point_2"]
+    assert hint["current_characters"] == len(original["points"][1]["text"])
+    assert hint["aim_lines"] == 3
+    assert "paragraph_guidance" not in revision_layout(original, ["labels"])
     assert revision_layout(sample().model_dump(), ["labels"])["shared_lines_for_editable_points"] == 0
     assert revision_layout(sample().model_dump(), ["points"])["shared_lines_for_editable_points"] == 10
     assert original["points"][0]["text"] == "具体费用须逐项确认。" * 15
+
+
+def test_copy_estimates_account_for_script_and_never_assign_spare_lines_twice():
+    from adaptive_document_agent.agent.guided.edits import revision_layout
+    from adaptive_document_agent.services.guided_typography import revision_characters
+
+    assert revision_characters("交付费用", 6, 3) < revision_characters("费用12,500", 6, 3)
+    page = sample().model_dump()
+    info = revision_layout(page, ["points"])
+    goals = info["paragraph_guidance"]
+    assert [p["aim_lines"] for p in goals.values()] == info["previous_lines"]
+    assert sum(p["aim_lines"] for p in goals.values()) <= info["shared_lines_for_editable_points"]
 
 
 def test_chart_label_repair_cannot_drop_an_uncontested_qualification_or_change_its_citations():
@@ -208,3 +225,26 @@ def test_progress_across_more_pages_requires_two_declines_and_locked_content():
     report.reviews[0].digest = "v3"
     report.history[0] = step("abcd", [1, 1, 1, 1], "early")
     assert not _final_edit_warranted(report, feedback)
+
+
+def test_larger_scoped_repair_needs_three_consecutive_declines_in_both_counts():
+    def step(count, digest, extra=0):
+        keys = list("abcdefghijk"[:count])
+        votes = [dict(key=k, accepted=False) for k in keys]
+        return dict(repair_keys=keys, reviews=[dict(digest=digest, verdicts=votes + votes[:extra])])
+
+    report = SimpleNamespace(
+        outline=load_outline("investment-review"),
+        history=[step(9, "v1"), step(8, "v2"), step(7, "v3")],
+        reviews=[SimpleNamespace(digest="v4")],
+        pages=[sample().model_copy(update={"key": key}) for key in "abcdefghijk"])
+    objection = dict(edit_fields=["point_1"])
+    feedback = {k: [objection] for k in "abcdef"}
+    assert _final_edit_warranted(report, feedback)
+    assert not _final_edit_warranted(report, dict(feedback, a=[dict(edit_fields=["exhibit"])]))
+    assert not _final_edit_warranted(report, dict(feedback, a=[objection, objection]))
+    report.history[0] = step(8, "v1", extra=2)
+    assert not _final_edit_warranted(report, feedback)
+    report.history = [step(11, "v1"), step(10, "v2"), step(9, "v3")]
+    assert _final_edit_warranted(report, {k: [objection] for k in "abcdefgh"})
+    assert not _final_edit_warranted(report, {k: [objection] for k in "abcdefghi"})

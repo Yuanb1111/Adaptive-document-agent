@@ -75,11 +75,15 @@ def execute(attempt, *, gateway_factory, orchestrator_factory, raw_pdf, scope_ke
                 message = f'Analysis stopped during {stage}.'
                 if detail:
                     message += f' {detail.rstrip(".")}.'
+                if report_outline is None:
+                    message += ' Retry to continue from retained evidence.'
+                else:
+                    message += ' Retrying a research outline starts a new analysis.'
                 attempt['failure'] = {
                     'scope_key': scope_key, 'scope': scope,
                     'message': (detail if result.failed_stage == 'document_budget' else
                         str(AnalysisTimeLimitExceeded(attempt['deadline'].limit_seconds)) if result.failed_stage == 'analysis_time_limit' else
-                        f'{message} Retry to continue from retained evidence.'),
+                        message),
                     'usage': list(gateway.usage)}
                 message = stage if stage.startswith('Analysis incomplete') else 'Analysis incomplete: ' + stage
                 attempt['progress'].fail(f"{attempt['deadline'].limit_label} analysis limit reached" if result.failed_stage == 'analysis_time_limit'
@@ -90,7 +94,8 @@ def execute(attempt, *, gateway_factory, orchestrator_factory, raw_pdf, scope_ke
         with attempt['lock']:
             attempt['failure'] = {
                 'scope_key': scope_key, 'scope': scope,
-                'message': ('Analysis was interrupted. Retry to reuse successful cached work.' if interrupted
+                'message': ('Analysis was interrupted. Retry to start a new analysis.' if interrupted and report_outline is not None
+                            else 'Analysis was interrupted. Retry to reuse successful cached work.' if interrupted
                             else f'Analysis could not be completed: {exc}'),
                 'usage': list(getattr(gateway, 'usage', None) or scope_usage)}
             diagnostics = getattr(exc, 'diagnostics', None)

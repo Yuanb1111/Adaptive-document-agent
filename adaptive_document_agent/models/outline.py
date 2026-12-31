@@ -35,6 +35,7 @@ class Section(Record):
     primary: str = Field(min_length=1, max_length=160)
     check: str = Field(min_length=1, max_length=160)
     visual: Literal["text", "table", "chart", "auto"] = "text"
+    category_goal: Literal["ranking", "breakdown"] | None = Field(default=None, exclude_if=lambda x: x is None)
 
 
 class ReportOutline(Record):
@@ -58,6 +59,8 @@ class ReportOutline(Record):
             raise ValueError("Expected an opening, one to ten evidence topics, optional risks, conclusion and sources")
         if any(s.kind != "evidence" and s.visual != "text" for s in self.sections):
             raise ValueError("Only evidence topics can request structured exhibits")
+        if any(s.category_goal and s.visual not in {"auto", "chart"} for s in self.sections):
+            raise ValueError("Only chart-capable evidence topics accept category comparisons")
         return self
 
     @property
@@ -103,11 +106,14 @@ class OutlineCover(Record):
     identity: Identity
 
 
+POINT_TEXT_LIMIT = 320
+
+
 class Point(Record):
     label: str = Field(min_length=1, max_length=16)
     # The wire bound allows mixed-script names, dates and currency. The final
     # 16pt line budget applies to the entire set of comments before any vote.
-    text: str = Field(min_length=5, max_length=320)
+    text: str = Field(min_length=5, max_length=POINT_TEXT_LIMIT)
     kind: Literal["fact", "interpretation", "condition", "limitation"]
     references: list[PassageKey] = Field(min_length=1, max_length=POINT_REFERENCE_LIMIT)
     source_names: list[PrintedName] = Field(default_factory=list, max_length=16)
@@ -118,12 +124,22 @@ class RowChoice(Record):
     label: str = Field(min_length=1, max_length=15)
 
 
+class CategoryChoice(Record):
+    """Only a source identifier and editorial labels. No model-supplied amounts or shares."""
+    option: str = Field(pattern=r"^F[a-f0-9]{12}$")
+    title: str = Field(min_length=2, max_length=18)
+    labels: list[Annotated[str, Field(min_length=1, max_length=16)]] = Field(min_length=2, max_length=8)
+    detail_labels: list[Annotated[str, Field(min_length=1, max_length=12)]] = Field(
+        default_factory=list, max_length=4, exclude_if=lambda x: not x)
+
+
 class PageDraft(Record):
     key: str
     headline: str = Field(min_length=4, max_length=42)
     points: list[Point] = Field(min_length=2, max_length=3)
     rows: list[RowChoice] = Field(max_length=5)
     display: Literal["text", "chart", "table"]
+    figure: CategoryChoice | None = Field(default=None, exclude_if=lambda x: x is None)
     # Audit-only. A downgraded or unavailable exhibit must be justified.
     evidence_note: str = Field(min_length=1, max_length=320)
 

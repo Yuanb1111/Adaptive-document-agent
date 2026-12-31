@@ -19,6 +19,7 @@ from adaptive_document_agent.services.llm.sponsored import bind_upload, ledger_f
 from adaptive_document_agent.services.llm.sponsored_transport import FundedTransport
 from adaptive_document_agent.services.pipeline_completion import is_complete
 from adaptive_document_agent.services.pptx_export import build_presentation
+from tests.guided_rehearsal import RehearsalGateway, rehearsal_paper
 from tests.test_guided_interim_export import MixedGateway, mixed_paper
 from tests.test_sponsored_upload import response
 
@@ -31,6 +32,7 @@ def test_only_explicit_field_edit_on_the_known_luna_route_uses_bounded_reasoning
         return request_reasoning_policy(configured, stage=stage, operation=op, model=model)["options"]
 
     assert options() == {"reasoning_effort": "low"}
+    assert options("OutlineEvidenceEdit") == {}
     assert options(simple_task_reasoning="provider_default") == {}
     assert options(stage="presentation") == {}
     assert options(base_url="https://proxy.example/v1") == {}
@@ -42,18 +44,19 @@ def test_only_explicit_field_edit_on_the_known_luna_route_uses_bounded_reasoning
         assert options(op) == {}
 
 
-@pytest.mark.parametrize("workers, draft_calls, coverage_calls", [(3, 1, 1), (8, 3, 1)])
+@pytest.mark.parametrize("workers, draft_calls, coverage_calls, figures",
+                         [(3, 1, 1, False), (8, 3, 1, False), (8, 3, 1, True)])
 def test_full_guided_run_through_the_funded_gateway_never_serializes_or_substitutes_reviewers(
-        monkeypatch, tmp_path, workers, draft_calls, coverage_calls):
+        monkeypatch, tmp_path, workers, draft_calls, coverage_calls, figures):
     pytest.importorskip("litellm")
     monkeypatch.setenv("IPO_INSIGHT_BUDGET_DIR", str(tmp_path))
     monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "True")
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request",
                         lambda *args: pytest.fail("An offline fixture attempted an external request"))
-    pdf = mixed_paper(1)
+    pdf = rehearsal_paper(1) if figures else mixed_paper(1)
     settings = bind_upload(sponsored_settings("offline-test-key"), pdf).model_copy(update={"discovery_workers": workers})
     settings._local_receipts = []
-    fixtures = MixedGateway()
+    fixtures = RehearsalGateway() if figures else MixedGateway()
     # The barrier in the fixture is reached only when the HTTP requests
     # for all three distinct readers are in flight at the same time.
     fixtures.barrier = threading.Barrier(2 + coverage_calls, timeout=15)
@@ -103,9 +106,21 @@ def test_full_guided_run_through_the_funded_gateway_never_serializes_or_substitu
                     k for p in packet["original"] for k, text in p["passages"].items() if len(text.strip()) >= 8}
                 choices = {row[0] for grid in packet["grids"] for group in ("choices", "table_only")
                            for row in grid.get(group, [])}
+                if options := packet.get("category_options"):
+                    selection = schema["$defs"]["SelectedFigure"]
+                    expected = {"option", "title", "labels"}
+                    if options[0].get("detail_rows"):
+                        expected.add("detail_labels")
+                    assert set(selection["properties"]) == set(selection["required"]) == expected
+                    assert "figure" in schema["$defs"]["QuestionPage"]["required"]
+                    assert selection["properties"]["option"]["const"] == options[0]["id"]
+                else:
+                    assert "figure" not in fields
                 if choices:
                     ids = schema["$defs"]["SelectedRow"]["properties"]["row"]
                     assert set(ids.get("enum", [ids.get("const")])) == choices
+                elif options:
+                    assert fields["rows"]["maxItems"] == 0 and set(fields["display"]["enum"]) == {"chart", "text"}
                 else:
                     assert fields["rows"]["maxItems"] == 0 and fields["display"]["const"] == "text"
             if operation in {"OutlineSynthesis", "OutlineConclusion"}:
@@ -176,6 +191,10 @@ def test_full_guided_run_through_the_funded_gateway_never_serializes_or_substitu
     assert all(row[4] == submitted for row in audit) and len(submitted) == 16
     assert Counter(k for row in audit for k in row[3]) == {k: 3 for k in submitted}
     assert all(e["printed_row"] for e in submitted["financials"]["exhibits"])
+    if figures:
+        for key in ("market", "proceeds"):
+            assert submitted[key]["printed_figure"]["rows"]
+            assert submitted[key]["visible"]["figure"]["rows"]
     assert len(gateway.usage) == len(settings._local_receipts) == len(requests)
     assert Counter(requests) == Counter((u["operation"], u["resolved_model"]) for u in gateway.usage)
     assert all(u["cached_input_tokens"] == 0 for u in gateway.usage)
@@ -184,4 +203,5 @@ def test_full_guided_run_through_the_funded_gateway_never_serializes_or_substitu
     assert sum(u["estimated_cost"] for u in gateway.usage) == pytest.approx(ledger["committed_usd"])
     deck = Presentation(BytesIO(build_presentation(result, source_pdf=pdf)))
     assert len(deck.slides) == 16
-    assert sum(shape.has_chart for slide in deck.slides for shape in slide.shapes) == 4
+    assert sum(shape.has_chart for slide in deck.slides for shape in slide.shapes) == len(result.charts)
+    assert len(result.charts) == (11 if figures else 4)

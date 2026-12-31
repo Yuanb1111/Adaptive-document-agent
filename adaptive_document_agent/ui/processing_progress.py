@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from .branding import PURPLE
 from .processing_stages import stage_identity
+from .research_progress import milestone
 
 
 # These are workflow weights, not a prediction of remaining time. A model
@@ -65,7 +66,8 @@ class ProcessingProgress:
         self.render()
 
     def update(self, stage: str, *, stage_id: str | None = None) -> None:
-        target = MILESTONES.get(stage, self.percent)
+        step = milestone(stage)
+        target = step.percent if step else MILESTONES.get(stage, self.percent)
         chunk = re.search(r"^(Understood|Understanding) selected pages .*\((\d+)/(\d+)\)$", stage)
         if chunk:
             finished, total = int(chunk[2]), int(chunk[3])
@@ -80,7 +82,7 @@ class ProcessingProgress:
             target = 66 + int(3 * min(int(scoring[1]), int(scoring[2])) / int(scoring[2]))
         self.percent = min(99, max(self.percent, target))
         label = "Analysis complete; preparing PowerPoint" if stage == "Complete" else stage
-        identity = stage_id if stage_id is not None else stage_identity(stage, self.stage_id)
+        identity = stage_id if stage_id is not None else (step.phase if step else stage_identity(stage, self.stage_id))
         if identity != self.stage_id:
             self.stage_started_at = self.clock()
             self.stage_sequence += 1

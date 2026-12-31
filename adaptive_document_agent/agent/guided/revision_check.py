@@ -28,7 +28,11 @@ Return one verdict for every requested key. For a rejection give a short usable 
 Simplified Chinese, original passage IDs, and any additional scanned physical pages needed. State
 which wording it replaces. Keep major qualifications and name any redundant words to remove.
 Keep reasons under 240 Chinese characters. Do not rewrite fields outside the original dispute.
-Return [] for edit_fields. The edit scope has already been fixed."""
+For acceptance return [] for edit_fields. For rejection identify just the fields in after
+that still require a correction. Use the smallest subset of editable_fields. For a single
+comment name point_1, point_2 or point_3 in its CURRENT position, even when points or page
+was originally open. Do not reopen a resolved objection or ask to move a correct fact that
+is already visible in another comment. Verify the complete assembled answer."""
 
 
 def _comparison(report, reading, rows, scopes, feedback):
@@ -38,7 +42,9 @@ def _comparison(report, reading, rows, scopes, feedback):
     requested, others, refs, whole = {}, {}, set(), set()
 
     def snapshot(page):
+        from .category_exhibit import figure_refs
         copy = page_content(sections[page.key], page, reading, rows)
+        refs.update(figure_refs(page, reading))
         evidence = [item.references for item in page.points]
         refs.update(k for group in evidence for k in group)
         exhibits = []
@@ -92,7 +98,7 @@ def review_corrections(gateway, report, reading, rows, scopes, feedback):
         if v.accepted:
             continue
         issues = feedback[v.key]
-        reminder = dict(v.model_dump(), role="author", edit_fields=edit_scope(issues))
+        reminder = dict(v.model_dump(), role="author")
         corrections[v.key] = [*issues, reminder]
         scopes[v.key].update(requested_pages(v, report.scanned))
     if corrections and gateway.settings.stop_on_first_error:

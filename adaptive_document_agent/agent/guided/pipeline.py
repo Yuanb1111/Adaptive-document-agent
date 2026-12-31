@@ -9,12 +9,14 @@ from adaptive_document_agent.models.customization import ReportRequirement
 from adaptive_document_agent.models.outline import GuidedReport, ReportOutline
 from adaptive_document_agent.services.financial_normalizer import FinancialNormalizer
 from adaptive_document_agent.services.llm.exceptions import LLMResponseError
+from adaptive_document_agent.services.pipeline_completion import retain_validation_failure
 from adaptive_document_agent.services.presentation_requirements import apply_presentation_budget
+from adaptive_document_agent.utils import guided_events as events
 from adaptive_document_agent.utils.hashing import sha256_bytes
 from adaptive_document_agent.utils.pipeline_version import PIPELINE_VERSION
 from adaptive_document_agent.utils.timing import record_timing
-from adaptive_document_agent.validation.extraction_validator import ExtractionValidator
 
+from .comparison import validate_sources
 from .publication import publish
 from .reading import Reading
 from .review import compose_and_review
@@ -36,7 +38,7 @@ def analyse(orchestrator, file, *, outline, focus, scope, budget, progress, stat
         raise ValueError("The confirmed analysis scope does not belong to this PDF")
     ranges = [(r.start_page, r.end_page) for r in scope.page_ranges] if scope else []
     selected = {p for start, end in ranges for p in range(start, end + 1)} if scope else None
-    progress("Reading PDF and extracting original tables for the requested research questions")
+    progress(events.READ)
     timings = {}
     with record_timing(timings, "pdf_ingestion_and_tables"):
         document = PDFParser().parse(raw, table_pages=selected,
@@ -61,7 +63,7 @@ def analyse(orchestrator, file, *, outline, focus, scope, budget, progress, stat
     state.update(result=result, timings=timings)
     stage = "extraction"
     try:
-        progress("Extracting structured observations and binding numeric cells to original physical rows")
+        progress(events.EXTRACT)
         with record_timing(timings, stage):
             if any(p.table_extraction_status != "processed" for p in document.pages if p.page_number in pages):
                 raise ValueError("Incomplete table extraction in the requested scope")
@@ -69,12 +71,12 @@ def analyse(orchestrator, file, *, outline, focus, scope, budget, progress, stat
             raw_values = chart_growth_observations(document, raw_values)
             if scope:
                 raw_values = [o for o in raw_values if all(e.page in selected for e in o.evidence)]
-            result.observations = FinancialNormalizer.normalize_observations(raw_values)
-            validation = ExtractionValidator().validate(result.observations)
+            normalized = FinancialNormalizer.normalize_observations(raw_values)
+            result.observations, validation = validate_sources(document, normalized)
             result.validation_warnings.extend(validation.issues)
-            if not validation.valid:
-                raise ValueError("Original table evidence did not pass extraction checks")
-            reading = Reading(document, pages)
+            if retain_validation_failure(result):
+                return result
+            reading = Reading(document, pages, result.validation_warnings)
             rows = row_choices(document, result.observations)
         stage = "document_discovery"
         with record_timing(timings, stage):
@@ -83,7 +85,7 @@ def analyse(orchestrator, file, *, outline, focus, scope, budget, progress, stat
         with record_timing(timings, stage):
             compose_and_review(gateway, result, reading, rows, scopes, progress)
         stage = "presentation_planning"
-        progress("Checking presentation claims, source bindings and approved research pages")
+        progress(events.VERIFY)
         with record_timing(timings, stage):
             publish(result, reading, rows)
         result.pipeline_state = "complete"

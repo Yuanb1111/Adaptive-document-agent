@@ -22,7 +22,13 @@ def _appears(name, text):
 
 
 def _visible(name, point):
-    return any(_appears(name, point[field]) for field in ("label", "text"))
+    return any(_appears(name, point.get(field, "")) for field in ("label", "text", "speaker_detail"))
+
+
+def retained_names(names, label, text):
+    """Carry a model's verified declarations forward only where still printed verbatim."""
+    point = dict(label=label, text=text)
+    return [name for name in names if _visible(name, point)]
 
 
 class MissingNames(ValueError):
@@ -66,15 +72,25 @@ def name_correction(locations):
     return " ".join(notes)
 
 
+class RetainedName(ValueError):
+    """Preserve the checked page for the opt-in validation journal."""
+
+    def __init__(self, page, retained):
+        self.page = page
+        super().__init__(name_correction(retained))
+
+
 def check_removed_names(page, unavailable):
     """A retry on the same evidence cannot fix the wording by dropping only the declaration."""
     if not unavailable:
         return
     visible = [page.headline, *(r.label for r in page.rows),
                *(text for p in page.points for text in (p.label, p.text))]
+    if getattr(page, "figure", None):
+        visible.extend([page.figure.title, *page.figure.labels])
     retained = {n: [] for n in sorted(unavailable) if any(_appears(n, text) for text in visible)}
     if retained:
-        raise ValueError(name_correction(retained))
+        raise RetainedName(page, retained)
 
 
 def _require_named_sources(names, texts):
@@ -115,6 +131,14 @@ def check_review_names(document, verdict, original):
             raise ValueError(f"{verdict.key} point {i}: {exc} Reject an unsupported name with a "
                              "specific correction. Do not drop the name from your inventory.") from exc
         seen.update(names)
+    if figure := document.get("printed_figure"):
+        selection = document["proposal"]["figure"]
+        labels = selection["labels"] + selection.get("detail_labels", [])
+        rows = figure["rows"] + (figure["detail_rows"] if selection.get("detail_labels") else [])
+        for label, row in zip(labels, rows, strict=True):
+            names = [n for n in checked if _appears(n, label)]
+            _require_named_sources(names, [original(k) for k in row["refs"]])
+            seen.update(names)
     if checked - seen:
         raise ValueError(f"{verdict.key}: checked_names must quote actual visible comment names. "
                          f"Check the spelling of {sorted(checked - seen)}.")

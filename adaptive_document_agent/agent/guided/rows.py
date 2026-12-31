@@ -163,6 +163,11 @@ def selected_rows(page, rows):
 
 
 def check_exhibit(section, page, rows, allowed):
+    if getattr(page, "figure", None):
+        if (not section.category_goal or section.visual not in {"auto", "chart"}
+                or page.display != "chart" or page.rows):
+            raise ValueError("A category chart must use one complete supplied comparison and no grid rows")
+        return
     if page.display == "text":
         if page.rows:
             raise ValueError("Text pages have no rows")

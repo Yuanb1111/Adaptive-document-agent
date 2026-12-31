@@ -5,12 +5,20 @@ from adaptive_document_agent.services.calendar_claims import cited_chinese_days,
 
 from .reading import tokens
 from .dated_comparison import comparison_matches
+from .flow_assurance import flow_matches
+from .inline_assurance import inline_matches
 
 _STATUS = re.compile(r"(?:未[经經]?|已[经經]?|[经經])(?:审计|審計|审阅|審閱|审核|審核)|\b(?:un)?audited\b", re.I)
 _HALF = re.compile(r"(?<!\d)(?P<year>(?:19|20)\d{2})年上半年[（(]?(?P<status>未[经經]?审计|已[经經]?审计)[）)]?")
-_HELP = ("Use the exhibit's own audit status markers. For a flow comparison REMOVE audit claims "
+_HELP = ("Use the exhibit's own audit status markers. For the same flow comparison REMOVE audit claims "
          "from the headline, points and labels. The exhibit already prints the correct status of "
-         "each column. Retain dates, results and explanations. Unknown is not unaudited. For a "
+         "each column. Retain dates, results and explanations. Unknown is not unaudited. "
+         "For a separate narrative respectively-list with an inline status, keep the entire group "
+         "of like periods, full dates, exact currency-prefixed amounts and parenthesis on that amount. "
+         "For a separate cited flow table, use the entire ordered row or one complete duration group "
+         "with full dates and durations, original amounts, units, signs and accounting parentheses "
+         "even for a loss. Qualify only the physically marked amount. Cite every passage from "
+         "header through that row. Never extend a column marker to another column. For a "
          "separate dated balance use a sentence with just its own full date, amount and matching "
          "assurance. Cite the header, original marker and data row.")
 
@@ -76,6 +84,12 @@ def _matches(text, status, refs, reading):
 
 
 def check_assurance(page, reading, selected=()):
+    for _, message in assurance_errors(page, reading, selected):
+        raise ValueError(message)
+
+
+def assurance_errors(page, reading, selected=()):
+    """Locate all invalid markers before a writer chooses the editable fields."""
     if not page.rows:
         return
     help_text = _HELP
@@ -83,11 +97,15 @@ def check_assurance(page, reading, selected=()):
         help_text += " Selected columns: " + ", ".join(
             f"{c.period}={c.audited_status}" for c in selected[0].cells)
     if _STATUS.search(page.headline):
-        raise ValueError(help_text)
+        yield None, help_text
     for i, point in enumerate(page.points, 1):
         if _STATUS.search(point.label):
-            raise ValueError(f"Point {i} label: {help_text}")
-        for j, clause in enumerate(re.split(r"[。；;]", point.text), 1):
+            yield i, f"Point {i} label: {help_text}"
+        clauses = re.split(r"([。；;\n])", point.text)
+        flow = None
+        for j, clause in enumerate(clauses[::2], 1):
+            previous = flow if j > 1 and clauses[j*2-3] in ("；", ";") else None
+            flow = None
             labels = _STATUS.findall(clause)
             if not labels:
                 continue
@@ -97,10 +115,13 @@ def check_assurance(page, reading, selected=()):
                 if _HALF.search(clause):
                     if _half_year(clause, status, refs, reading, selected):
                         continue
-                elif (comparison_matches(clause, labels[0], status, refs, reading, _marker)
+                elif (flow := flow_matches(clause, labels[0], status, refs, reading, previous)):
+                    continue
+                elif (inline_matches(clause, labels[0], status, refs, reading)
+                      or comparison_matches(clause, labels[0], status, refs, reading, _marker)
                       or _matches(clause, status, refs, reading)):
                     continue
-            raise ValueError(f"Point {i}, clause {j}, '{labels[0]}': {help_text} "
-                             "An assurance label on an update or comparison without an exact dated "
-                             "balance cannot be verified. Isolate the supported balance in its own "
-                             "sentence ending in 。 or ；. Put other dates and comparisons outside it.")
+            yield i, (f"Point {i}, clause {j}, '{labels[0]}': {help_text} "
+                      "For an update to a balance, isolate the supported balance with its exact "
+                      "date in a sentence ending in 。 or ；. Put other dates outside that sentence. "
+                      "For flows keep the verified period group and use the signed row as printed.")

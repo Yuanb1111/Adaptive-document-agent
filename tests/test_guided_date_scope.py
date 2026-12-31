@@ -6,7 +6,7 @@ import pytest
 from adaptive_document_agent.agent.guided.assurance import check_assurance
 from adaptive_document_agent.agent.guided.reading import Reading, check_literals
 from adaptive_document_agent.agent.guided.writer import check_page
-from adaptive_document_agent.models.outline import PageDraft
+from adaptive_document_agent.models.outline import PageDraft, Section
 from adaptive_document_agent.services.calendar_claims import UnsupportedCalendarLabel
 
 
@@ -18,7 +18,9 @@ def test_grouped_years_keep_printed_endpoint_and_do_not_borrow_dates_or_individu
                         "September 30, 2024 are 150, 170 and 185 units respectively."),
         SimpleNamespace(page_number=8, text="The inspection took place on March 31, 2017.")]
     reading = Reading(SimpleNamespace(pages=pages, outline=[]), [6, 7, 8])
-    section = SimpleNamespace(key="deliveries", visual="text", kind="evidence")
+    section = Section(key="deliveries", title="交付与限额", visual="text", kind="evidence",
+                      question="实际交付和后续限额分别适用于哪些期间？",
+                      primary="交付记录", check="合同与各期上限")
     draft = PageDraft(key=section.key, headline="交付量增加，后续仍受上限约束", rows=[], display="text",
                       evidence_note="实际交付与限额分列。", points=[
                           dict(label="交付", text="截至2018年3月31日的两个财年，交付量依次为82、97台。",
@@ -135,3 +137,62 @@ def test_dated_balance_comparison_requires_one_row_two_columns_and_a_local_quali
     table.rows.append(SimpleNamespace(cells=["Other", "1", "2", "33,008", "55,555"]))
     with pytest.raises(ValueError):
         check_assurance(page, reader)
+
+
+LISTED = ("存款（千美元）截至2020年3月31日、2021年3月31日、2022年8月31日及2022年9月30日（未经审计）"
+          "依次为11,006、22,007、33,008、44,009。")
+
+
+def check_listed(reader, text=LISTED, refs=("P8.1",)):
+    point = SimpleNamespace(label="余额", references=list(refs), text=text)
+    check_assurance(SimpleNamespace(rows=[object()], headline="存款变化", points=[point]), reader)
+
+
+def test_qualified_parallel_lists_bind_each_full_date_to_its_exact_printed_cell():
+    from adaptive_document_agent.services.guided_typography import point_copy
+
+    reader = snapshot()
+    check_listed(reader)
+    printed = point_copy(LISTED, True, width=5.86)
+    assert printed.replace("\v", "") == LISTED and "2022年9月30日（未经审计）" in printed
+    check_listed(reader, LISTED.replace("依次为", "分别为"))
+    check_listed(reader, LISTED.replace("（未经审计）", "(未经审计)"))
+    with pytest.raises(ValueError):
+        check_listed(reader, refs=())
+    reader.unaligned.add(8)
+    with pytest.raises(ValueError):
+        check_listed(reader)
+
+
+@pytest.mark.parametrize("old,new", [
+    ("2022年8月31日及2022年9月30日（未经审计）", "2022年8月31日（未经审计）及2022年9月30日"),
+    ("2022年9月30日", "9月30日"), ("2022年8月31日", "2022年9月30日"),
+    ("2020年3月31日、2021年3月31日", "2021年3月31日、2020年3月31日"),
+    ("依次为", "合计为"), ("（未经审计）", "均未经审计"), ("未经审计", "已经审计"),
+    ("33,008、44,009", "44,009、33,008"), ("11,006、", ""), ("22,007", "(22,007)"),
+    ("44,009", "44,009.0"), ("33,008", "33008"), ("44,009", "44,009、55,010"),
+])
+def test_ambiguous_or_misaligned_dates_values_and_assurance_still_block(old, new):
+    with pytest.raises(ValueError):
+        check_listed(snapshot(), LISTED.replace(old, new))
+
+
+@pytest.mark.parametrize("damage", ["ambiguous", "unquoted", "duplicated", "period", "flag", "cells"])
+def test_parallel_balances_need_one_cited_intact_row_in_printed_column_order(damage):
+    reader = snapshot()
+    table = reader.pages[8].tables[0]
+    row = table.rows[0]
+    if damage == "ambiguous":
+        row.alignment_status = "ambiguous"
+    elif damage == "unquoted":
+        row.cells[0] = "Not present"
+    elif damage == "duplicated":
+        table.rows.append(row)
+    elif damage == "period":
+        row.column_periods = table.column_periods
+    elif damage == "flag":
+        table.column_audit_statuses[4] = "unknown"
+    else:
+        row.cells[2] = "999,999"
+    with pytest.raises(ValueError):
+        check_listed(reader)

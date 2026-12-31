@@ -29,6 +29,9 @@ class DenseGateway(MixedGateway):
         if schema.__name__ == "OutlineCopy" and answer.pages[0].key == "earnings":
             packet = json.loads(messages[1]["content"].split("\n")[1])
             assert packet["topic_plan"]["earnings"]
+            outline = load_outline("investment-review")
+            assert packet["other_questions"] == {
+                s.key: s.question for s in outline.research if s.key != packet["section"]["key"]}
             page = answer.pages[0]
             page.headline = "毛利增长仍未覆盖经营支出"
             page.points[0].label, page.points[1].label = "销售增长", "盈利条件"
@@ -44,6 +47,8 @@ class DenseGateway(MixedGateway):
                 assert view["grid"]["series"][0]["raw"] == ["27,301", "39,984"]
             else:
                 view = packet["full_narrative"]["earnings"]
+                assert view["question"] == next(s.question for s in load_outline("investment-review").research
+                                                if s.key == "earnings")
                 assert view["points"] == [SHORT, LONG]
                 assert view["exhibit"]["rows"][0][1:] == ["27,301", "39,984"]
                 assert "values" not in view["exhibit"]
@@ -54,6 +59,46 @@ def dense_report():
     content = mixed_paper(2, ("March 31,", "September 30,"))
     return content, DocumentOrchestrator(DenseGateway()).analyse_pdf(
         content, report_outline=load_outline("investment-review"))
+
+
+def test_bounded_chart_rewrite_preserves_interim_values_through_review_and_export():
+    from adaptive_document_agent.models import outline
+
+    class FitGateway(DenseGateway):
+        edits = 0
+
+        def supports_strict_schema(self, stage):
+            return True
+
+        def generate_structured(self, messages, schema, **kwargs):
+            if schema.__name__ == "OutlineCopyEdit":
+                packet = json.loads(messages[1]["content"].split("\n")[1])
+                assert packet["editable_fields"] == ["point_2"]
+                assert packet["exhibit"]["series"][0]["raw"] == ["27,301", "39,984"]
+                assert packet["previous"]["points"][0]["text"] == SHORT
+                refs = packet["previous"]["points"][1]["references"]
+                assert len(refs) > 1 and packet["fit_evidence"]["point_2"]["citations"] == refs
+                with pytest.raises(ValueError):
+                    schema(point_2=dict(text=LONG, additional_names=[], references=refs[1:]))
+                self.proof = refs
+                self.edits += 1
+                return schema(point_2=dict(text=LONG, additional_names=[]))
+            answer = super().generate_structured(messages, getattr(outline, schema.__name__), **kwargs)
+            if schema.__name__ == "OutlineCopy" and answer.pages[0].key == "earnings":
+                answer.pages[0].points[1].text += "还需再次确认客户解约及交付后回款的条件。" * 2
+            if schema.__name__.endswith("Review"):
+                for vote in answer.verdicts:
+                    vote.finding = "verified"
+            return schema.model_validate(answer.model_dump())
+
+    gateway = FitGateway()
+    content = mixed_paper(2, ("March 31,", "September 30,"))
+    result = DocumentOrchestrator(gateway).analyse_pdf(content, report_outline=load_outline("investment-review"))
+    assert is_complete(result), result.failure_details
+    assert gateway.edits == 1 and gateway.writes.count("earnings") == 1
+    revised = next(p for p in result.guided_report.pages if p.key == "earnings")
+    assert revised.points[1].references == gateway.proof and revised.points[1].text == LONG
+    verify_guided_export(Presentation(io.BytesIO(build_presentation(result, source_pdf=content))), result)
 
 
 def test_dense_chart_keeps_approved_copy_original_evidence_and_distinct_frames():
@@ -266,6 +311,48 @@ class TwoBelow(TenLineSide):
         return reply
 
 
+class LongerFirstComment(TwoBelow):
+    def generate_structured(self, messages, schema, **kwargs):
+        reply = super().generate_structured(messages, schema, **kwargs)
+        if schema.__name__ == "OutlineCopy" and reply.pages[0].key == "financials":
+            reply.pages[0].points[0].text += "还需确认合同允许的退货期，以及退货是否影响已收款项。"
+        return reply
+
+
+def test_short_row_labels_can_share_space_without_shrinking_any_amount_column():
+    from adaptive_document_agent.agent.guided.display import page_content
+    from adaptive_document_agent.agent.guided.reading import Reading
+    from adaptive_document_agent.agent.guided.rows import row_choices
+    from adaptive_document_agent.services.guided_typography import displayed_exhibit_layout
+    pdf, result = below_report(LongerFirstComment)
+    assert is_complete(result), result.failure_details
+    report = result.guided_report
+    page = next(p for p in report.pages if p.key == "financials")
+    item = page_content(report.outline.sections[7], page, Reading(result.document, report.scope),
+                        row_choices(result.document, result.observations))
+    frame = displayed_exhibit_layout(item)
+    assert frame.two_below and frame.fits and frame.table_label_width
+    assert frame.width > 4.68 and frame.lines[0] <= 7
+    grid = item["grid"]
+    for bad in (dict(unit="单位需要分行显示" * 3), dict(note="需分行解释的会计口径" * 16),
+                dict(series=[dict(grid["series"][0], label="仅在说明完整的行名时具有可比性")])):
+        assert not displayed_exhibit_layout(dict(item, grid={**grid, **bad})).fits
+    deck = Presentation(io.BytesIO(build_presentation(result, source_pdf=pdf)))
+    verify_guided_export(deck, result)
+    shapes = {s.name: s for s in deck.slides[7].shapes}
+    table = shapes["table:source"]
+    side = shapes["composed:text-0"]
+    assert side.text.replace("\v", "") == page.points[0].text
+    assert side.text_frame.paragraphs[0].font.size.pt == 16
+    assert table.table.columns[0].width == Inches(frame.table_label_width)
+    assert all(c.width == Inches(4.89 / len(grid["periods"])) for c in list(table.table.columns)[1:])
+    assert Inches(.249) < table.left and table.left + table.width + Inches(.14) < side.left
+    assert side.left + side.width < deck.slide_width - Inches(.249)
+    assert table.top + table.height < shapes["composed:assurance"].top
+    assert side.top + side.height < shapes["composed:label-1"].top
+    assert shapes["composed:text-2"].top + shapes["composed:text-2"].height < shapes["composed:footer"].top
+
+
 def test_two_wide_comments_require_single_line_cells_and_intact_labels():
     from adaptive_document_agent.agent.guided.edits import revision_layout
     from adaptive_document_agent.services.guided_typography import displayed_exhibit_layout
@@ -467,7 +554,7 @@ DENSE_EXHIBIT = [
 ]
 
 
-def twelve_line_example():
+def twelve_line_example(texts=DENSE_EXHIBIT):
     from tests.test_guided_exhibits import TableGateway, financial_paper
     from adaptive_document_agent.models.outline import RowChoice
 
@@ -480,7 +567,7 @@ def twelve_line_example():
                 page.headline = "毛利尚不能覆盖经营支出"
                 page.rows.append(RowChoice(row=packet["grids"][0]["choices"][3][0], label="经营支出"))
                 page.points.append(page.points[1].model_copy(deep=True))
-                for point, label, text in zip(page.points, ["销售增长", "盈利条件", "回款限制"], DENSE_EXHIBIT):
+                for point, label, text in zip(page.points, ["销售增长", "盈利条件", "回款限制"], texts):
                     point.label, point.text, point.kind = label, text, "interpretation"
                     point.references = list(packet["original"][0]["passages"])
             return reply
@@ -525,3 +612,91 @@ def test_twelve_line_fallback_preserves_the_full_chart_font_size_and_footer():
         if i < 2:
             assert body.top + body.height < objects[f"composed:label-{i+1}"].top
     assert body.top + body.height + Inches(.09) < objects["composed:footer"].top
+
+
+def test_dense_chart_can_keep_a_whole_extra_sentence_at_native_size():
+    texts = [*DENSE_EXHIBIT[:-1], DENSE_EXHIBIT[-1] + "需核查各订单的实际回款。"]
+    pdf, result = twelve_line_example(texts)
+    assert is_complete(result), result.failure_details
+    deck = Presentation(io.BytesIO(build_presentation(result, source_pdf=pdf)))
+    verify_guided_export(deck, result)
+    slide = deck.slides[8]
+    chart, = [shape for shape in slide.shapes if shape.has_chart]
+    assert chart.height == Inches(3.45) and chart.width >= Inches(5.66)
+    assert sum(len(s.values) for s in chart.chart.series) == 12
+    boxes = {s.name: s for s in slide.shapes}
+    for i, text in enumerate(texts):
+        body = boxes[f"composed:text-{i}"]
+        assert body.width == Inches(5.86) and body.left > chart.left + chart.width
+        assert body.text.replace("\v", "") == text
+        assert body.text_frame.paragraphs[0].font.size.pt == 16
+        below = boxes[f"composed:label-{i+1}"] if i < 2 else boxes["composed:footer"]
+        assert body.top + body.height < below.top
+
+
+SIDE_COMMENTS = [*DENSE_EXHIBIT[:-1], DENSE_EXHIBIT[-1] + "需核查各订单的实际回款。" * 3]
+THIRTEEN_LINES = [
+    "销售额增长能否带来现金流，取决于客户验收和付款的时间。判断收入能否持续，要看合同可否撤销、客户是否已收到"
+    "货物，以及公司有没有满足对方在交付前提出的所有条件。延期交付会推迟收入确认。",
+    "销售规模的扩大未必能直接带来盈利。如果每张订单的交付成本继续上升，新增毛利也可能无法弥补经营支出的缺口。"
+    "判断盈利条件，还需核实哪些支出会随销量变动。若支出主要来自业务扩张，应跟踪固定成本的分摊情况。公司还需要考虑扩张期间的人员开支。",
+    "公司确认收入后仍需跟踪实际回款。如果客户在交货前有权解约，判断现金能否回收还需对照交付、验收和收款记录。"
+    "付款延迟会加大营运资金压力，进而影响后续订单的交付。因此还要核对客户的付款条款。",
+]
+
+
+@pytest.mark.parametrize("comments, counts", [(SIDE_COMMENTS, (2, 6, 4)), (THIRTEEN_LINES, (4, 5, 4))])
+def test_full_height_chart_can_reclaim_gutters_within_the_actual_template(comments, counts):
+    from adaptive_document_agent.agent.guided.edits import revision_layout
+    from adaptive_document_agent.agent.guided.display import page_content
+    from adaptive_document_agent.agent.guided.reading import Reading
+    from adaptive_document_agent.agent.guided.rows import row_choices
+    from adaptive_document_agent.services.guided_typography import displayed_exhibit_layout
+
+    pdf, result = twelve_line_example(comments)
+    assert is_complete(result), result.failure_details
+    report = result.guided_report
+    page = next(p for p in report.pages if p.key == "earnings")
+    section = next(s for s in report.outline.sections if s.key == page.key)
+    item = page_content(section, page, Reading(result.document, report.scope),
+                        row_choices(result.document, result.observations))
+    layout = displayed_exhibit_layout(item)
+    assert layout.fits and layout.wide_side and not layout.below and layout.lines == counts
+    assert layout.compact_labels == (sum(counts) == 13)
+    if layout.compact_labels:
+        from dataclasses import replace
+        from adaptive_document_agent.services.guided_typography import extended_side_frame
+        for labels in ((), ["", "项目", "验收"], ["合同条款" * 10, "项目", "验收"]):
+            assert not extended_side_frame(comments, "chart", item["grid"], labels=labels).fits
+        for invalid in [(4, 6, 4), (7, 3, 3)]:
+            assert not replace(layout, lines=invalid).fits
+        assert not replace(layout, top_shift=0.).fits
+    hint = revision_layout(page.model_dump(), ["point_2"], title=section.title, chart_labels=12,
+                           table_grid=item["grid"])
+    assert hint["previous_lines"] == list(layout.lines)
+    assert hint["shared_lines_for_editable_points"] == counts[1]
+    assert hint["paragraph_guidance"]["point_2"]["aim_lines"] == counts[1]
+    assert hint["paragraph_guidance"]["point_2"]["aim_characters"] >= len(comments[1])
+    deck = Presentation(io.BytesIO(build_presentation(result, source_pdf=pdf)))
+    verify_guided_export(deck, result)
+    slide = deck.slides[8]
+    chart, = [s for s in slide.shapes if s.has_chart]
+    assert chart.height == Inches(3.45) and chart.width >= Inches(5.66)
+    assert chart.left >= Inches(.25) and sum(len(s.values) for s in chart.chart.series) == 12
+    objects = {s.name: s for s in slide.shapes}
+    for i, original in enumerate(comments):
+        box = objects[f"composed:text-{i}"]
+        label = objects[f"composed:label-{i}"]
+        assert label.text_frame.paragraphs[0].font.size.pt == 18
+        assert label.top >= Inches(1.35) and label.top + label.height < box.top
+        assert box.height >= Inches(.30 * counts[i]) - 1
+        assert box.text.replace("\v", "") == original
+        assert box.text_frame.paragraphs[0].font.size.pt == 16
+        assert box.left + box.width <= deck.slide_width - Inches(.25)
+        assert box.left >= chart.left + chart.width + Inches(.149)
+        after = objects[f"composed:label-{i+1}"] if i < 2 else objects["composed:footer"]
+        assert box.top + box.height < after.top
+    assert box.top + box.height + Inches(.1) < objects["composed:footer"].top
+    box.left = deck.slide_width - box.width + 1
+    with pytest.raises(ValueError, match="outside the slide"):
+        verify_guided_export(deck, result)

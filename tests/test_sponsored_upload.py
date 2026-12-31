@@ -124,6 +124,9 @@ def test_retry_cost_download_retains_only_the_current_session_and_scope(settings
                 safe_filename="example.pdf", page_count=1), profile=DocumentProfile(), llm_usage=self.gateway.usage)
 
     monkeypatch.setattr(app, "DocumentOrchestrator", Worker)
+    # Inspect the published download deterministically. The live-progress tests
+    # exercise the background worker and Streamlit's fragment polling.
+    monkeypatch.setattr(app, "_start_analysis_worker", lambda target: target())
     result = app._analyse_upload(st, b"one source", scope_key="current", analysis_focus="", settings=settings,
                                  cache=None, retry=True)
     assert [c["operation"] for c in result.llm_usage] == ["earlier", "this attempt"]

@@ -23,6 +23,8 @@ class ChartPlan(BaseModel):
     series_dimension: str | None = None
     # Explicit evidence table whose row/column labels define a composition view.
     composition_table_id: str | None = None
+    # One printed part-to-whole schedule can have an explicit basis but no time axis.
+    printed_schedule_id: str = Field(default="", exclude_if=lambda x: not x)
     # A part-to-whole chart needs a known denominator. Monetary compositions
     # must reference retained totals; reported percentage shares must sum to 100.
     total_observation_ids: list[str] = Field(default_factory=list)

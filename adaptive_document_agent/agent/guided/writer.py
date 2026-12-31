@@ -5,17 +5,24 @@ import unicodedata
 
 from adaptive_document_agent.models.outline import OutlineCopy, OutlineCopyEdit, OutlineCover, PageDraft
 from adaptive_document_agent.services.calendar_claims import UnsupportedCalendarLabel
+from adaptive_document_agent.utils import guided_events as events
 
-from .assurance import check_assurance
+from .assurance import assurance_errors
 from .calls import by_key, request, research_workers, together
-from .change_trace import CHANGE_TASK, CLAIM_TASK
+from .category_exhibit import FIGURE_TASK, check_figure
+from .change_trace import CHANGE_TASK, CLAIM_TASK, point_changes
 from .display import page_content
 from .draft_check import draft_check
 from .draft_schema import draft_schema, native_reporting
-from .edits import edit_scope, overflow_feedback, proposed_edit, revision_layout, scoped_copy_edit
-from .fit_edit import FIT_TASK, LayoutError, shortening_targets
+from .edits import overflow_feedback, proposed_edit, revision_layout, revision_scope, scoped_copy_edit
+from .figure_sources import author_options
+from .fit_edit import FIT_TASK, LayoutError, assemble_fit, fit_evidence, fit_feedback, fit_schema, shortening_targets
 from .grid_selection import grid_groups
-from .point_edit import CommentError, POINT_TASK, assemble_point, citation_gap, editable_clauses, point_schema
+from .name_edit import NAME_TASK, assemble_names, name_packet, name_schema
+from .point_edit import (
+    CommentError, PARAGRAPH_TASK, POINT_TASK, PatchCapacityError, assemble_paragraph, assemble_point,
+    bounded_proposal, citation_gap, editable_clauses, needs_whole_comment, paragraph_schema, patch_feedback, point_schema,
+)
 from .positioned_numbers import with_positions
 from .printed_markers import align_printed_rows
 from .printed_precision import restore_printed_percentages
@@ -25,7 +32,8 @@ from .routing import priority_map
 from .revision_check import review_corrections
 from .rows import check_exhibit, selected_rows, signed_order
 from .source_names import MissingNames, check_point_names, check_removed_names, name_correction, name_locations
-from .synthesis import AUTHORS, DECISION_TASK, decision_material, decision_scope
+from .slide_copy import BRIEF_COPY, authored_breaks, check_paragraphs, slide_text
+from .synthesis import AUTHORS, DECISION_TASK, compact_decision, decision_material, decision_scope
 
 
 def _plain(text):
@@ -61,48 +69,67 @@ _GROUPED_PERIOD = (
     "endpoint, units and amounts in source order. Do not attach an unrelated date. ")
 
 
+class PageError(ValueError):
+    """A page-level or multi-comment rejection that cannot be reduced to one edit."""
+
+    def __init__(self, message, page):
+        super().__init__(message)
+        self.page = page
+
+
 def check_page(section, page, reading, rows, allowed, *, supplied_refs=None, unavailable_names=None):
     _clean(page.headline)
     check_exhibit(section, page, rows, allowed)
     from adaptive_document_agent.services.text_capacity import wrap_copy
     if len(wrap_copy(page.headline, 8.91, 18)) > 2:
         raise ValueError("Fit the takeaway into two short lines, preserving its meaning")
-    from adaptive_document_agent.services.guided_typography import displayed_exhibit_layout, text_heights
-    errors = []
+    from adaptive_document_agent.services.guided_typography import displayed_exhibit_layout, text_frame
     overflow = None
     grid = None
-    try:
-        check_assurance(page, reading, selected_rows(page, rows))
-    except ValueError as exc:
-        errors.append(str(exc))
-    if page.rows:
+    markers = list(assurance_errors(page, reading, selected_rows(page, rows)))
+    errors = [message for _, message in markers]
+    if page.figure:
+        from adaptive_document_agent.services.category_layout import category_layout
+        check_figure(section, page, reading, allowed)
+        grid = page_content(section, page, reading, rows)
+        frame = category_layout(grid)
+        if not frame.fits:
+            overflow = (f"Category comments take {frame.lines} lines, shared limit {frame.limit}. "
+                        "The visible chart already lists every amount, split and basis. "
+                        "Remove duplicate data. Keep qualifications, comparative status and short commentary.")
+    elif page.rows:
         count = sum(len(rows[choice.row].cells) for choice in page.rows)
         content = page_content(section, page, reading, rows)
         grid = content["grid"]
-        layout = displayed_exhibit_layout(content)
-        if not layout.fits:
+        # A pair has already been fitted, using the same bottom columns as the renderer.
+        # Testing it again against the single chart's sidebar can reject a valid page.
+        if not content.get("pair") and not (layout := displayed_exhibit_layout(content)).fits:
             overflow = (overflow_feedback(page, layout, section.title, count) +
                         "Keep the relevant conditions and units. Remove duplicated figures already shown "
                         "in the exhibit or a related page. Shorten the longest editable comment. "
                         "Do not repeat the entire calculation or drop the basis of an estimate.")
     else:
         try:
-            text_heights([point.text for point in page.points])
+            text_frame([slide_text(point.text) for point in page.points], [point.label for point in page.points],
+                       title=section.title, headline=page.headline)
         except ValueError as exc:
             overflow = str(exc)
     if not re.search(r"[\u3400-\u9fff]", page.headline):
         raise ValueError("Write the finding in Chinese")
     if len({point.label for point in page.points}) != len(page.points):
         raise ValueError("Each point needs a distinct short label")
-    proofs, failed_points = [], set()
+    proofs = []
+    failed_points = {index for index, _ in markers if index is not None}
     missing_numbers = {}
-    page_error = bool(errors) or bool(overflow)
+    page_error = any(index is None for index, _ in markers)
     for i, point in enumerate(page.points, 1):
         before = len(errors)
         _clean(point.label)
-        _clean(point.text)
         try:
-            check_ending(point.text)
+            check_paragraphs(point.text, section.kind)
+            for paragraph in point.text.split("\n"):
+                _clean(paragraph)
+                check_ending(paragraph)
         except ValueError as exc:
             errors.append(f"Point {i}: {exc}")
         try:
@@ -121,8 +148,9 @@ def check_page(section, page, reading, rows, allowed, *, supplied_refs=None, una
         except ValueError as exc:
             errors.append(f"Point {i}: {exc}")
         try:
-            check_literals(point.label + " " + point.text, passages,
-                           column_dates=reading.column_dates(point.references))
+            for paragraph in point.text.split("\n"):
+                check_literals(point.label + " " + paragraph, passages,
+                               column_dates=reading.column_dates(point.references))
             proofs.extend(passages)
         except MissingNumbers as exc:
             missing_numbers[i] = exc.values
@@ -145,12 +173,13 @@ def check_page(section, page, reading, rows, allowed, *, supplied_refs=None, una
         message = f"{section.key}: " + " | ".join(([overflow] if overflow else []) + errors)
         if not page_error and len(failed_points) == 1:
             index = next(iter(failed_points))
-            raise CommentError(message, page, index, missing=missing_numbers.get(index, ()), grid=grid)
-        raise ValueError(message)
+            raise CommentError(message, page, index, missing=missing_numbers.get(index, ()), grid=grid,
+                               overflow=bool(overflow))
+        raise PageError(message, page)
     check_literals(page.headline, proofs,
                    column_dates=reading.column_dates(ref for p in page.points for ref in p.references))
     from adaptive_document_agent.validation.presentation_plan_validator import PresentationPlanValidator
-    supported = {number for p in page.points for field in (p.label, p.text)
+    supported = {number for p in page.points for field in (p.label, slide_text(p.text))
                  for number in PresentationPlanValidator._numbers(field)}
     if PresentationPlanValidator._numbers(page.headline) - supported:
         raise ValueError("Use a qualitative headline or repeat its exact number within a supported point")
@@ -160,7 +189,7 @@ def check_page(section, page, reading, rows, allowed, *, supplied_refs=None, una
                                                 choice.label.strip(), re.I):
             raise ValueError("Use a plain metric label without a formula or link")
         check_literals(choice.label, [reading.pages[rows[choice.row].page]])
-    if section.visual in {"table", "chart"} and not page.rows:
+    if section.visual in {"table", "chart"} and not page.rows and not page.figure:
         # A reason alone cannot discard an available exhibit. A genuinely
         # incompatible topic requires a visible limitation and independent review.
         if not any(p.kind == "limitation" for p in page.points):
@@ -186,17 +215,21 @@ def _cover(gateway, report, reading, allowed, feedback):
 
 _TASK = """Write the specified research page for a decision maker in natural, precise Simplified Chinese.
 Use priorities_by_key as a map of the most important tests chosen before writing. Check the tests
-for this key against the actual source and show the answer in the visible points or exhibit.
+for this key against the actual source. Keep the finding and decisive conditions visible. Supporting
+detail can appear in the cited speaker_detail paragraph where permitted.
 When another topic owns a detailed comparison, give its consequence here, with any qualifier
 needed for this claim. The original question still applies. A planned test can be mistaken or
 inapplicable. Never assert anything from a question, lead or plan without the original evidence.
 Answer the actual question from the original evidence, not a summary of the section. Use an informative
-headline of at most 32 Chinese characters. Give two or three different points with short labels,
-about 65–90 characters per point for text and 45–65 beside an exhibit. Prefer one main comparison
+headline of at most 28 Chinese characters. Give two or three different points with short labels,
+using one substantive comparison or distinct finding
 per point. Separate unrelated
 figures, use the source's unit once for a like-for-like range and distinguish scale from market share.
 End each comment with a complete sentence and 。. Shorten by rewriting, never by cutting the end.
 Preserve the difference between a deadline (by), a date (on), and an expected period (during).
+Limit a negative claim to what the cited material actually establishes. If only selected passages
+were checked, say what still needs verification. Name the exact pricing relationship, population
+and accounting category. Do not turn contemporaneous movements into causality or risks into guarantees.
 When space is tight, replace secondary details with the necessary condition instead of appending it.
 Include the strongest numbers and their dates, units, scope,
 assumptions and direction. Explain the material driver when the source provides it. Distinguish facts,
@@ -204,13 +237,18 @@ management estimates, third-party forecasts and your interpretation. One point s
 implication, a falsifying condition or a decision-relevant limitation. Avoid slogans, generic advice,
 exclamation, Markdown, colon labels, footnote numbers, source IDs in prose or procedural language.
 Use a qualitative headline. Put key numerical evidence in the points. Keep evidence_note qualitative
-without addresses or digits. Never put a passage ID in a chart. Use only row IDs from grids.
+without addresses or digits. Never put a passage ID in a chart. For a sourced grid use only its
+row IDs. A category option is a separate complete exhibit using figure instead of rows.
 For every point list in source_names each proper name shown in that label or text: people,
 shareholders, companies, counterparties, advisers, brands and products. List each visible spelling
 including aliases separately, or [] if there are none. Copy each verbatim from that point's cited
 passages. When the originals are in another language, keep those literal names inside the Chinese
 sentence. Do not transliterate, translate or shorten names from memory. A bilingual pair requires
 evidence for BOTH spellings. Do not add a name in the headline that is absent from the points.
+Write descriptive metrics and accounting row descriptions in concise, faithful Chinese even
+if the source or a correction quotes a long English description. Keep the meaning of every
+qualifier, including timing relative to other items, scope, sign and whether a figure is net.
+Keep exact proper names. Put passage IDs only in references.
 Names must be continuous strings in the cited passages. If line wrapping interleaves columns,
 use the intact name of the responsible organization and its verified activity or stage instead
 of splicing fragments into a product name. Never guess who is responsible from proximity.
@@ -248,7 +286,17 @@ snapshots. Do not share one month and day between two years. In a forecast, stat
 base date and its assumptions separately from any later
 balance. Identify unverified periods as such without assuming they are audited. The exhibit marks
 unaudited columns. For a flow exhibit let the renderer show audit markers on each column.
-Omit audit wording in the headline and both points for these flows. Never extend a single
+Omit audit wording in the headline and commentary for the exhibit's flows. A separate narrative
+may give an ordered list of amounts with an assurance parenthesis on just one amount. If citing
+that list, keep all the like periods together and the original currencies, amounts and order:
+截至<完整日期>及<完整日期>止<期间>，<指标>依次为<原币种和金额>（原有标记）及<原币种和金额>。
+For another flow table where a qualification matters, cite every passage from the start of
+the header through the last quoted row, including units and markers. Keep the entire ordered
+row or a complete contiguous group of like durations. Give each period's exact end date,
+duration and corresponding amount in source order. Include currency and scale, original
+accounting parentheses or minus signs even for a stated loss, and a status in parentheses
+only for the amount with that printed marker. Prefer an explanation to incidental examples.
+Use the parenthesis only on the exact marked amount. Never extend a single
 column's status to its neighbours. If quoting a separate unaudited balance, put its exact full date, amount and
 qualification together in one sentence and cite its header, marker and row. Preserve the
 printed currency, scale, percentage and approximations. Express negative values as losses/outflows and
@@ -267,13 +315,22 @@ it actually covers. Attach each planned date to its own event. Describe dependen
 An expense incurred during a period did not necessarily increase. A principal component of a cost
 does not equal the total. Explain the biggest change with the underlying line items when disclosed.
 State which items are noncash. In a cash flow analysis distinguish the causes of operating,
-investing and financing movements. For allocations pair every amount with exactly one unambiguous
+investing and financing movements. Distinguish gross payments and receipts from net flows.
+When citing a funded period, give the scope of periodic spending and all material assumptions.
+Separate a management estimate from an independently reconcilable figure. For allocations
+pair every amount with exactly one unambiguous
 purpose or explicitly grouped set of purposes. Keep planned allocations in the future tense.
-For a chart or table prefer two comments of 65–80 characters or three of 45–65 characters.
-Keep their total near 180 characters. A distinct third condition can sit below the exhibit.
-For a text page plan for about 300 characters in total. Do not fill space with examples.
+For a chart or table prefer two leads of 55–78 characters or three of 38–52 characters.
+Keep the total near 140 characters. A distinct third condition can sit below the exhibit.
+For a text page plan for about 190 characters in total. Do not fill space with examples.
+Prefer a direct finding plus the one condition or counterexample that matters. Avoid long lists.
+On revisions REPLACE a less informative phrase rather than appending an extra paragraph for
+each review suggestion. Keep only the explicit requirements and material qualifications. Where
+the source does not support an assertion, narrow it to what can be verified. Distinguish failure
+to verify from a claim of nondisclosure. Maintain the subject of each verb and the payor, recipient
+and beneficiary of each right. Translate technical abbreviations unless a familiar name is necessary.
 Each point needs its own specific citations. For text use
-display=text, rows=[]. First select ONE grid_id and check its source page, scope and periods.
+display=text, rows=[]. When using grid rows, select ONE grid_id and check its source page, scope and periods.
 Every row ID must belong to that same grid_id, including table_only rows. Cross-checking
 another page is useful but never mix IDs across grids, even for a repeated statement.
 Return the original row IDs only, without the grid_id. For visual=table choose 3–5 relevant rows, preferably
@@ -282,7 +339,8 @@ columns wherever jointly available. A table_only row can contain both printed da
 Use its full row ID alongside numeric peers of this same grid in a table. Never treat a dash as zero.
 For visual=chart choose 1–3 chartable rows in ONE grid, using the comparable period subset. Prefer
 a flow statement to an unrelated balance sheet when the question asks about actual movements.
-Choose the most informative comparable series. A text summary alone is inadequate where those rows exist.
+Choose the most informative comparable series. When two measures directly explain the question,
+prefer two so both can be graphed at legible scales. A text summary alone is inadequate where they exist.
 For auto use only a genuinely informative exhibit, otherwise text. Row labels should be concise Chinese
 metric names (no numbers or units). Never provide your own values. All selected rows share the same grid.
 Check direction separately for each row before summarising several changes together. If supplied,
@@ -308,6 +366,11 @@ and commitments together on their assigned page. Where results are not yet avail
 customer, use and stage of each material offering and the practical conditions for conversion.
 Before returning, check your wording against the original, including who paid, the comparison base,
 the scope of any approval, what was estimated, and whether the cited evidence supports the verb.
+Check other supplied passages for a conflicting timeline, amount, event or status. If found, cite
+and explain both versions wherever selecting only one would mislead. Keep an arrangement distinct
+from an event that actually took place. Preserve the full metric name, including qualifiers, when
+related measures could be confused. Keep a closed list closed. Do not describe a printed dash as
+zero in commentary. A date modifying one clause does not apply to all adjacent clauses by default.
 """
 
 
@@ -338,25 +401,53 @@ def _draft(gateway, result, section, reading, rows, allowed, feedback, previous,
     operation = AUTHORS.get(section.kind, OutlineCopy)
     task = _TASK + CLAIM_TASK
     references = None
-    editable = edit_scope(feedback)
+    editable = revision_scope(feedback, previous)
     checked = None
     # Local to this one evidence packet. A later reviewer may open new primary sources.
     unavailable_names = set()
+    rejected = []
+    requested_fit = False
 
     def prior_layout(candidate, fields):
         grid = None
-        if candidate["display"] == "table":
+        if candidate.get("figure"):
+            from adaptive_document_agent.services.category_layout import figure_budget
+            return figure_budget(page_content(section, PageDraft.model_validate(candidate), reading, rows), fields)
+        if candidate["display"] in ("chart", "table"):
             grid = page_content(section, PageDraft.model_validate(candidate), reading, rows)["grid"]
         return revision_layout(candidate, fields, title=section.title, table_grid=grid,
                                chart_labels=sum(len(rows[r["row"]].cells) for r in candidate["rows"]))
 
     def check(answer):
-        nonlocal checked
-        if "editable_clauses" in packet:
+        if packet.get("whole_comment"):
+            page = assemble_paragraph(packet, answer)
+        elif "editable_clauses" in packet:
             page = assemble_point(packet, answer)
         else:
             page = by_key(answer.pages, [section.key])[section.key]
-        page = proposed_edit(page, previous, editable)
+            # Identical addresses in one comment add no evidence. Preserve
+            # the raw reply and first-use order before applying locks, checking
+            # support and collecting any votes on the assembled proposal.
+            if any(len(set(p.references)) != len(p.references) for p in page.points):
+                page = page.model_copy(deep=True)
+                for point in page.points:
+                    point.references = list(dict.fromkeys(point.references))
+        validate_proposal(page)
+
+    def validate_proposal(page):
+        try:
+            verify_proposal(page)
+        except ValueError as exc:
+            # Localized edits rebuild their own packets. Keep prior objections
+            # to this page available if the last remaining issue is line fit.
+            if not isinstance(exc, LayoutError):
+                rejected.append(str(exc)[:1250])
+            raise
+
+    def verify_proposal(page):
+        nonlocal checked
+        page = authored_breaks(page, section.kind)
+        page = bounded_proposal(proposed_edit(page, previous, editable), previous)
         check_removed_names(page, unavailable_names)
         align_printed_rows(page, rows)
         if references is not None:
@@ -380,8 +471,17 @@ def _draft(gateway, result, section, reading, rows, allowed, feedback, previous,
                                      if r.key == section.key), None),
                   grids=_catalog(rows, allowed, reading) if section.visual != "text" else [],
                   feedback=feedback, previous=previous, other_pages=context)
+    if section.category_goal:
+        candidates = reading.figures(section.category_goal, allowed)
+        if candidates:
+            prior = (previous or {}).get("figure", {}).get("option")
+            candidates.sort(key=lambda c: (c.identifier != prior, not c.children))
+            packet["category_options"] = author_options(candidates[:6])
+            task += FIGURE_TASK
     if feedback:
         packet["editable_fields"] = editable
+        if len(feedback) > 1 and feedback[-1].get("role") == "author":
+            packet["remaining_objection"] = feedback[-1]["reason"]
         packet["previous_layout"] = prior_layout(previous, editable)
         packet["revision_checks"] = revision_checks(
             result.guided_report, section.key, feedback, reading, allowed)
@@ -396,11 +496,16 @@ def _draft(gateway, result, section, reading, rows, allowed, feedback, previous,
         concerns = [*packet.get("revision_checks", {}).get("earlier_objections", ()), *(feedback or ())]
         packet["original"], packet["selected_rows"] = decision_material(
             reading, rows, allowed, sources, previous, concerns)
-        packet = with_positions(reading, packet)
+        packet = compact_decision(with_positions(reading, packet))
         references = decision_scope(packet)
         task += DECISION_TASK
     else:
         packet["topic_plan"] = {s.key: s.title for s in result.guided_report.outline.sections}
+        # Titles alone don't distinguish two related requests (e.g. a
+        # balance at the reporting date and the assumptions for a forecast).
+        # Share the brief, never an unreviewed parallel draft or new evidence.
+        packet["other_questions"] = {s.key: s.question for s in result.guided_report.outline.research
+                                     if s.key != section.key}
         packet["evidence_leads"] = [dict(pages=lead.pages, relevance=lead.relevance)
                                     for lead in result.guided_report.leads
                                     if lead.key == section.key and set(lead.pages) <= allowed]
@@ -412,8 +517,16 @@ def _draft(gateway, result, section, reading, rows, allowed, feedback, previous,
              "Use topic labels, avoiding names in a label. A translated name, even inside a label, "
              "requires its own literal occurrence. Distinguish intended use from approval scope.")
     if section.kind not in AUTHORS:
+        task += BRIEF_COPY
         packet["question_parts"] = [s for s in re.split(r"(?<=[。！？；])", section.question) if s]
-        task += ("\nBefore writing allocate space to every item in question_parts. Verify each "
+        task += ("\nRead other_questions to identify which details belong elsewhere. They describe "
+                 "assignments only. They cannot establish a fact or show that another page answered it. "
+                 "Answer each explicit part of this question here even if another page touches it. "
+                 "For each item in a list cover all requested attributes before adding background. "
+                 "Use a short, precise category, purpose and verified stage when asked. Keep the "
+                 "specific scope of each claim. Save a full schedule for the question requesting it. "
+                 "When asked to choose a material example explain the choice and its limits. "
+                 "Before writing allocate space to every item in question_parts. Verify each "
                  "listed subpart in the original, including the final one. For an exhaustive list, "
                  "preserve all entries, amounts and bases across continuations before elaborating "
                  "on a subset. If evidence is insufficient, say what cannot be established. "
@@ -424,69 +537,159 @@ def _draft(gateway, result, section, reading, rows, allowed, feedback, previous,
     tokens = (24_576 if feedback else 16_384) if operation is OutlineCopy else 8_192
     if operation is OutlineCopy and feedback and scoped_copy_edit(previous, editable):
         operation = OutlineCopyEdit
+    page_task = task
+
+    def rewrite_comment(fix, remaining, *, fields):
+        # Use the latest assembled candidate even when a prior attempt
+        # corrected other fields. Never add a fresh set of attempts.
+        clauses = fix.pop("editable_clauses", None)
+        if clauses and "citation_gap" in fix:
+            fix["rejected_clauses"] = clauses
+        fix["whole_comment"] = True
+        if unavailable_names:
+            fix["unavailable_names"] = sorted(unavailable_names)
+
+        def verify_paragraph(answer):
+            validate_proposal(assemble_paragraph(fix, answer))
+
+        request(gateway, paragraph_schema(fix), page_task + PARAGRAPH_TASK, fix, verify_paragraph,
+                stage="report", tokens=tokens, attempts=remaining,
+                localized_repair=partial(repair_specific, fields=fields))
+        return operation(pages=[checked])
+
+    def repair_fit(error, remaining, *, fields):
+        nonlocal requested_fit
+        if not isinstance(error, LayoutError):
+            return None
+        targets = shortening_targets(error, section.title, fields)
+        if not targets:
+            return None
+        candidate = error.page
+        cited = {ref for field in targets for ref in candidate.points[int(field[-1]) - 1].references}
+        original = [p for p in packet["original"] if cited.intersection(p["passages"])]
+        fix = dict(section=packet["section"], previous=candidate.model_dump(), original=original,
+                   editable_fields=list(targets), fit_targets=targets,
+                   validation_error=f"{section.key}: Use the measured widths and lines in fit_targets.",
+                   fit_evidence=fit_evidence(candidate, targets), feedback=feedback, exhibit=error.grid,
+                   earlier_errors=list(dict.fromkeys(rejected))[-3:])
+        if previous and feedback:
+            fix.update(before_revision=previous,
+                       point_changes=point_changes(previous, fix["previous"]),
+                       earlier_objections=packet["revision_checks"]["earlier_objections"])
+
+        def verify_fit(reply):
+            try:
+                validate_proposal(assemble_fit(candidate, targets, reply))
+            except LayoutError as exc:
+                # The ordinary error describes one default layout. The selected
+                # repair may instead use a wider column or full-width lower rows.
+                raise LayoutError(fix["validation_error"] + " Recheck measured_fit before rewriting.",
+                                  exc.page, exc.grid) from exc
+
+        requested_fit = True
+        request(gateway, fit_schema(candidate, targets), FIT_TASK + CLAIM_TASK, with_positions(reading, fix),
+                verify_fit, stage="report", tokens=tokens, attempts=remaining, retry_details=fit_feedback)
+        return operation(pages=[checked])
+
+    def repair_specific(error, remaining, *, fields):
+        if isinstance(error, PatchCapacityError):
+            target = [error.field]
+            fix = dict(packet, previous=error.previous, editable_fields=target,
+                       previous_layout=prior_layout(error.previous, target),
+                       rejected_comment=error.rejected, validation_error=str(error))
+            return rewrite_comment(fix, remaining, fields=target)
+        if isinstance(error, LayoutError):
+            return repair_fit(error, remaining, fields=fields)
+        if (not isinstance(error, CommentError) or error.missing or not unavailable_names
+                or not {"page", "points", error.field}.intersection(fields)):
+            return None
+        if "\n" in error.page.points[int(error.field[-1])-1].text:
+            return None
+        fix = name_packet(error.page, error.field, unavailable_names, packet["original"])
+        if not fix:
+            return None
+
+        def verify_names(reply):
+            validate_proposal(assemble_names(error.page, fix, reply))
+
+        fit_fields = fields if error.overflow else [error.field]
+        request(gateway, name_schema(fix), NAME_TASK, fix, verify_names, stage="report",
+                tokens=tokens, attempts=remaining, localized_repair=partial(repair_fit, fields=fit_fields))
+        return operation(pages=[checked])
 
     def repair_draft(error, remaining):
         if not native_reporting(gateway):
             return None
-        instructions = task
-        if isinstance(error, LayoutError):
-            targets = shortening_targets(error, section.title, editable)
-            if not targets:
-                return None
-            instructions += FIT_TASK
-            target = list(targets)
-        elif isinstance(error, CommentError) and {"page", "points", error.field}.intersection(editable):
-            targets, target = {}, [error.field]
-        else:
+        if repaired := repair_specific(error, remaining, fields=editable):
+            return repaired
+        if not isinstance(error, CommentError) or not {"page", "points", error.field}.intersection(editable):
             return None
+        target = [error.field]
         candidate = error.page.model_dump()
         # Reopen the failed comments on this exact attempt. All other text,
         # series and citations remain frozen and must pass check() again.
         fix = dict(packet, previous=candidate, editable_fields=target, validation_error=str(error)[:2500])
-        if targets:
-            fix["fit_targets"] = targets
         if unavailable_names:
             fix["unavailable_names"] = sorted(unavailable_names)
-        if clauses := editable_clauses(fix):
-            fix["editable_clauses"] = clauses
-            if isinstance(error, CommentError) and error.missing:
-                fix["citation_gap"] = citation_gap(error, clauses)
-            contract = point_schema(fix)
-            instructions += POINT_TASK
-        else:
-            contract = draft_schema(gateway, OutlineCopyEdit, fix)
-            instructions += "\nReturn one complete page in pages. Only editable_fields can change."
-        if not targets:
-            fix["previous_layout"] = prior_layout(candidate, target)
-        else:
-            fix.pop("previous_layout", None)
+        fix["editable_clauses"] = editable_clauses(fix)
+        if error.missing:
+            fix["citation_gap"] = citation_gap(error, fix["editable_clauses"], fix["grids"])
+        fix["previous_layout"] = prior_layout(candidate, target)
+        point = candidate["points"][int(error.field[-1]) - 1]
+        if error.overflow or needs_whole_comment(point) or point.get("text", "").count("\n"):
+            if error.overflow:
+                layout = LayoutError(str(error), error.page, error.grid)
+                fix["fit_targets"] = shortening_targets(layout, section.title, target)
+            fix["rejected_comment"] = point
+            return rewrite_comment(fix, remaining, fields=editable if error.overflow else target)
 
         def verify_patch(reply):
-            patch = (assemble_point(fix, reply) if clauses else by_key(reply.pages, [section.key])[section.key])
-            check(OutlineCopy(pages=[proposed_edit(patch, candidate, target)]))
+            validate_proposal(assemble_point(fix, reply))
 
-        request(gateway, contract, instructions +
+        request(gateway, point_schema(fix), task + POINT_TASK +
                 "\nResolve validation_error within the open fields of this latest proposal. "
                 "Other requested edits already present in previous must stay intact. "
                 "Re-read the cited passages. Keep the original conditions. "
                 "Never infer a source from the error message.",
-                fix, verify_patch, stage="report", tokens=tokens, attempts=remaining)
+                fix, verify_patch, stage="report", tokens=tokens, attempts=remaining,
+                localized_repair=partial(repair_specific, fields=editable if error.overflow else target),
+                retry_details=patch_feedback)
         return operation(pages=[checked])
 
-    if operation is OutlineCopyEdit and native_reporting(gateway) and (clauses := editable_clauses(packet)):
-        packet["editable_clauses"] = clauses
-        schema = point_schema(packet)
-        task += POINT_TASK
+    single = operation is OutlineCopyEdit and native_reporting(gateway) and editable_clauses(packet)
+    if single:
+        point = previous["points"][int(editable[0][-1]) - 1]
+        if needs_whole_comment(point):
+            packet["whole_comment"] = True
+            schema = paragraph_schema(packet)
+            task += PARAGRAPH_TASK
+        else:
+            packet["editable_clauses"] = single
+            schema = point_schema(packet)
+            task += POINT_TASK
     else:
         schema = draft_schema(gateway, operation, packet)
-    shape = ("" if "editable_clauses" in packet else
+    shape = ("" if single else
              "\nReturn one object with a pages array containing exactly one page under the requested key.")
     # A revision of several fields also returns a complete proposal. Narrow a
     # failed revision against that proposal, not the superseded pre-edit draft.
-    # A single-comment patch is already scoped and has its own retry contract.
-    can_narrow = operation in (OutlineCopy, OutlineCopyEdit) and "editable_clauses" not in packet
-    request(gateway, schema, task + shape, packet, check, stage="report", tokens=tokens, attempts=4,
-            localized_repair=repair_draft if can_narrow else None)
+    # A valid single-comment patch can still need a bounded rewrite to fit.
+    narrow = repair_draft if operation in (OutlineCopy, OutlineCopyEdit) else None
+    if single:
+        narrow = partial(repair_specific, fields=editable)
+    try:
+        request(gateway, schema, task + shape, packet, check, stage="report", tokens=tokens, attempts=4,
+                localized_repair=narrow,
+                retry_details=patch_feedback if "editable_clauses" in packet else None)
+    except LayoutError as error:
+        # A last evidence correction can leave a *new*, purely physical
+        # problem. Permit one measured shortening, never another author
+        # attempt or a retry of an unsuccessful fit, refusal or budget stop.
+        if (not feedback or not rejected or requested_fit or narrow is None
+                or gateway.settings.stop_on_first_error or not native_reporting(gateway)):
+            raise
+        if repair_fit(error, 1, fields=editable) is None:
+            raise
     return checked
 
 
@@ -551,19 +754,19 @@ def write_pages(gateway, result, reading, rows, scopes, feedback, progress):
                             companion) for s in requested[start:start + width]]
             together(gateway, jobs, on_completed=save)
 
-    write_group(outline.research, "Writing analysis from checked source rows and passages", feedback)
+    write_group(outline.research, events.WRITE, feedback)
     changes = feedback
     if not editing:
-        progress("Checking the research drafts together before writing the decision")
+        progress(events.CHECK)
         changes = draft_check(gateway, result, reading, rows, scopes)
         if changes:
             updated.clear()
-            write_group(outline.research, "Editing evidence pages before decision writing", changes)
+            write_group(outline.research, events.EDIT, changes)
     if any(section.key in changes for section in outline.research):
-        progress("Checking the revisions against prior wording, objections and original evidence")
+        progress(events.RECHECK)
         corrections = review_corrections(gateway, report, reading, rows, scopes, changes)
         if corrections:
             updated.difference_update(corrections)
-            write_group(outline.research, "Restoring missing qualifications in disputed fields", corrections)
+            write_group(outline.research, events.RESTORE, corrections)
     for section in reversed(outline.synthesis):
-        write_group([section], "Writing the evidence-bound executive briefing and conclusion", feedback)
+        write_group([section], events.DECIDE, feedback)

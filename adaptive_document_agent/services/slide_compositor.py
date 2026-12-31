@@ -999,6 +999,27 @@ def _render_composed_slide(presentation, slide_plan: PresentationSlide, charts: 
     return slides
 
 
+def _inside_open_centre(plot, text) -> bool:
+    """A native ring has a blank centre. Keep collision checks for every other pair, including labels."""
+    if (plot.name != "chart:source-category" or not plot.has_chart or not text.has_text_frame
+            or text.name not in {"composed:figure-centre-"+key for key in ("title", "value", "unit")}):
+        return False
+    from math import hypot
+    from pptx.enum.chart import XL_CHART_TYPE
+    from pptx.oxml.ns import qn
+    chart = plot.chart
+    if (chart.chart_type != XL_CHART_TYPE.DOUGHNUT or chart.has_legend or chart.has_title
+            or plot.width != plot.height):
+        return False
+    hole = chart.plots[0]._element.find(qn("c:holeSize"))
+    if hole is None or hole.get("val") != "67":
+        return False
+    # Allow for the outer plot padding on all sides.
+    cx, cy = plot.left+plot.width/2, plot.top+plot.height/2
+    return all(hypot(cx-x, cy-y) <= .30*plot.width for x in (text.left, text.left+text.width)
+               for y in (text.top, text.top+text.height))
+
+
 def validate_composed_geometry(presentation) -> None:
     """Block actual out-of-bounds or overlapping composition objects before save.
 
@@ -1021,4 +1042,6 @@ def validate_composed_geometry(presentation) -> None:
                 overlap_w = min(a.left + a.width, b.left + b.width) - max(a.left, b.left)
                 overlap_h = min(a.top + a.height, b.top + b.height) - max(a.top, b.top)
                 if overlap_w > tolerance and overlap_h > tolerance:
+                    if _inside_open_centre(a, b) or _inside_open_centre(b, a):
+                        continue
                     raise CriticalQAError(f"Composed slide content overlaps: {a.name}, {b.name}")

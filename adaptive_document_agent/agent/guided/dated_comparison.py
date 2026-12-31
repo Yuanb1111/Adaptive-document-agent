@@ -8,6 +8,32 @@ from .reading import row_span, tokens
 
 _SNAPSHOT = re.compile(r"(?<![\d.])(?:(?:19|20)\d{2}年)?(?:1[0-2]|0?[1-9])月(?:\d{1,2}日|底|末)")
 _SHARED = re.compile(r"均|皆|全部|两(?:期|个时点)|各期|都[未已经]")
+_DAY = re.compile(r"(?<![\d.])(?:19|20)\d{2}年(?:1[0-2]|0?[1-9])月\d{1,2}日")
+_AMOUNT = re.compile(r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?")
+
+
+def _listed(text, label, days):
+    """An explicit respectively-list may qualify exactly one fully printed date."""
+    first = _DAY.search(text)
+    if not first or _SHARED.search(text) or tokens(text[:first.start()]):
+        return
+    parts = re.split(r"依次为|分别为", text[first.start():])
+    if len(parts) != 2:
+        return
+    dates, amounts = (re.split(r"[、及和与]", part) for part in parts)
+    if len(dates) < 2 or len(dates) != len(amounts) or not all(_AMOUNT.fullmatch(v) for v in amounts):
+        return
+    pairs = []
+    for date, raw in zip(dates, amounts, strict=True):
+        match = _DAY.match(date)
+        if not match or date[match.end():] not in ("", f"（{label}）", f"({label})"):
+            return
+        resolved = cited_chinese_days(match[0], days)
+        if len(resolved) != 1 or not resolved.issubset(days):
+            return
+        pairs.append((next(iter(resolved)), tokens(raw), label in date))
+    if len({p[0] for p in pairs}) == len(pairs) and sum(p[2] for p in pairs) == 1:
+        return pairs, amounts
 
 
 def _parts(text, label, days):
@@ -39,8 +65,10 @@ def _parts(text, label, days):
 
 
 def comparison_matches(text, label, status, refs, reading, marker):
-    """Both amounts must share a complete printed row, with exactly one qualified date."""
-    pairs = _parts(text, label, reading.column_dates(refs))
+    """All amounts must share a complete printed row, with exactly one qualified date."""
+    days = reading.column_dates(refs)
+    ordered = _listed(text, label, days)
+    pairs = ordered[0] if ordered else _parts(text, label, days)
     if not pairs:
         return False
     owners = set()
@@ -52,13 +80,18 @@ def comparison_matches(text, label, status, refs, reading, marker):
         if any(table.column_periods.count(day) != 1 for day, _, _ in pairs):
             continue
         columns = [table.column_periods.index(day) for day, _, _ in pairs]
-        target = columns[0] if pairs[0][2] else columns[1]
+        if ordered and (header.page in reading.unaligned
+                        or columns != list(range(1, len(table.column_periods)))):
+            continue
+        target = next(col for col, pair in zip(columns, pairs, strict=True) if pair[2])
         if target >= len(table.column_audit_statuses):
             continue
         cited = [reading.passages[k] for k in refs if k in reading.by_page[header.page]]
         if not marker(status, " ".join(p.text for p in cited)):
             continue
-        for row in table.rows:
+        for index, row in enumerate(table.rows):
+            if ordered and (row.alignment_status != "resolved" or list(row.cells[1:]) != ordered[1]):
+                continue
             if (any(getattr(row, "column_periods", ()) or ())
                     or getattr(row, "page", None) not in (None, header.page)
                     or any(col >= len(row.cells) or tokens(row.cells[col] or "") != amounts
@@ -70,5 +103,5 @@ def comparison_matches(text, label, status, refs, reading, marker):
             start, end = proof
             covered = sum(max(0, min(p.end, end) - max(p.start, start)) for p in cited)
             if covered == end - start:
-                owners.add((key, target, table.column_audit_statuses[target]))
+                owners.add((key, target, table.column_audit_statuses[target], index if ordered else None))
     return len(owners) == 1 and next(iter(owners))[2] == status

@@ -12,7 +12,9 @@ from adaptive_document_agent.agent.guided.writer import check_ending
 from adaptive_document_agent.agent.orchestrator import DocumentOrchestrator
 from adaptive_document_agent.models.outline import Point
 from adaptive_document_agent.services.guided_render import verify_guided_export
-from adaptive_document_agent.services.guided_typography import body_lines, text_heights
+from adaptive_document_agent.services.guided_typography import (
+    body_lines, text_frame, text_heights, text_label_copy, text_measurement,
+)
 from adaptive_document_agent.services.pipeline_completion import is_complete
 from adaptive_document_agent.services.pptx_export import build_presentation
 from tests.test_guided_report import Gateway, paper
@@ -33,6 +35,7 @@ EXTENDED = [PARAGRAPHS[0], PARAGRAPHS[1] + "如果许可未能如期续期，还
 
 class MixedText(Gateway):
     paragraphs = PARAGRAPHS
+    labels = ["生产限制", "采购与定价", "订单转化"]
 
     def generate_structured(self, messages, schema, **kwargs):
         answer = super().generate_structured(messages, schema, **kwargs)
@@ -41,12 +44,12 @@ class MixedText(Gateway):
         if schema.__name__ == "OutlineCopy" and answer.pages[0].key == "company":
             draft = answer.pages[0]
             draft.points = [Point(label=label, text=copy, kind="interpretation", references=refs)
-                            for label, copy, refs in zip(["生产限制", "采购与定价", "订单转化"], self.paragraphs,
+                            for label, copy, refs in zip(self.labels, self.paragraphs,
                                                        [["P1.1", "P2.1"], ["P1.1", "P2.1"], ["P2.1"]], strict=True)]
         return answer
 
 
-def mixed_text_report(paragraphs=PARAGRAPHS):
+def mixed_text_report(paragraphs=PARAGRAPHS, *, labels=MixedText.labels):
     with pymupdf.open(stream=paper(), filetype="pdf") as pdf:
         pdf[0].insert_text((40, 140), "Paper Mill Services Limited provides maintenance, wastewater treatment\n"
                            "and safety testing. Mill Operations Limited schedules and accepts services.\n"
@@ -55,6 +58,7 @@ def mixed_text_report(paragraphs=PARAGRAPHS):
         source = pdf.tobytes()
     author = MixedText()
     author.paragraphs = paragraphs
+    author.labels = labels
     return source, DocumentOrchestrator(author).analyse_pdf(
         source, report_outline=load_outline("investment-review"))
 
@@ -90,9 +94,127 @@ def test_reject_overfull_body_and_oversized_single_claim():
         Point(label="范围", text="A" * 321, kind="fact", references=["P1.1"])
 
 
+def test_short_labels_can_release_width_without_shortening_or_shrinking_a_dense_slide():
+    texts = ["还需检查客户付款条件。" * 15, "交付之前应当核对条款。" * 15, "仍需核实许可续期进展。" * 15]
+    with pytest.raises(ValueError, match="12 in total"):
+        text_heights(texts)
+    with pytest.raises(ValueError, match="12 in total"):
+        text_frame(texts, ["需要两行的较长标题", "合同", "范围"])
+    width, _ = text_frame(texts, ["生产限制", "采购与定价", "订单转化"])
+    assert width > 9.09
+    source, result = mixed_text_report(texts)
+    assert is_complete(result), result.failure_details
+    deck = Presentation(io.BytesIO(build_presentation(result, source_pdf=source)))
+    verify_guided_export(deck, result)
+    boxes = {s.name: s for s in deck.slides[1].shapes}
+    for i, original in enumerate(texts):
+        label, body = boxes[f"composed:label-{i}"], boxes[f"composed:text-{i}"]
+        assert body.text.replace("\v", "") == original
+        assert body.text_frame.paragraphs[0].font.size.pt == 16
+        assert body.width == Inches(width)
+        assert body.left + body.width == pytest.approx(Inches(12.13), abs=2)
+        assert label.left + label.width + Inches(.18) <= body.left + 2
+        assert body.top + body.height < boxes["composed:footer"].top
+
+
 @pytest.mark.parametrize("text", ["许可续期后，", "前提包括检修、", "尚需核实：", EXTENDED[1][:240]])
 def test_incomplete_lists_or_cut_claims_need_rewriting_before_review(text):
     with pytest.raises(ValueError, match="Finish the sentence"):
         check_ending(text)
     check_ending(EXTENDED[1])
     check_ending("合同是否续期尚待确认")
+
+
+DENSE_PARAGRAPHS = ["交付之前应当核对条款。" * count for count in (14, 23, 8)]
+DENSE_LABELS = ["生产许可与续期", "客户验收", "供应商限制"]
+
+
+def test_dense_text_can_reclaim_outer_space_only_with_readable_labels_and_the_same_line_limits():
+    texts = ["交付之前应当核对条款。" * count for count in (12, 16, 21)]
+    original = [body_lines(p, False, width=10.28) for p in texts]
+    assert sum(original) > 12
+    width, lines = text_measurement(texts, DENSE_LABELS)
+    assert width == 10.69 and lines == (3, 4, 5)
+    with pytest.raises(ValueError, match="12 in total"):
+        text_frame(texts, ["编号X12345678", *DENSE_LABELS[1:]])
+    with pytest.raises(ValueError, match="12 in total"):
+        text_frame([texts[0], texts[1], texts[2] + "核实验收。" * 8], DENSE_LABELS)
+    source, result = mixed_text_report(texts, labels=DENSE_LABELS)
+    assert is_complete(result), result.failure_details
+    deck = Presentation(io.BytesIO(build_presentation(result, source_pdf=source)))
+    verify_guided_export(deck, result)
+    boxes = {s.name: s for s in deck.slides[1].shapes}
+    for i, text in enumerate(texts):
+        label, body = boxes[f"composed:label-{i}"], boxes[f"composed:text-{i}"]
+        assert label.left == Inches(.25) and label.width == Inches(1.24)
+        assert label.left + label.width + Inches(.15) <= body.left + 2
+        assert label.text.replace("\v", "") == DENSE_LABELS[i]
+        assert body.text.replace("\v", "") == text
+        assert body.width == Inches(width) and body.text_frame.paragraphs[0].font.size.pt == 16
+        assert body.left + body.width < deck.slide_width - Inches(.25)
+        assert body.top + body.height < boxes["composed:footer"].top
+
+
+def test_wrap_two_line_labels_only_after_single_line_options_are_exhausted():
+    width, lines = text_measurement(DENSE_PARAGRAPHS, DENSE_LABELS)
+    assert width == 10.28 and lines == (4, 6, 2)
+    assert text_frame(PARAGRAPHS, DENSE_LABELS)[0] == 9.09
+    source, result = mixed_text_report(DENSE_PARAGRAPHS, labels=DENSE_LABELS)
+    assert is_complete(result), result.failure_details
+    deck = Presentation(io.BytesIO(build_presentation(result, source_pdf=source)))
+    verify_guided_export(deck, result)
+    boxes = {s.name: s for s in deck.slides[1].shapes}
+    for i, label in enumerate(DENSE_LABELS):
+        caption, body = boxes[f"composed:label-{i}"], boxes[f"composed:text-{i}"]
+        assert caption.text == text_label_copy(label, width)
+        assert caption.text.replace("\v", "") == label
+        assert caption.text.count("\v") == int(i != 1)
+        assert caption.text_frame.paragraphs[0].font.size.pt == 18
+        assert caption.height >= Inches(.66)
+        assert caption.left + caption.width + Inches(.18) <= body.left + 2
+        assert body.text.replace("\v", "") == DENSE_PARAGRAPHS[i]
+        assert body.text_frame.paragraphs[0].font.size.pt == 16
+        assert body.top + body.height < boxes["composed:footer"].top
+
+
+@pytest.mark.parametrize("label", ["甲乙丙丁戊己庚辛壬", "公司（含子公司）", "型号ABCDEF", "截至2023年"])
+def test_do_not_split_overlong_labels_or_names_dates_and_punctuation(label):
+    assert text_label_copy(label, 10.28) == label
+    assert text_measurement(DENSE_PARAGRAPHS, [label, *DENSE_LABELS[1:]])[0] < 10.28
+
+
+@pytest.mark.parametrize("count,expected", [(23, 11.70), (24, 12.08)])
+def test_full_width_comments_preserve_all_copy_with_clearance_for_labels_and_footer(count, expected):
+    texts = ["交付之前应当核对条款。" * n for n in (12, count, 16)]
+    assert sum(text_measurement(texts, DENSE_LABELS)[1]) > 12
+    header = dict(title="生产与交付", headline="验收取决于交付条件")
+    width, lines = text_measurement(texts, DENSE_LABELS, **header)
+    assert width == expected and lines == (3, 5, 4)
+    source, result = mixed_text_report(texts, labels=DENSE_LABELS)
+    assert is_complete(result), result.failure_details
+    deck = Presentation(io.BytesIO(build_presentation(result, source_pdf=source)))
+    verify_guided_export(deck, result)
+    boxes = {s.name: s for s in deck.slides[1].shapes}
+    for i, text in enumerate(texts):
+        label, body = boxes[f"composed:label-{i}"], boxes[f"composed:text-{i}"]
+        after = boxes[f"composed:label-{i+1}"] if i < 2 else boxes["composed:footer"]
+        assert label.text == DENSE_LABELS[i] and body.text.replace("\v", "") == text
+        assert label.text_frame.paragraphs[0].font.size.pt == 18
+        assert body.text_frame.paragraphs[0].font.size.pt == 16
+        assert label.left == body.left >= Inches(.25)
+        assert label.width == body.width == Inches(width)
+        assert body.left + body.width <= deck.slide_width - Inches(.25)
+        assert label.top >= Inches(1.41) - 1 and label.top + label.height < body.top
+        assert body.height >= Inches(.30 * lines[i]) - 1
+        assert body.top + body.height < after.top
+
+
+def test_full_width_text_requires_clear_header_all_labels_and_unchanged_line_limits():
+    texts = ["交付之前应当核对条款。" * n for n in (12, 23, 16)]
+    for title, headline in [("", "验收"), ("范围", "核对" * 25), ("项目" * 15, "交付")]:
+        with pytest.raises(ValueError, match="12 in total"):
+            text_frame(texts, DENSE_LABELS, title=title, headline=headline)
+    for copy, labels in [(texts, ["产品范围" * 20, *DENSE_LABELS[1:]]),
+                         ([texts[1]] * 3, DENSE_LABELS), (["文" * 320, "短句", "短句"], DENSE_LABELS)]:
+        with pytest.raises(ValueError, match="6 lines"):
+            text_frame(copy, labels, title="项目", headline="验收")

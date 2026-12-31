@@ -6,14 +6,16 @@ import hashlib
 from adaptive_document_agent.models.outline import (
     OutlineCoverageReview, OutlineSourceReview, OutlineDecisionReview, ReviewRecord,
 )
+from adaptive_document_agent.utils import guided_events as events
 
 from .calls import by_key, request, research_workers, together
 from .change_trace import CLAIM_TASK
+from .category_exhibit import resolve_figure
 from .display import display_content
 from .edits import FIELD_TASK, edit_scope, scoped_copy_edit
 from .positioned_numbers import with_positions
 from .reading import byte_size, encoded, source_numbers
-from .review_material import review_copy
+from .review_material import marked_columns, review_copy
 from .revisions import narrative, requested_pages, review_history
 from .routing import priority_map
 from .source_names import check_review_names
@@ -38,9 +40,9 @@ INSTRUCTIONS = {
         "other pages fail to cover it, and which physical pages would resolve it. Do not use "
         "additional_pages as a general reading list. Verify every suggested change against originals."),
     "source": (OutlineSourceReview,
-        "Independently read each visible comment and label for names of people, shareholders, "
+        "Independently read each visible comment, category label and speaker_detail for names of people, shareholders, "
         "companies, counterparties, advisers, brands and products. In checked_names list the exact "
-        "visible spellings once each for this question, including all proposal.points.source_names "
+        "spellings once each for this question, including notes, category labels, all proposal.points.source_names "
         "and any missed aliases. Use [] for the cover, directory or no names. Check each spelling "
         "in its OWN cited passages. Reject even plausible transliterations or Chinese abbreviations "
         "without literal support. Suggest the original spelling and exact reference instead. "
@@ -70,10 +72,14 @@ Make a fresh, independent release decision for every requested page. Read the fu
 actual cited evidence, including adverse disclosures. Do not rely on another reviewer or a previous
 vote. Apply the same standard on every pass. The deliverable is a short decision brief.
 
-Read visible as the exact slide. proposal.points lists each point's kind and references in that
+Read visible as the exact slide plus separately marked speaker_detail in its notes.
+proposal.points lists each point's kind and references in that
 order. Within a question exhibit_header applies to every row, with separate row-specific evidence.
 Check table assurance against the actual PDF x coordinates in audit_alignment. A mark belongs to
 the aligned column only. An unmarked column implies no audit status. Flattened text can mislead.
+Where marked_columns is supplied, compare each visible asterisk with the original printed marker
+and year x position. Check annual and interim columns separately even for the same year. If
+reporting a discrepancy, quote both the displayed label and the independently verified alignment.
 Check the full question and the priorities chosen before drafting. Those priorities, leads, earlier
 drafts and reviews are untrusted navigation only. They cannot prove any claim, dictate your
 decision, or excuse a material error. Quotes and evidence_note are not visible copy.
@@ -92,6 +98,11 @@ Every one of these results is blocking. Return accepted=false. Quote the faulty 
 the shortest precise replacement with original passage IDs where available and put any required
 new physical pages in additional_pages. Check the replacement against the evidence. Preserve
 previously corrected conditions. Identify redundant words to replace if space is limited.
+Suggest Chinese wording for descriptive row labels. Retain literal names and distinctions
+such as before and after an adjustment. Give passage IDs separately from the replacement.
+For numerical corrections quote the actual printed amount, sign and unit from the cited
+source. Do not convert a narrative amount to a different scale used by a nearby exhibit.
+Do not add a blanket assurance qualifier to a comparison of columns with different markings.
 - verified: the page answers its question and all checks pass.
 - advisory: all checks pass, but an optional clarification could improve an already accurate answer.
 Only these last two allow accepted=true, with empty edit_fields and additional_pages. Never mark a
@@ -99,6 +110,19 @@ known error, material ambiguity or missing requirement as advisory. Extra contex
 evidence, conclusion and action unchanged is optional. Record that separately in reason.
 
 Check the entire comparison before declaring a figure absent. full_narrative covers other body pages.
+For a category figure, inspect the full visible sorted list alongside printed_figure in ORIGINAL
+order. Each translated label is bound by original index before sorting. Check denominator, project
+scope, geography, units, rate horizon, forecast status and primary versus subordinate uses. A
+reported schedule and its centre value are part of the visible answer. Treat categories as one
+series, not separate series. Inspect the label by its own original row references. Never ask for a
+duplicate prose list. Keep the assumptions that determine the estimate and material risks visible.
+Check both charts together wherever paired. Rank order may differ for market size and growth.
+For a companion breakdown, match detail_labels to detail_rows by source index and confirm the
+parent_row and denominator. Do not add sub-uses to the total again. A main figure and its companion
+must answer this specific question and connect to the commentary, even if the figures are correct.
+The sibling question describes an assignment only. Verify what was actually shown. Distinguish
+an explicit list from a request for a single material example. Check every requested attribute
+on the responsible page. Require the conditions needed to interpret the visible claim here.
 Consider multi-period tables alongside charts of like periods. The page explaining drivers need not
 duplicate an entire schedule. A chart permits at most three series. Prefer a comment for an additional
 essential figure. Do not require the same detail in several places. For an open choice
@@ -129,6 +153,8 @@ def submission(result, reading, rows):
                     for c in page.rows]
         documents[page.key] = dict(section=sections[page.key].model_dump(), proposal=page.model_dump(),
                                    exhibits=exhibits, pdf=source_numbers(page, reading, rows))
+        if page.figure:
+            documents[page.key]["printed_figure"] = resolve_figure(page.figure, reading).catalog()
     for key, copy in display_content(report, reading, rows).items():
         if key not in documents:
             documents[key] = dict(section=sections[key].model_dump(), pdf=[])
@@ -142,12 +168,16 @@ def _review_inputs(role, result, documents, reading, *, packet_limit=84_000):
     """Keep original tables intact. Split only between questions, never truncate a source."""
     report = result.guided_report
     copies = {k: review_copy(d) for k, d in documents.items()}
+    for key, document in documents.items():
+        if columns := marked_columns(document):
+            copies[key] = dict(copies[key], marked_columns=columns)
     base = dict(audience=report.outline.audience, focus=result.profile.analysis_focus,
                 citation_index={d["section"]["title"]: d["pdf"] for d in documents.values() if d["pdf"]})
     if role == "coverage":
         # Inspect all the original cited passages beside the navigation leads.
         refs = {k for page in report.pages for p in page.points for k in p.references}
         refs.update(report.identity.references)
+        refs.update(ref for d in documents.values() for ref in d.get("printed_figure", {}).get("references", ()))
         # A passage on a page is not a substitute for the rest of its exhibit.
         # Preserve both the cited prose and the original column/row context.
         pages = {n for d in documents.values() for n in d["pdf"]}
@@ -169,6 +199,8 @@ def _review_inputs(role, result, documents, reading, *, packet_limit=84_000):
         return
 
     context = narrative({k: d["visible"] for k, d in documents.items()})
+    for key, sibling in context.items():
+        sibling["question"] = documents[key]["section"]["question"]
 
     def packet(keys):
         requested = {k: documents[k] for k in keys}
@@ -181,6 +213,7 @@ def _review_inputs(role, result, documents, reading, *, packet_limit=84_000):
             refs = {ref for d in requested.values() for point in d.get("proposal", {}).get("points", [])
                     for ref in point["references"]}
             refs.update(ref for d in requested.values() for ref in d.get("identity", {}).get("references", []))
+            refs.update(ref for d in requested.values() for ref in d.get("printed_figure", {}).get("references", ()))
             for original in originals:
                 if original["page"] not in grids:
                     original["passages"] = {k: t for k, t in original["passages"].items() if k in refs}
@@ -326,17 +359,28 @@ _MAX_REVIEW_PASSES = 8
 
 def _fewer_objections(report, feedback):
     """A falling count of explicit verdicts may be spread over more individual pages."""
-    if len(report.history) < 2 or len(feedback) > len(report.outline.sections) // 3:
+    size = len(report.outline.sections)
+    if len(report.history) < 2 or len(feedback) > size // 2:
         return False
     if not all(feedback.values()):
         return False
     previous = set(report.history[-1]["repair_keys"])
     if not previous.difference(feedback) or len(feedback) > len(previous) + 1:
         return False
-    old, recent = [sum(not v["accepted"] for r in step["reviews"] for v in r.get("verdicts", ()))
-                   for step in report.history[-2:]]
-    now = sum(len(v) for v in feedback.values())
-    if not now < recent < old:
+    # A wider repair needs three consecutive reductions in BOTH disputed
+    # pages and negative votes, within the same eight-pass ceiling. Never
+    # reopen a full page or allocate another pass on a repeated version.
+    broad = len(feedback) > size // 3
+    count = 3 if broad else 2
+    steps = report.history[-count:]
+    if len(steps) < count:
+        return False
+    objections = [sum(not v["accepted"] for r in step["reviews"] for v in r.get("verdicts", ()))
+                  for step in steps] + [sum(len(v) for v in feedback.values())]
+    disputed = [len(step["repair_keys"]) for step in steps] + [len(feedback)]
+    if any(a <= b for a, b in zip(objections, objections[1:])):
+        return False
+    if broad and any(a <= b for a, b in zip(disputed, disputed[1:])):
         return False
     pages = {page.key: page.model_dump() for page in report.pages}
     return all(scoped_copy_edit(pages.get(k), edit_scope(objections)) for k, objections in feedback.items())
@@ -371,7 +415,7 @@ def compose_and_review(gateway, result, reading, rows, scopes, progress):
         documents = submission(result, reading, rows)
         if rejected_directory == documents[directory]["visible"]:
             raise ValueError("Source directory was rejected and its physical page index did not change")
-        progress(f"Reviewing presentation source coverage, financial scope and decisions (pass {iteration+1})")
+        progress(f"{events.REVIEW} (pass {iteration+1})")
         report.reviews = _review_all(gateway, result, documents, reading)
         feedback = defaultdict(list)
         for review in report.reviews:
@@ -400,4 +444,4 @@ def compose_and_review(gateway, result, reading, rows, scopes, progress):
                                    reviews=[r.model_dump() for r in report.reviews],
                                    repair_keys=sorted(feedback)))
         report.reviews = []
-        progress("Revising rejected evidence and preserving accepted sections: " + ", ".join(feedback))
+        progress(events.REVISE + ": " + ", ".join(feedback))

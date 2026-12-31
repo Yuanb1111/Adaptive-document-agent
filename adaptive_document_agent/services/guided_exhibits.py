@@ -1,6 +1,10 @@
 """Editable row-bound exhibits for the reviewed research layout."""
+import re
+from decimal import Decimal
+
 from pptx.chart.data import CategoryChartData
-from pptx.enum.chart import XL_CHART_TYPE, XL_LEGEND_POSITION, XL_TICK_LABEL_POSITION
+from pptx.enum.chart import (XL_CHART_TYPE, XL_DATA_LABEL_POSITION, XL_LEGEND_POSITION,
+                             XL_MARKER_STYLE, XL_TICK_LABEL_POSITION)
 from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
 from pptx.util import Inches, Pt
 
@@ -8,6 +12,7 @@ from .fourier_brand import DEEP_PURPLE, TEXT, SURFACE, WHITE, MUTED
 from .guided_typography import table_cell_size, table_matrix
 from .presentation_style import FONT
 from .pptx_export import _cell_style, _normalize_axis_ids, _rgb
+
 
 def _horizontal(grid, width=6.85):
     """Fit the full data labels at 11pt or give each value a separate line."""
@@ -22,7 +27,33 @@ def _horizontal(grid, width=6.85):
     return widest + 7 > slot
 
 
-def _bar_scale(native, grid):
+def plot_kind(grid, width=6.85, compact=False):
+    """Only connect a complete series of comparable, consecutive annual observations."""
+    if compact or _horizontal(grid, width):
+        return "horizontal_bar"
+    periods = [label.removesuffix("*") for label in grid["periods"]]
+    if len(grid["series"]) == 1 and 3 <= len(periods) <= 5:
+        values = grid["series"][0]["values"]
+        if (all(re.fullmatch(r"[12]\d{3}财?年", p) for p in periods)
+                and len({p[4:] for p in periods}) == 1
+                and all(int(b[:4]) == int(a[:4])+1 for a, b in zip(periods, periods[1:]))
+                and len(values) == len(periods)
+                and (min(values) > 0 or max(values) < 0)):
+            return "line"
+    return "bar"
+
+
+def planned_kind(item):
+    from .guided_typography import displayed_exhibit_layout
+    frame = displayed_exhibit_layout(item)
+    return plot_kind(item["grid"], 6.85-frame.extra, frame.two_below)
+
+
+NATIVE_KIND = {"line": XL_CHART_TYPE.LINE_MARKERS, "bar": XL_CHART_TYPE.COLUMN_CLUSTERED,
+               "horizontal_bar": XL_CHART_TYPE.BAR_CLUSTERED}
+
+
+def _value_scale(native, grid):
     """Keep signed values, a zero baseline and room outside both bar ends."""
     import math
     values = [v for row in grid["series"] for v in row["values"]]
@@ -39,7 +70,6 @@ def _bar_scale(native, grid):
     axis.minimum_scale = math.floor(left / step) * step
     axis.maximum_scale = math.ceil(right / step) * step
     axis.major_unit = step
-    native.plots[0].gap_width = 35
 
 
 def _font(font, size, color=TEXT, bold=False):
@@ -49,16 +79,30 @@ def _font(font, size, color=TEXT, bold=False):
     font.color.rgb = _rgb(color)
 
 
-def table(slide, grid, *, below=False, bottom_shift=0., top_shift=0.):
+def add_values(data, name, values, number_format):
+    """Keep the precise decimal tokens in both the native cache and the embedded XLSX.
+
+    The spreadsheet writer serializes floats with 16 significant digits. For example
+    9.3 can otherwise turn into 9.300000000000001 in the workbook alone.
+    """
+    numbers = [Decimal(str(v)) for v in values]
+    # Keep integer cell tokens stable while the number format supplies any displayed zeros.
+    data.add_series(name, [n.to_integral_value() if n == n.to_integral_value() else n for n in numbers],
+                    number_format=number_format)
+
+
+def table(slide, grid, *, below=False, bottom_shift=0., top_shift=0., label_width=0.):
     matrix = table_matrix(grid)
     count = len(matrix[0])
     # Round the measured inch offset before converting each row to integer EMUs.
     height = round(3.05 - bottom_shift, 2) if below else 3.54
-    obj = slide.shapes.add_table(len(matrix), count, Inches(.42), Inches((1.80 if below else 1.91) - top_shift),
-                                 Inches(6.83), Inches(height))
+    left = .25 if label_width else .42
+    label_width = label_width or 1.94
+    obj = slide.shapes.add_table(len(matrix), count, Inches(left), Inches((1.80 if below else 1.91) - top_shift),
+                                 Inches(round(label_width + 4.89, 3)), Inches(height))
     obj.name = "table:source"
     content = obj.table
-    content.columns[0].width = Inches(1.94)
+    content.columns[0].width = Inches(label_width)
     for col in list(content.columns)[1:]:
         col.width = Inches(4.89 / (count - 1))
     for i, row in enumerate(matrix):
@@ -77,7 +121,8 @@ def table(slide, grid, *, below=False, bottom_shift=0., top_shift=0.):
                 p.space_before = p.space_after = Pt(0)
 
 
-def chart(slide, grid, colors, *, width=6.85, below=False, bottom_shift=0., top_shift=0.):
+def chart(slide, grid, colors, *, width=6.85, below=False, bottom_shift=0., top_shift=0., compact=False,
+          left=.37, panel=None):
     values = CategoryChartData()
     values.categories = grid["periods"]
     # Keep native values in original source units, including accounting signs.
@@ -87,37 +132,57 @@ def chart(slide, grid, colors, *, width=6.85, below=False, bottom_shift=0., top_
         fmt += '"%"'
     fmt = fmt + ";(" + fmt + ");0"
     for row in grid["series"]:
-        values.add_series(row["label"], row["values"], number_format=fmt)
-    horizontal = _horizontal(grid, width)
-    kind = XL_CHART_TYPE.BAR_CLUSTERED if horizontal else XL_CHART_TYPE.COLUMN_CLUSTERED
-    obj = slide.shapes.add_chart(kind,
-        Inches(.37), Inches(2.17 - top_shift), Inches(width),
-        Inches(2.68 - bottom_shift if below else 3.45), values)
-    obj.name = "chart:source"
+        add_values(values, row["label"], row["values"], fmt)
+    # A negative column in a shallow plot can drop its end label onto the
+    # category axis. Give each signed amount its own horizontal bar.
+    kind, name, bounds = panel or (plot_kind(grid, width, compact), "chart:source",
+                                  (left, 2.17-top_shift, width, 2.68-bottom_shift if below else 3.45))
+    obj = slide.shapes.add_chart(NATIVE_KIND[kind], *map(Inches, bounds), values)
+    obj.name = name
     native = obj.chart
     _normalize_axis_ids(native)
     native.has_title = False
-    native.has_legend = True
-    native.legend.position = XL_LEGEND_POSITION.BOTTOM
-    native.legend.include_in_layout = False
-    _font(native.legend.font, 12)
+    native.has_legend = not panel
+    if not panel:
+        native.legend.position = XL_LEGEND_POSITION.BOTTOM
+        native.legend.include_in_layout = False
+        _font(native.legend.font, 12)
     native.category_axis.tick_label_position = XL_TICK_LABEL_POSITION.LOW
     _font(native.category_axis.tick_labels.font, 11)
     native.value_axis.has_major_gridlines = False
     native.value_axis.tick_labels.number_format = "#,##0.##" if digits else "#,##0"
     _font(native.value_axis.tick_labels.font, 10, MUTED)
     plot = native.plots[0]
-    plot.gap_width = 75
-    if horizontal:
-        _bar_scale(native, grid)
+    if kind == "horizontal_bar":
+        _value_scale(native, grid)
+        plot.gap_width = 35
+    elif kind == "bar":
+        plot.gap_width = 75
+        if panel:
+            _value_scale(native, grid)
     plot.has_data_labels = True
     labels = plot.data_labels
     labels.show_value = True
     labels.number_format = fmt
     _font(labels.font, 11, DEEP_PURPLE, True)
+    if kind == "line":
+        amounts = grid["series"][0]["values"]
+        positive = min(amounts) > 0
+        _value_scale(native, grid)
+        labels.position = XL_DATA_LABEL_POSITION.ABOVE if positive else XL_DATA_LABEL_POSITION.BELOW
     for series in native.series:
         color = colors[series.name]
-        series.invert_if_negative = False
         series.format.fill.solid()
         series.format.fill.fore_color.rgb = _rgb(color)
-        series.format.line.fill.background()
+        if kind == "line":
+            series.smooth = False
+            series.format.line.color.rgb = _rgb(color)
+            series.format.line.width = Pt(2.5)
+            series.marker.style = XL_MARKER_STYLE.CIRCLE
+            series.marker.size = 8
+            series.marker.format.fill.solid()
+            series.marker.format.fill.fore_color.rgb = _rgb(color)
+            series.marker.format.line.color.rgb = _rgb(color)
+        else:
+            series.invert_if_negative = False
+            series.format.line.fill.background()
